@@ -15,6 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from statistics import median
 from typing import Any, Callable
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -369,6 +370,10 @@ def _probe_gateway(
 
     started = time.perf_counter()
     connection: Any = None
+    host: str | None = None
+    addresses: list[str] = []
+    dns_ms: float | None = None
+    dns_error: str | None = None
     try:
         uri = _gateway_uri(gateway_url)
         host = urlsplit(uri).hostname or ""
@@ -413,8 +418,7 @@ def _probe_gateway(
         elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
         message = str(exc)[:800]
         logger.warning("Gateway WebSocket probe failed after %.2f ms: %s", elapsed_ms, message)
-        host = urlsplit(gateway_url).hostname if gateway_url else None
-        addresses, dns_ms, dns_error = resolver(host) if host else ([], None, None)
+        # Only resolve a host after _gateway_uri has validated the official domain.
         return {
             "id": "discord-gateway",
             "label": "Discord Gateway WebSocket",
@@ -631,7 +635,7 @@ def collect_telemetry(
         },
     )
     connect_ws = websocket_connect or _default_websocket_connect
-    store = StateStore(__import__("pathlib").Path(data_dir) / "state.json")
+    store = StateStore(Path(data_dir) / "state.json")
     try:
         state = store.load()
     except Exception:
@@ -668,8 +672,10 @@ def collect_telemetry(
         _detect_probe_events(state, probes, timestamp, events)
         _detect_status_events(state, status_page, timestamp, events)
 
+        initial_baseline = not bool(state.get("telemetry_latest"))
         result = {
             "version": __version__,
+            "initial_baseline": initial_baseline,
             "timestamp": timestamp,
             "overall": overall,
             "vantage": "local",
