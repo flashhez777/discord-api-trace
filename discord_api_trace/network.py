@@ -7,6 +7,7 @@ represent a remote/global vantage point.
 
 from __future__ import annotations
 
+import math
 import socket
 import time
 from statistics import mean, median
@@ -35,8 +36,8 @@ def probe_tcp_connect(
         raise ValueError("port must be between 1 and 65535")
     if not isinstance(samples, int) or not 1 <= samples <= 10:
         raise ValueError("samples must be between 1 and 10")
-    if timeout <= 0:
-        raise ValueError("timeout must be positive")
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout must be finite and positive")
 
     candidates = list(dict.fromkeys(str(address) for address in (addresses or []) if address))
     if not candidates:
