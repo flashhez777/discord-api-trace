@@ -153,17 +153,93 @@ def test_icmp_probe_counts_echo_timeouts_as_packet_loss():
     assert "ICMP echo timeout" in result["errors"][0]["error"]
 
 
-def test_icmp_probe_reports_unsupported_when_only_ipv6_is_resolved():
+def test_icmp_probe_supports_ipv6_when_sender_is_available():
     from discord_api_trace.network import probe_icmp_echo
 
     result = probe_icmp_echo(
         "gateway.discord.gg",
         addresses=["2001:db8::5"],
-        sender=lambda *_args: 10.0,
+        sender=lambda address, _timeout: 10.0 if address == "2001:db8::5" else 0.0,
     )
 
-    assert result["status"] == "unknown"
+    assert result["status"] == "up"
     assert result["transport"] == "icmp_echo"
-    assert result["attempts"] == 0
-    assert result["avg_ms"] is None
-    assert "IPv4" in result["error"]
+    assert result["attempts"] == 1
+    assert result["successes"] == 1
+    assert result["address"] == "2001:db8::5"
+    assert result["avg_ms"] == 10.0
+
+
+
+def test_icmp_probe_fails_over_to_an_alternate_resolved_address():
+    from discord_api_trace.network import probe_icmp_echo
+
+    attempted = []
+
+    def sender(address, _timeout):
+        attempted.append(address)
+        if address == "203.0.113.8":
+            raise TimeoutError("preferred address did not answer")
+        return 14.25
+
+    result = probe_icmp_echo(
+        "discord.com",
+        addresses=["203.0.113.8", "203.0.113.9"],
+        samples=1,
+        sender=sender,
+    )
+
+    assert attempted == ["203.0.113.8", "203.0.113.9"]
+    assert result["status"] == "up"
+    assert result["address"] == "203.0.113.9"
+    assert result["successes"] == 1
+    assert result["packet_loss_pct"] == 0
+    assert result["fallback_attempts"] == 1
+    assert len(result["fallback_errors"]) == 1
+    assert result["errors"] == []
+
+
+def test_parse_ping_rtt_supports_windows_linux_and_macos_output():
+    from discord_api_trace.network import _parse_ping_rtt
+
+    assert _parse_ping_rtt("Reply from 203.0.113.5: bytes=32 time=17ms TTL=57") == 17.0
+    assert _parse_ping_rtt("64 bytes from 203.0.113.5: icmp_seq=1 ttl=57 time=0.123 ms") == 0.123
+    assert _parse_ping_rtt("64 bytes from 2001:db8::5: icmp_seq=1 hlim=55 time<1ms") == 0.5
+    assert _parse_ping_rtt("Request timed out") is None
+
+
+def test_ping_command_arguments_are_platform_and_address_family_aware():
+    from discord_api_trace.network import _ping_command_args
+
+    assert _ping_command_args("203.0.113.5", 1.5, platform_name="win32") == [
+        "ping", "-n", "1", "-w", "1500", "203.0.113.5"
+    ]
+    assert _ping_command_args("2001:db8::5", 1.5, platform_name="linux") == [
+        "ping", "-6", "-n", "-c", "1", "-W", "2", "2001:db8::5"
+    ]
+    assert _ping_command_args("2001:db8::5", 1.5, platform_name="darwin") == [
+        "ping6", "-n", "-c", "1", "-W", "1500", "2001:db8::5"
+    ]
+
+
+def test_system_ping_echo_uses_measured_time_from_command_output():
+    from subprocess import CompletedProcess
+    from discord_api_trace.network import _system_ping_echo
+
+    calls = []
+
+    def runner(command, **kwargs):
+        calls.append((command, kwargs))
+        return CompletedProcess(command, 0, stdout="64 bytes from 203.0.113.5: time=2.75 ms", stderr="")
+
+    result = _system_ping_echo(
+        "203.0.113.5",
+        1.0,
+        platform_name="linux",
+        runner=runner,
+    )
+
+    assert result == 2.75
+    assert calls[0][0][0] == "ping"
+    assert calls[0][1]["capture_output"] is True
+    assert calls[0][1]["text"] is True
