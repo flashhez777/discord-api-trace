@@ -21,6 +21,76 @@ def _number(value: Any) -> str:
     return f"{numeric:.6f}".rstrip("0").rstrip(".") or "0"
 
 
+def render_vantage_prometheus(summaries: list[dict[str, Any]]) -> str:
+    """Render bounded remote-agent RTT and availability rollups for Prometheus."""
+    lines = [
+        "# HELP discord_api_trace_vantage_samples Number of remote samples in the selected aggregation window.",
+        "# TYPE discord_api_trace_vantage_samples gauge",
+        "# HELP discord_api_trace_vantage_successful_samples Successful remote RTT samples in the selected aggregation window.",
+        "# TYPE discord_api_trace_vantage_successful_samples gauge",
+        "# HELP discord_api_trace_vantage_availability_percent Remote agent sample availability percentage.",
+        "# TYPE discord_api_trace_vantage_availability_percent gauge",
+        "# HELP discord_api_trace_vantage_rtt_avg_ms Mean measured RTT from a remote agent vantage point.",
+        "# TYPE discord_api_trace_vantage_rtt_avg_ms gauge",
+        "# HELP discord_api_trace_vantage_rtt_p50_ms Median measured RTT from a remote agent vantage point.",
+        "# TYPE discord_api_trace_vantage_rtt_p50_ms gauge",
+        "# HELP discord_api_trace_vantage_rtt_p95_ms P95 measured RTT from a remote agent vantage point.",
+        "# TYPE discord_api_trace_vantage_rtt_p95_ms gauge",
+        "# HELP discord_api_trace_vantage_rtt_min_ms Minimum measured RTT from a remote agent vantage point.",
+        "# TYPE discord_api_trace_vantage_rtt_min_ms gauge",
+        "# HELP discord_api_trace_vantage_rtt_max_ms Maximum measured RTT from a remote agent vantage point.",
+        "# TYPE discord_api_trace_vantage_rtt_max_ms gauge",
+        "# HELP discord_api_trace_vantage_packet_loss_percent_avg Mean per-sample packet loss percentage from a remote agent.",
+        "# TYPE discord_api_trace_vantage_packet_loss_percent_avg gauge",
+        "# HELP discord_api_trace_vantage_last_sample_timestamp_seconds Unix timestamp of the last remote sample.",
+        "# TYPE discord_api_trace_vantage_last_sample_timestamp_seconds gauge",
+    ]
+    numeric_metrics = (
+        ("discord_api_trace_vantage_samples", "samples"),
+        ("discord_api_trace_vantage_successful_samples", "successful_samples"),
+        ("discord_api_trace_vantage_availability_percent", "availability_pct"),
+        ("discord_api_trace_vantage_rtt_avg_ms", "rtt_avg_ms"),
+        ("discord_api_trace_vantage_rtt_p50_ms", "rtt_p50_ms"),
+        ("discord_api_trace_vantage_rtt_p95_ms", "rtt_p95_ms"),
+        ("discord_api_trace_vantage_rtt_min_ms", "rtt_min_ms"),
+        ("discord_api_trace_vantage_rtt_max_ms", "rtt_max_ms"),
+        ("discord_api_trace_vantage_packet_loss_percent_avg", "packet_loss_pct_avg"),
+    )
+
+    for summary in summaries:
+        if not isinstance(summary, dict):
+            continue
+        labels = (
+            f'node="{_label(summary.get("node_id", "unknown"))}",'
+            f'reported_region="{_label(summary.get("region", "unspecified"))}",'
+            f'target="{_label(summary.get("target", "unknown"))}",'
+            f'transport="{_label(summary.get("transport", "unknown"))}"'
+        )
+        for metric, field in numeric_metrics:
+            value = summary.get(field)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                continue
+            if math.isfinite(float(value)):
+                lines.append(f"{metric}{{{labels}}} {_number(value)}")
+
+        last_seen = summary.get("last_seen")
+        if isinstance(last_seen, str):
+            from datetime import datetime, timezone
+
+            try:
+                parsed = datetime.fromisoformat(last_seen.replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                lines.append(
+                    "discord_api_trace_vantage_last_sample_timestamp_seconds"
+                    f'{{{labels}}} {parsed.timestamp():.3f}'
+                )
+            except (TypeError, ValueError, OverflowError):
+                pass
+
+    return "\n".join(lines) + "\n"
+
+
 def render_prometheus(state: dict[str, Any]) -> str:
     """Render a self-contained Prometheus text-format snapshot."""
     lines = [

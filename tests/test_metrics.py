@@ -1,4 +1,4 @@
-from discord_api_trace.metrics import render_prometheus
+from discord_api_trace.metrics import render_prometheus, render_vantage_prometheus
 
 
 def test_prometheus_export_contains_probe_health_latency_and_availability():
@@ -86,3 +86,60 @@ def test_prometheus_export_exposes_tcp_connect_rtt_and_packet_loss():
 
     assert 'discord_api_trace_probe_tcp_connect_ms{probe="discord-web"} 22.5' in output
     assert 'discord_api_trace_probe_tcp_packet_loss_percent{probe="discord-web"} 10' in output
+
+
+
+def test_prometheus_export_contains_remote_vantage_latency_and_location_metrics():
+    output = render_vantage_prometheus(
+        [
+            {
+                "node_id": "eu-frankfurt-1",
+                "region": "Frankfurt",
+                "region_source": "agent_reported",
+                "target": "gateway",
+                "transport": "icmp_echo",
+                "samples": 100,
+                "successful_samples": 98,
+                "availability_pct": 98.0,
+                "rtt_avg_ms": 24.5,
+                "rtt_p50_ms": 23.0,
+                "rtt_p95_ms": 39.5,
+                "rtt_min_ms": 18.0,
+                "rtt_max_ms": 72.0,
+                "packet_loss_pct_avg": 2.0,
+                "last_seen": "2026-12-10T07:40:00.000+00:00",
+            }
+        ]
+    )
+
+    assert 'discord_api_trace_vantage_availability_percent{node="eu-frankfurt-1",reported_region="Frankfurt",target="gateway",transport="icmp_echo"} 98' in output
+    assert 'discord_api_trace_vantage_rtt_avg_ms{node="eu-frankfurt-1",reported_region="Frankfurt",target="gateway",transport="icmp_echo"} 24.5' in output
+    assert "discord_api_trace_vantage_rtt_p95_ms" in output
+    assert "discord_api_trace_vantage_packet_loss_percent_avg" in output
+    assert "discord_api_trace_vantage_last_sample_timestamp_seconds" in output
+
+
+def test_prometheus_vantage_labels_are_escaped():
+    output = render_vantage_prometheus(
+        [
+            {
+                "node_id": 'node-"one"',
+                "region": "EU\\West\nFrankfurt",
+                "target": "gateway",
+                "transport": "icmp_echo",
+                "samples": 1,
+                "successful_samples": 1,
+                "availability_pct": 100.0,
+                "rtt_avg_ms": 1.0,
+                "rtt_p50_ms": 1.0,
+                "rtt_p95_ms": 1.0,
+                "rtt_min_ms": 1.0,
+                "rtt_max_ms": 1.0,
+                "packet_loss_pct_avg": 0.0,
+                "last_seen": "2026-12-10T07:40:00.000+00:00",
+            }
+        ]
+    )
+
+    assert 'node="node-\\\"one\\\""' in output
+    assert 'reported_region="EU\\\\West\\nFrankfurt"' in output

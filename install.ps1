@@ -510,6 +510,10 @@ exit /b %ERRORLEVEL%
         Write-Host "    discord-api-trace status" -ForegroundColor White
         Write-Host "    discord-api-trace doctor" -ForegroundColor White
         Write-Host "    discord-api-trace metrics" -ForegroundColor White
+        Write-Host "    discord-api-trace vantages --hours 24" -ForegroundColor White
+        Write-Host "    discord-api-trace collect --key-file C:\secure\agent-keys.json" -ForegroundColor White
+        Write-Host "    discord-api-trace agent --collector-url https://monitor.example.net --node-id NODE_ID --region REGION" -ForegroundColor White
+        Write-Host "    Multi-vantage guide: docs\MULTI_VANTAGE.md" -ForegroundColor DarkGray
         Write-Host "    discord-api-trace history" -ForegroundColor White
         Write-Host ""
         Write-Host "  State: $env:LOCALAPPDATA\discord-api-trace\state.json" -ForegroundColor DarkGray

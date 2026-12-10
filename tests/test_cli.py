@@ -296,3 +296,41 @@ def test_rolling_ping_jitter_does_not_bridge_failed_samples():
     assert result["packet_loss_pct"] == 25.0
     # Only the adjacent successful pair contributes; the 30 ms jump spans loss.
     assert result["jitter_ms"] == 2.0
+
+
+def test_cli_exposes_agent_collector_and_vantages_commands():
+    parser = build_parser()
+    agent = parser.parse_args([
+        "agent",
+        "--collector-url",
+        "https://monitor.example.net",
+        "--node-id",
+        "eu-frankfurt-1",
+        "--region",
+        "Frankfurt",
+        "--target",
+        "all",
+        "--count",
+        "3",
+    ])
+    collect = parser.parse_args([
+        "collect",
+        "--key-file",
+        "agent-keys.json",
+        "--port",
+        "8787",
+    ])
+    vantages = parser.parse_args(["vantages", "--hours", "6", "--json"])
+
+    assert agent.command == "agent"
+    assert agent.collector_url == "https://monitor.example.net"
+    assert agent.node_id == "eu-frankfurt-1"
+    assert agent.region == "Frankfurt"
+    assert agent.target == "all"
+    assert agent.count == 3
+    assert collect.command == "collect"
+    assert collect.key_file.name == "agent-keys.json"
+    assert collect.port == 8787
+    assert vantages.command == "vantages"
+    assert vantages.hours == 6
+    assert vantages.json is True
