@@ -24,13 +24,13 @@ Discord API Trace separates **live service telemetry** from **published API-chan
 
 | Target | Signal |
 |---|---|
-| https://discord.com/ | Web HTTPS response, redirect and latency |
-| https://discord.com/api/v10/gateway | REST reachability and Gateway discovery |
+| <https://discord.com/> | Web HTTPS response, redirect and latency |
+| <https://discord.com/api/v10/gateway> | REST reachability and Gateway discovery |
 | Gateway WSS URL returned by Discord | WebSocket connection and Hello latency |
-| https://docs.discord.com/developers/reference | Developer docs HTTPS availability |
-| https://cdn.discordapp.com/ | CDN edge HTTP/DNS/TLS availability |
-| https://media.discordapp.net/ | Media proxy HTTP/DNS/TLS availability |
-| https://discord.gg/ | Invite edge HTTP/redirect availability |
+| <https://docs.discord.com/developers/reference> | Developer docs HTTPS availability |
+| <https://cdn.discordapp.com/> | CDN edge HTTP/DNS/TLS availability |
+| <https://media.discordapp.net/> | Media proxy HTTP/DNS/TLS availability |
+| <https://discord.gg/> | Invite edge HTTP/redirect availability |
 
 DNS A/AAAA answers and resolver duration are queried using the local operating system resolver. HTTP latency is measured by the local HTTP client. TLS protocol/cipher and certificate expiry are included only when exposed by the HTTP transport.
 
