@@ -1,3 +1,10 @@
+import argparse
+import json
+import os
+
+import pytest
+
+import discord_api_trace.cli as cli
 from discord_api_trace.cli import build_parser, cmd_watch, minimum_watch_interval
 
 
@@ -21,12 +28,11 @@ def test_watch_defaults_to_frequent_live_telemetry():
 
 
 def test_watch_enforces_safe_minimum_interval():
-    assert cmd_watch(__import__("argparse").Namespace(interval=14)) == 2
+    assert cmd_watch(argparse.Namespace(interval=14)) == 2
 
 
 def test_watch_interval_is_not_coupled_to_github_token(monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", "test-token")
-
     assert minimum_watch_interval() == 15
 
 
@@ -36,3 +42,112 @@ def test_status_supports_json_report():
 
     assert args.command == "status"
     assert args.json is True
+
+
+def test_watch_json_writes_only_json_records_to_stdout(monkeypatch, capsys, tmp_path):
+    sample = {
+        "timestamp": "2026-12-10T00:00:00+00:00",
+        "overall": "operational",
+        "vantage": "local",
+        "probes": [],
+        "new_events": [],
+    }
+    monkeypatch.setattr(cli, "collect_telemetry", lambda *_args: sample)
+
+    def stop_after_one(_seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.time, "sleep", stop_after_one)
+    args = argparse.Namespace(interval=15, json=True, data_dir=tmp_path)
+
+    assert cmd_watch(args) == 0
+    captured = capsys.readouterr()
+    records = [line for line in captured.out.splitlines() if line.strip()]
+
+    assert len(records) == 1
+    assert json.loads(records[0]) == sample
+    assert "Watching Discord" in captured.err
+    assert "watch stopped" in captured.err.lower()
+
+
+@pytest.mark.parametrize(
+    ("interval", "elapsed", "expected"),
+    [(30, 4.5, 25.5), (30, 30, 0), (15, 20, 0), (60, 0, 60)],
+)
+def test_watch_cadence_uses_remaining_interval(interval, elapsed, expected):
+    assert cli.watch_sleep_duration(interval, elapsed) == expected
+
+
+def test_metrics_command_emits_prometheus_text(monkeypatch, capsys, tmp_path):
+    import discord_api_trace.cli as cli
+
+    state = {
+        "telemetry_latest": {
+            "overall": "operational",
+            "timestamp": "2026-12-10T00:00:00+00:00",
+            "probes": [],
+            "status_page": {"status": {"indicator": "none"}, "components": []},
+        },
+        "telemetry_history": [],
+    }
+    monkeypatch.setattr(cli.StateStore, "load", lambda _self: state)
+    args = argparse.Namespace(data_dir=tmp_path)
+
+    assert cli.cmd_metrics(args) == 0
+    output = capsys.readouterr().out
+    assert output.startswith("# HELP discord_api_trace_info")
+    assert "discord_api_trace_overall_status" in output
+
+
+def test_cli_exposes_metrics_command():
+    args = build_parser().parse_args(["metrics"])
+    assert args.command == "metrics"
+
+
+def test_doctor_json_reports_safe_runtime_proxy_dns_and_state_details(
+    monkeypatch, capsys, tmp_path
+):
+    import discord_api_trace.cli as cli
+
+    monkeypatch.setattr(cli, "resolve_host", lambda _host: (["203.0.113.8"], 1.25, None))
+    monkeypatch.setattr(
+        cli,
+        "getproxies",
+        lambda: {"https": "http://secret-user:secret-password@proxy.example:8080"},
+    )
+    monkeypatch.setattr(cli, "proxy_bypass", lambda host: host == "discord.com")
+    args = argparse.Namespace(data_dir=tmp_path, json=True)
+
+    assert cli.cmd_doctor(args) == 0
+    output = capsys.readouterr().out
+    report = json.loads(output)
+
+    assert report["state"]["writable"] is True
+    assert report["state"]["schema_version"] >= 4
+    assert report["network"]["proxy_schemes_configured"] == ["https"]
+    assert report["network"]["discord_proxy_bypass"] is True
+    assert report["network"]["dns"]["addresses"] == ["203.0.113.8"]
+    assert "secret-user" not in output
+    assert "secret-password" not in output
+    assert "proxy.example" not in output
+
+
+def test_cli_exposes_doctor_json_command():
+    args = build_parser().parse_args(["doctor", "--json"])
+    assert args.command == "doctor"
+    assert args.json is True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows pathlib cannot construct a native POSIX Path; macOS CI checks the real default")
+def test_macos_uses_application_support_for_default_state(monkeypatch):
+    import discord_api_trace.cli as cli
+    from pathlib import Path
+
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    monkeypatch.delenv("DISCORD_API_TRACE_DATA", raising=False)
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: Path("/Users/test-user"))
+
+    assert cli.default_data_dir() == Path(
+        "/Users/test-user/Library/Application Support/discord-api-trace"
+    )

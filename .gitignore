@@ -10,3 +10,4 @@ data/
 state.json
 *.tmp
 .env
+*.lock

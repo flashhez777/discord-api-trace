@@ -6,8 +6,11 @@ import argparse
 import json
 import logging
 import os
+import platform
 import sys
+import tempfile
 import time
+from urllib.request import getproxies, proxy_bypass
 from pathlib import Path
 from typing import Any
 
@@ -16,11 +19,13 @@ from rich.table import Table
 
 from . import __version__
 from .logging_config import configure_logging
+from .metrics import render_prometheus
 from .state import StateStore
-from .telemetry import collect_telemetry, summarize_history
+from .telemetry import collect_telemetry, resolve_host, summarize_history
 from .tracker import scan
 
 console = Console()
+stderr_console = Console(stderr=True)
 logger = logging.getLogger("discord_api_trace.cli")
 
 
@@ -31,6 +36,8 @@ def default_data_dir() -> Path:
     if os.name == "nt":
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         return Path(base) / "discord-api-trace"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "discord-api-trace"
     base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
     return Path(base) / "discord-api-trace"
 
@@ -38,6 +45,11 @@ def default_data_dir() -> Path:
 def minimum_watch_interval() -> int:
     """Keep live checks responsive without creating excessive repeat traffic."""
     return 15
+
+
+def watch_sleep_duration(interval: int, elapsed: float) -> float:
+    """Return the remaining delay needed to keep start-to-start cadence."""
+    return max(0.0, float(interval) - max(0.0, float(elapsed)))
 
 
 def _event_date(event: dict[str, Any]) -> str:
@@ -82,6 +94,7 @@ def _render_telemetry(result: dict[str, Any]) -> None:
     table.add_column("State", style="bold")
     table.add_column("HTTP", justify="right")
     table.add_column("Latency", justify="right")
+    table.add_column("Ping RTT", justify="right")
     table.add_column("DNS", justify="right")
     table.add_column("TLS", overflow="fold")
     for probe in result.get("probes", []):
@@ -96,6 +109,7 @@ def _render_telemetry(result: dict[str, Any]) -> None:
             str(probe.get("status", "unknown")),
             str(probe.get("http_status") or "—"),
             _latency(probe.get("latency_ms")),
+            _latency(probe.get("ping_rtt_ms")),
             str(len(addresses)),
             tls_text,
         )
@@ -152,6 +166,24 @@ def _render_telemetry(result: dict[str, Any]) -> None:
                 f"[cyan]Maintenance:[/cyan] {item.get('name')} · "
                 f"{item.get('status')} · {item.get('scheduled_for') or 'time not published'}"
             )
+        status_history = result.get("status_history") or {}
+        if status_history:
+            console.print(
+                f"Deep status history: {len(status_history.get('incidents', []))} recent incidents | "
+                f"{len(status_history.get('maintenances', []))} recent maintenances | "
+                f"last refreshed {status_history.get('last_fetched_at') or 'never'}"
+                + (" (cached)" if status_history.get("cached") else "")
+            )
+            for incident in status_history.get("incidents", [])[:5]:
+                console.print(
+                    f"[dim]History incident:[/dim] {incident.get('name')} · "
+                    f"{incident.get('status')} · {incident.get('updated_at') or 'unknown update time'}"
+                )
+            for item in status_history.get("maintenances", [])[:5]:
+                console.print(
+                    f"[dim]History maintenance:[/dim] {item.get('name')} · "
+                    f"{item.get('status')} · {item.get('updated_at') or 'unknown update time'}"
+                )
     else:
         console.print("[yellow]Official Statuspage summary unavailable in this sample.[/yellow]")
 
@@ -211,27 +243,50 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
 def cmd_watch(args: argparse.Namespace) -> int:
     minimum = minimum_watch_interval()
+    json_output = bool(getattr(args, "json", False))
     if args.interval < minimum:
-        console.print(
+        target_console = stderr_console if json_output else console
+        target_console.print(
             f"[red]The live telemetry interval must be at least {minimum} seconds.[/red]"
         )
         return 2
-    console.print(
-        f"Watching Discord live service telemetry every {args.interval} seconds. "
-        "Press Ctrl+C to stop."
-    )
+    if json_output:
+        stderr_console.print(
+            f"Watching Discord live service telemetry every {args.interval} seconds. "
+            "JSON samples are written to stdout. Press Ctrl+C to stop."
+        )
+    else:
+        console.print(
+            f"Watching Discord live service telemetry every {args.interval} seconds. "
+            "Press Ctrl+C to stop."
+        )
     try:
         while True:
+            cycle_started = time.perf_counter()
             result = collect_telemetry(str(args.data_dir))
-            if args.json:
-                print(json.dumps(result, ensure_ascii=False), flush=True)
+            if json_output:
+                print(json.dumps(result, ensure_ascii=False, separators=(",", ":")), flush=True)
             else:
                 _render_telemetry(result)
-                console.print(f"Next telemetry sample in {args.interval} seconds.\n")
-            logger.info("Next live telemetry sample in %d seconds", args.interval)
-            time.sleep(args.interval)
+            elapsed = time.perf_counter() - cycle_started
+            remaining = watch_sleep_duration(args.interval, elapsed)
+            if not json_output:
+                console.print(
+                    f"Next sample in {remaining:.1f} seconds. "
+                    f"Sample duration: {elapsed:.2f} seconds.\n"
+                )
+            logger.info(
+                "Next live telemetry sample in %.2f seconds (last sample took %.2f seconds)",
+                remaining,
+                elapsed,
+            )
+            if remaining > 0:
+                time.sleep(remaining)
     except KeyboardInterrupt:
-        console.print("\nLive telemetry watch stopped.")
+        if json_output:
+            stderr_console.print("\nLive telemetry watch stopped.")
+        else:
+            console.print("\nLive telemetry watch stopped.")
         logger.info("Live telemetry watch stopped by user")
     return 0
 
@@ -249,6 +304,7 @@ def cmd_status(args: argparse.Namespace) -> int:
                     "last_telemetry_sample": state.get("last_telemetry_at"),
                     "stored_events": len(state.get("events", [])),
                     "telemetry_latest": latest,
+                    "status_history": latest.get("status_history", {}),
                     "sample_metrics_24h": rollups,
                 },
                 indent=2,
@@ -284,6 +340,13 @@ def cmd_status(args: argparse.Namespace) -> int:
                 console.print(
                     f"  {group} / {component.get('name')}: {component.get('status')}"
                 )
+        status_history = latest.get("status_history") or {}
+        if status_history:
+            console.print(
+                f"Status history: {len(status_history.get('incidents', []))} incidents | "
+                f"{len(status_history.get('maintenances', []))} maintenances | "
+                f"last refresh {status_history.get('last_fetched_at') or 'never'}"
+            )
 
     if rollups:
         table = Table(title="Local probe sample statistics · last 24 hours")
@@ -312,6 +375,140 @@ def cmd_status(args: argparse.Namespace) -> int:
         console.print(f"{source}: {status} | last success: {last_success}")
         if health.get("message"):
             console.print(f"  [dim]{health['message']}[/dim]")
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """Inspect local runtime, writable state, DNS and proxy configuration safely."""
+    data_dir = args.data_dir.expanduser()
+    state_path = data_dir / "state.json"
+    writable = False
+    write_error: str | None = None
+    state: dict[str, Any] | None = None
+    state_error: str | None = None
+
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix=".discord-api-trace-doctor-",
+            suffix=".tmp",
+            dir=data_dir,
+            delete=True,
+        ) as handle:
+            handle.write("ok")
+            handle.flush()
+        writable = True
+    except OSError as exc:
+        write_error = str(exc)[:400]
+
+    try:
+        state = StateStore(state_path).load()
+    except (OSError, ValueError) as exc:
+        state_error = str(exc)[:600]
+
+    proxies = getproxies()
+    proxy_schemes = sorted(
+        str(key).casefold()
+        for key, value in proxies.items()
+        if value and str(key).casefold() not in ("no", "no_proxy")
+    )
+    bypass = {
+        host: proxy_bypass(host)
+        for host in ("discord.com", "discord.gg", "discordstatus.com")
+    }
+    addresses, dns_ms, dns_error = resolve_host("discord.com")
+
+    report = {
+        "version": __version__,
+        "runtime": {
+            "python": platform.python_version(),
+            "implementation": platform.python_implementation(),
+            "platform": platform.platform(),
+            "executable": sys.executable,
+        },
+        "state": {
+            "directory": str(data_dir),
+            "file": str(state_path),
+            "exists": state_path.exists(),
+            "writable": writable,
+            "write_error": write_error,
+            "readable": state is not None,
+            "read_error": state_error,
+            "schema_version": state.get("schema_version") if state else None,
+            "stored_events": len(state.get("events", [])) if state else None,
+            "telemetry_samples": len(state.get("telemetry_history", [])) if state else None,
+            "gateway_url_cached": bool(state.get("gateway_url")) if state else False,
+            "last_telemetry_at": state.get("last_telemetry_at") if state else None,
+            "status_history_last_fetched_at": (
+                state.get("status_history_last_fetched_at") if state else None
+            ),
+        },
+        "network": {
+            "proxy_schemes_configured": proxy_schemes,
+            "discord_proxy_bypass": bypass.get("discord.com", False),
+            "proxy_bypass_by_host": bypass,
+            "proxy_note": (
+                "Only proxy schemes and bypass decisions are shown. Proxy URLs and "
+                "credentials are deliberately omitted."
+            ),
+            "dns": {
+                "host": "discord.com",
+                "scope": "local OS resolver",
+                "addresses": addresses,
+                "latency_ms": dns_ms,
+                "error": dns_error,
+            },
+        },
+    }
+
+    if getattr(args, "json", False):
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        console.print(f"Discord API Trace v{__version__} · Local diagnostics")
+        console.print(
+            f"Runtime: Python {report['runtime']['python']} "
+            f"({report['runtime']['implementation']})"
+        )
+        console.print(f"Platform: {report['runtime']['platform']}")
+        console.print(f"State file: {state_path}")
+        console.print(
+            f"State read: {'OK' if state is not None else 'FAILED'} | "
+            f"Writable: {'YES' if writable else 'NO'} | "
+            f"Schema: {report['state']['schema_version'] or 'unknown'}"
+        )
+        console.print(
+            f"Stored telemetry samples: {report['state']['telemetry_samples'] or 0} | "
+            f"Events: {report['state']['stored_events'] or 0}"
+        )
+        console.print(
+            f"Gateway URL cached: {'YES' if report['state']['gateway_url_cached'] else 'NO'}"
+        )
+        console.print(
+            f"Environment proxy schemes: {', '.join(proxy_schemes) or 'none detected'}"
+        )
+        for host, is_bypassed in bypass.items():
+            console.print(
+                f"Proxy bypass for {host}: {'yes' if is_bypassed else 'no/unspecified'}"
+            )
+        console.print(
+            f"Local DNS for discord.com: {len(addresses)} address(es) in {dns_ms:.2f} ms"
+            if dns_ms is not None
+            else f"Local DNS for discord.com failed: {dns_error}"
+        )
+        if write_error:
+            console.print(f"[red]State directory write failed:[/red] {write_error}")
+        if state_error:
+            console.print(f"[red]State read failed:[/red] {state_error}")
+
+    return 0 if writable and state is not None else 1
+
+
+def cmd_metrics(args: argparse.Namespace) -> int:
+    """Write Prometheus text exposition for scraping or a textfile collector."""
+    state = StateStore(args.data_dir / "state.json").load()
+    sys.stdout.write(render_prometheus(state))
     return 0
 
 
@@ -379,6 +576,19 @@ def build_parser() -> argparse.ArgumentParser:
     status_parser.add_argument("--json", action="store_true", help="Print the full status report as JSON")
     status_parser.set_defaults(func=cmd_status)
 
+    doctor_parser = subparsers.add_parser(
+        "doctor",
+        help="Inspect local runtime, state directory, DNS and proxy configuration",
+    )
+    doctor_parser.add_argument("--json", action="store_true", help="Print diagnostics as JSON")
+    doctor_parser.set_defaults(func=cmd_doctor)
+
+    metrics_parser = subparsers.add_parser(
+        "metrics",
+        help="Export the latest telemetry and local 24-hour rollups in Prometheus text format",
+    )
+    metrics_parser.set_defaults(func=cmd_metrics)
+
     history_parser = subparsers.add_parser("history", help="Show previously detected service/API events")
     history_parser.add_argument("--limit", type=int, default=25, help="Maximum number of events to show")
     history_parser.add_argument("--json", action="store_true", help="Print events as JSON")
@@ -394,7 +604,12 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "interval", minimum_watch_interval()) < 1:
         parser.error("--interval must be at least 1")
     args.data_dir = args.data_dir.expanduser()
-    log_file = None if args.no_log_file else (args.log_file or args.data_dir / "logs" / "monitor.log")
+    # doctor must remain usable when the selected state/log directory is not writable.
+    log_file = (
+        None
+        if args.no_log_file or (args.command == "doctor" and args.log_file is None)
+        else (args.log_file or args.data_dir / "logs" / "monitor.log")
+    )
     try:
         configure_logging(level=args.log_level, log_file=log_file, json_logs=args.json_logs)
         logger.debug("Using data directory: %s", args.data_dir)

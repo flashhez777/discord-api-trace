@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+from email.utils import parsedate_to_datetime
 import socket
 import ssl
 import time
@@ -39,6 +40,11 @@ class HttpTarget:
     url: str
     allow_client_error: bool = False
     parse_json: bool = False
+    max_body_bytes: int = 256_000
+
+    def __post_init__(self) -> None:
+        if self.max_body_bytes < 1:
+            raise ValueError("max_body_bytes must be positive")
 
 
 HTTP_TARGETS = (
@@ -49,6 +55,7 @@ HTTP_TARGETS = (
         "api",
         GATEWAY_API_URL,
         parse_json=True,
+        max_body_bytes=2_000_000,
     ),
     HttpTarget(
         "discord-docs",
@@ -82,12 +89,31 @@ HTTP_TARGETS = (
         "status",
         STATUS_SUMMARY_URL,
         parse_json=True,
+        max_body_bytes=2_000_000,
+    ),
+    HttpTarget(
+        "discord-status-incidents",
+        "Discord Recent Incident History",
+        "status-history",
+        "https://discordstatus.com/api/v2/incidents.json",
+        parse_json=True,
+        max_body_bytes=2_000_000,
+    ),
+    HttpTarget(
+        "discord-status-maintenances",
+        "Discord Recent Maintenance History",
+        "status-history",
+        "https://discordstatus.com/api/v2/scheduled-maintenances.json",
+        parse_json=True,
+        max_body_bytes=2_000_000,
     ),
 )
 
 VOICE_GROUP_NAME = "voice"
 EVENT_HISTORY_LIMIT = 10_000
 TELEMETRY_HISTORY_LIMIT = 2_880
+STATUS_HISTORY_REFRESH_SECONDS = 300
+STATUS_HISTORY_RETRY_SECONDS = 60
 
 
 def utc_now() -> str:
@@ -133,6 +159,21 @@ def _tls_metadata(response: httpx.Response) -> dict[str, Any]:
     return result
 
 
+def _parse_retry_after(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value.strip()))
+    except ValueError:
+        try:
+            expiry = parsedate_to_datetime(value)
+            if expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            return max(0.0, (expiry - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+
 def _probe_http(
     client: httpx.Client,
     target: HttpTarget,
@@ -143,65 +184,118 @@ def _probe_http(
     addresses, dns_ms, dns_error = resolver(host)
     started = time.perf_counter()
     payload: dict[str, Any] | None = None
+    body = bytearray()
+    body_truncated = False
+    headers = {"Range": f"bytes=0-{target.max_body_bytes - 1}"} if not target.parse_json else {}
 
-    headers = {"Range": "bytes=0-65535"} if not target.parse_json else {}
     try:
-        response = client.get(target.url, headers=headers)
-        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
-        code = response.status_code
-        if code < 400 or (target.allow_client_error and code < 500):
-            state = "up"
-        elif code < 500:
-            state = "degraded"
-        else:
-            state = "down"
+        with client.stream("GET", target.url, headers=headers) as response:
+            for chunk in response.iter_bytes():
+                remaining = target.max_body_bytes + 1 - len(body)
+                if remaining <= 0:
+                    body_truncated = True
+                    break
+                if len(chunk) > remaining:
+                    body.extend(chunk[:remaining])
+                    body_truncated = True
+                    break
+                body.extend(chunk)
+                if len(body) > target.max_body_bytes:
+                    body_truncated = True
+                    break
 
-        error: str | None = None
-        if target.parse_json:
-            try:
-                value = response.json()
-                if not isinstance(value, dict):
-                    raise ValueError("JSON root was not an object")
-                payload = value
-                if target.id == "discord-api":
-                    gateway_url = value.get("url")
-                    if not isinstance(gateway_url, str) or not gateway_url.startswith("wss://"):
-                        state = "degraded"
-                        error = "Get Gateway response did not contain a valid WSS URL"
-                elif target.id == "discord-status":
-                    # Validate the public Statuspage response before accepting the check.
-                    parse_status_summary(value)
-            except (ValueError, json.JSONDecodeError) as exc:
+            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+            code = response.status_code
+            if code == 429:
                 state = "degraded"
-                error = f"Invalid JSON/status response: {exc}"
+                classification = "rate_limited"
+            elif code < 400 or (target.allow_client_error and code < 500):
+                state = "up"
+                classification = "success"
+            elif code < 500:
+                state = "degraded"
+                classification = "client_error"
+            else:
+                state = "down"
+                classification = "server_error"
 
-        probe = {
-            "id": target.id,
-            "label": target.label,
-            "category": target.category,
-            "url": target.url,
-            "host": host,
-            "status": state,
-            "http_status": code,
-            "latency_ms": elapsed_ms,
-            "dns": {
-                "addresses": addresses,
-                "latency_ms": dns_ms,
-                "error": dns_error,
-            },
-            "tls": _tls_metadata(response),
-            "final_url": str(response.url),
-            "content_type": response.headers.get("content-type"),
-            "bytes_received": len(response.content),
-            "error": error,
-        }
+            error: str | None = None
+            if body_truncated and target.parse_json:
+                state = "degraded"
+                error = f"Response exceeded the {target.max_body_bytes}-byte JSON body limit"
+            elif target.parse_json and code < 400:
+                try:
+                    value = json.loads(bytes(body))
+                    if not isinstance(value, dict):
+                        raise ValueError("JSON root was not an object")
+                    payload = value
+                    if target.id == "discord-api":
+                        gateway_url = value.get("url")
+                        if not isinstance(gateway_url, str) or not gateway_url.startswith("wss://"):
+                            state = "degraded"
+                            classification = "invalid_gateway_response"
+                            error = "Get Gateway response did not contain a valid WSS URL"
+                    elif target.id == "discord-status":
+                        parse_status_summary(value)
+                    elif target.id == "discord-status-incidents":
+                        if not isinstance(value.get("incidents"), list):
+                            raise ValueError("Incident history response is missing the incidents array")
+                    elif target.id == "discord-status-maintenances":
+                        if not isinstance(value.get("scheduled_maintenances"), list):
+                            raise ValueError("Maintenance history response is missing its array")
+                except (ValueError, json.JSONDecodeError) as exc:
+                    payload = None
+                    state = "degraded"
+                    classification = "invalid_json"
+                    error = f"Invalid JSON/status response: {exc}"
+
+            retry_after = _parse_retry_after(response.headers.get("retry-after"))
+            safe_headers = {
+                "server": response.headers.get("server"),
+                "cf_ray": response.headers.get("cf-ray"),
+                "request_id": response.headers.get("x-request-id"),
+                "rate_limit_remaining": response.headers.get("x-ratelimit-remaining"),
+                "retry_after": response.headers.get("retry-after"),
+            }
+            probe = {
+                "id": target.id,
+                "label": target.label,
+                "category": target.category,
+                "url": target.url,
+                "host": host,
+                "status": state,
+                "http_classification": classification,
+                "http_status": code,
+                "latency_ms": elapsed_ms,
+                "dns": {
+                    "addresses": addresses,
+                    "latency_ms": dns_ms,
+                    "error": dns_error,
+                },
+                "tls": _tls_metadata(response),
+                "redirect_chain": [
+                    {"status": item.status_code, "host": item.url.host}
+                    for item in response.history
+                ],
+                "final_url": str(response.url),
+                "content_type": response.headers.get("content-type"),
+                "headers": {key: value for key, value in safe_headers.items() if value is not None},
+                "retry_after_seconds": retry_after,
+                "rate_limit_remaining": response.headers.get("x-ratelimit-remaining"),
+                "bytes_received": len(body),
+                "body_truncated": body_truncated,
+                "error": error,
+            }
+
         logger.info(
-            "Probe %s: %s HTTP %s in %.2f ms (%d DNS address(es))",
+            "Probe %s: %s HTTP %s in %.2f ms (%d DNS address(es), %d bytes%s)",
             target.id,
             state,
             code,
             elapsed_ms,
             len(addresses),
+            len(body),
+            ", body truncated" if body_truncated else "",
         )
         return probe, payload
     except (httpx.HTTPError, OSError, ValueError) as exc:
@@ -214,6 +308,7 @@ def _probe_http(
             "url": target.url,
             "host": host,
             "status": "down",
+            "http_classification": "transport_error",
             "http_status": None,
             "latency_ms": elapsed_ms,
             "dns": {
@@ -222,13 +317,65 @@ def _probe_http(
                 "error": dns_error,
             },
             "tls": {},
+            "redirect_chain": [],
             "final_url": None,
             "content_type": None,
-            "bytes_received": 0,
+            "headers": {},
+            "retry_after_seconds": None,
+            "bytes_received": len(body),
+            "body_truncated": body_truncated,
             "error": message,
         }
         logger.warning("Probe %s failed after %.2f ms: %s", target.id, elapsed_ms, message)
         return probe, None
+
+
+def _compact_status_record(record: dict[str, Any]) -> dict[str, Any]:
+    raw_updates = record.get("incident_updates") or []
+    recent_updates = []
+    if isinstance(raw_updates, list):
+        for update in raw_updates[-5:]:
+            if not isinstance(update, dict):
+                continue
+            body = update.get("body")
+            recent_updates.append(
+                {
+                    "id": str(update.get("id") or ""),
+                    "status": str(update.get("status") or "unknown"),
+                    "created_at": update.get("created_at"),
+                    "updated_at": update.get("updated_at"),
+                    "body": str(body)[:1_000] if body is not None else None,
+                }
+            )
+    return {
+        "id": str(record.get("id") or ""),
+        "name": str(record.get("name") or "Untitled"),
+        "status": str(record.get("status") or "unknown"),
+        "impact": str(record.get("impact") or "none"),
+        "created_at": record.get("created_at"),
+        "updated_at": record.get("updated_at"),
+        "resolved_at": record.get("resolved_at"),
+        "shortlink": record.get("shortlink"),
+        "scheduled_for": record.get("scheduled_for"),
+        "scheduled_until": record.get("scheduled_until"),
+        "updates_count": len(raw_updates) if isinstance(raw_updates, list) else 0,
+        "recent_updates": recent_updates,
+    }
+
+
+def parse_status_history(payload: dict[str, Any], collection: str) -> list[dict[str, Any]]:
+    """Validate and normalize a documented Statuspage history endpoint response."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("page"), dict):
+        raise ValueError("Statuspage history response is missing page metadata")
+    records = payload.get(collection)
+    if not isinstance(records, list):
+        raise ValueError(f"Statuspage history response is missing {collection}")
+    normalized = [
+        _compact_status_record(record)
+        for record in records
+        if isinstance(record, dict) and record.get("id")
+    ]
+    return normalized
 
 
 def parse_status_summary(payload: dict[str, Any]) -> dict[str, Any]:
@@ -286,26 +433,12 @@ def parse_status_summary(payload: dict[str, Any]) -> dict[str, Any]:
         records = payload.get(name) or []
         if not isinstance(records, list):
             return []
-        compacted: list[dict[str, Any]] = []
-        for record in records:
-            if not isinstance(record, dict):
-                continue
-            compacted.append(
-                {
-                    "id": str(record.get("id") or ""),
-                    "name": str(record.get("name") or "Untitled"),
-                    "status": str(record.get("status") or "unknown"),
-                    "impact": str(record.get("impact") or "none"),
-                    "created_at": record.get("created_at"),
-                    "updated_at": record.get("updated_at"),
-                    "resolved_at": record.get("resolved_at"),
-                    "shortlink": record.get("shortlink"),
-                    "scheduled_for": record.get("scheduled_for"),
-                    "scheduled_until": record.get("scheduled_until"),
-                    "updates_count": len(record.get("incident_updates") or []),
-                }
-            )
-        return compacted
+        return [
+            _compact_status_record(record)
+            for record in records
+            if isinstance(record, dict) and record.get("id")
+        ]
+
 
     counts: dict[str, int] = {}
     for component in components:
@@ -371,6 +504,8 @@ def _probe_gateway(
             "dns": {"addresses": [], "latency_ms": None, "error": "Get Gateway URL unavailable"},
             "hello_received": False,
             "heartbeat_interval_ms": None,
+            "ping_rtt_ms": None,
+            "ping_error": None,
             "error": "Gateway probe skipped because the REST API did not return a URL",
         }
 
@@ -401,6 +536,23 @@ def _probe_gateway(
         heartbeat = data.get("heartbeat_interval") if isinstance(data, dict) else None
         if not isinstance(heartbeat, (int, float)) or heartbeat <= 0:
             raise ValueError("Gateway Hello event did not contain a valid heartbeat_interval")
+
+        # An RFC 6455 Ping/Pong gives a separate live round-trip sample after
+        # the initial Hello. It is optional and must not turn a valid Hello into
+        # a failed Gateway check if the peer or library cannot provide it.
+        ping_rtt_ms: float | None = None
+        ping_error: str | None = None
+        try:
+            ping_started = time.perf_counter()
+            ping_waiter = connection.ping()
+            ping_completed = ping_waiter.wait(timeout=3)
+            if ping_completed:
+                ping_rtt_ms = round((time.perf_counter() - ping_started) * 1000, 2)
+            else:
+                ping_error = "Gateway Ping/Pong did not complete within 3 seconds"
+        except Exception as exc:
+            ping_error = str(exc)[:300]
+
         elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
         result = {
             "id": "discord-gateway",
@@ -412,6 +564,8 @@ def _probe_gateway(
             "dns": {"addresses": addresses, "latency_ms": dns_ms, "error": dns_error},
             "hello_received": True,
             "heartbeat_interval_ms": int(heartbeat),
+            "ping_rtt_ms": ping_rtt_ms,
+            "ping_error": ping_error,
             "error": None,
         }
         logger.info(
@@ -435,6 +589,8 @@ def _probe_gateway(
             "dns": {"addresses": addresses, "latency_ms": dns_ms, "error": dns_error},
             "hello_received": False,
             "heartbeat_interval_ms": None,
+            "ping_rtt_ms": None,
+            "ping_error": None,
             "error": message,
         }
     finally:
@@ -639,8 +795,21 @@ def _detect_status_events(
                         url=item.get("shortlink") or "https://discordstatus.com/",
                     )
             current_ids = {item["id"] for item in current.get(collection, [])}
+            history_records = (
+                state.get("status_incident_history", [])
+                if collection == "incidents"
+                else state.get("status_maintenance_history", [])
+            )
+            history_by_id = {
+                str(item.get("id")): item
+                for item in history_records
+                if isinstance(item, dict)
+            }
             for previous_id, previous_item in old_records.items():
                 if previous_id not in current_ids:
+                    historical = history_by_id.get(previous_id, {})
+                    if historical.get("status") in ("resolved", "postmortem", "completed"):
+                        continue
                     _add_event(
                         state,
                         events,
@@ -675,15 +844,26 @@ def _detect_probe_events(
         old = previous.get(probe["id"])
         if old and old.get("status") != "cached" and old.get("status") != probe.get("status"):
             status = probe.get("status")
+            is_history_source = probe.get("category") == "status-history"
             _add_event(
                 state,
                 events,
-                event_type="service_probe_change",
+                event_type=(
+                    "status_history_source_change"
+                    if is_history_source else "service_probe_change"
+                ),
                 event_id=probe["id"],
                 title=f"{probe['label']} changed: {old.get('status')} → {status}",
-                source_label="Discord Live Network Telemetry",
+                source_label=(
+                    "Discord Statuspage History API"
+                    if is_history_source else "Discord Live Network Telemetry"
+                ),
                 timestamp=timestamp,
-                impact="outage" if status == "down" else "recovered",
+                impact=(
+                    "review" if is_history_source and status in ("down", "degraded")
+                    else "outage" if status == "down"
+                    else "recovered"
+                ),
                 probe_id=probe["id"],
                 previous=old.get("status"),
                 current=status,
@@ -692,12 +872,19 @@ def _detect_probe_events(
 
 
 def _overall_status(probes: list[dict[str, Any]], status_page: dict[str, Any] | None) -> str:
+    # Historical feeds enrich the timeline; they are not user-facing service paths.
+    health_probes = [
+        item for item in probes
+        if item.get("category") != "status-history"
+    ]
     essential_ids = {"discord-web", "discord-api", "discord-gateway"}
     essential_down = any(
         item.get("id") in essential_ids and item.get("status") == "down"
-        for item in probes
+        for item in health_probes
     )
-    all_down = bool(probes) and all(item.get("status") == "down" for item in probes)
+    all_down = bool(health_probes) and all(
+        item.get("status") == "down" for item in health_probes
+    )
     indicator = (
         status_page.get("status", {}).get("indicator", "unknown")
         if status_page
@@ -724,16 +911,114 @@ def _overall_status(probes: list[dict[str, Any]], status_page: dict[str, Any] | 
     ):
         return "outage"
     if (
-        any(item.get("status") in ("down", "degraded") for item in probes)
+        any(item.get("status") in ("down", "degraded") for item in health_probes)
         or indicator in ("minor", "maintenance")
         or degraded_component
     ):
         return "degraded"
     if not status_page or indicator == "unknown":
         return "unknown"
-    if probes:
+    if health_probes:
         return "operational"
     return "unknown"
+
+
+def _status_history_due(state: dict[str, Any], now: datetime | None = None) -> bool:
+    last_success = state.get("status_history_last_fetched_at")
+    last_attempt = state.get("status_history_last_attempt_at")
+    current = now or datetime.now(timezone.utc)
+
+    def parse_timestamp(value: Any) -> datetime | None:
+        if not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            return None
+
+    success_time = parse_timestamp(last_success)
+    attempt_time = parse_timestamp(last_attempt)
+    if attempt_time and (success_time is None or attempt_time > success_time):
+        return (current - attempt_time).total_seconds() >= STATUS_HISTORY_RETRY_SECONDS
+    if success_time is None:
+        return True
+    return (current - success_time).total_seconds() >= STATUS_HISTORY_REFRESH_SECONDS
+
+
+def _detect_status_history_events(
+    state: dict[str, Any],
+    incidents: list[dict[str, Any]],
+    maintenances: list[dict[str, Any]],
+    status_page: dict[str, Any] | None,
+    timestamp: str,
+    events: list[dict[str, Any]],
+) -> None:
+    # The summary feed covers active items. This deeper feed is used to catch
+    # resolved incidents and completed maintenance published between samples.
+    if not state.get("status_history_last_fetched_at"):
+        return
+    active_incidents = {
+        str(item.get("id"))
+        for item in (status_page or {}).get("incidents", [])
+    }
+    active_maintenances = {
+        str(item.get("id"))
+        for item in (status_page or {}).get("scheduled_maintenances", [])
+    }
+    for collection, records, active_ids, event_type, label in (
+        (
+            "status_incident_history",
+            incidents,
+            active_incidents,
+            "status_incident_history",
+            "incident",
+        ),
+        (
+            "status_maintenance_history",
+            maintenances,
+            active_maintenances,
+            "status_maintenance_history",
+            "scheduled maintenance",
+        ),
+    ):
+        old_records = {
+            str(item.get("id")): item
+            for item in state.get(collection, [])
+            if isinstance(item, dict) and item.get("id")
+        }
+        for item in records:
+            record_id = str(item.get("id") or "")
+            if not record_id or record_id in active_ids:
+                continue
+            old = old_records.get(record_id)
+            if old is None:
+                action = "recorded"
+                changed = True
+            else:
+                changed = (
+                    old.get("status") != item.get("status")
+                    or old.get("updated_at") != item.get("updated_at")
+                )
+                action = "updated"
+            if not changed:
+                continue
+            _add_event(
+                state,
+                events,
+                event_type=event_type,
+                event_id=record_id,
+                title=f"Discord {label} history {action}: {item['name']} ({item['status']})",
+                source_label="Discord Official Status History",
+                timestamp=timestamp,
+                impact=(
+                    "recovered"
+                    if item.get("status") in ("resolved", "completed", "postmortem")
+                    else item.get("impact", "review")
+                ),
+                record=item,
+                url=item.get("shortlink") or "https://discordstatus.com/",
+            )
 
 
 def collect_telemetry(
@@ -770,9 +1055,15 @@ def collect_telemetry(
         # when a WebSocket connection using the cached URL cannot be established.
         cached_gateway_url = state.get("gateway_url")
         use_cached_gateway = isinstance(cached_gateway_url, str) and bool(cached_gateway_url)
+        status_history_due = _status_history_due(state)
+        history_target_ids = {
+            "discord-status-incidents",
+            "discord-status-maintenances",
+        }
         targets = [
             target for target in HTTP_TARGETS
             if not (use_cached_gateway and target.id == "discord-api")
+            and (status_history_due or target.id not in history_target_ids)
         ]
         with ThreadPoolExecutor(max_workers=len(targets), thread_name_prefix="discord-probe") as pool:
             futures = [
@@ -826,6 +1117,8 @@ def collect_telemetry(
                 if api_payload is not None:
                     payloads[target.id] = api_payload
                 continue
+            if target.id not in result_by_id:
+                continue
             probe, payload = result_by_id[target.id]
             probes.append(probe)
             payloads[target.id] = payload
@@ -871,6 +1164,48 @@ def collect_telemetry(
             except ValueError as exc:
                 logger.warning("Discord Statuspage parsing failed: %s", exc)
 
+        status_history_error: str | None = None
+        status_history_refreshed = False
+        if status_history_due:
+            state["status_history_last_attempt_at"] = timestamp
+            incident_payload = payloads.get("discord-status-incidents")
+            maintenance_payload = payloads.get("discord-status-maintenances")
+            try:
+                if not isinstance(incident_payload, dict) or not isinstance(maintenance_payload, dict):
+                    raise ValueError("One or more Statuspage history feeds were unavailable")
+                incidents = parse_status_history(incident_payload, "incidents")
+                maintenances = parse_status_history(
+                    maintenance_payload,
+                    "scheduled_maintenances",
+                )
+                _detect_status_history_events(
+                    state,
+                    incidents,
+                    maintenances,
+                    status_page,
+                    timestamp,
+                    events,
+                )
+                state["status_incident_history"] = incidents
+                state["status_maintenance_history"] = maintenances
+                state["status_history_last_fetched_at"] = timestamp
+                state["status_history_last_error"] = None
+                status_history_refreshed = True
+            except ValueError as exc:
+                status_history_error = str(exc)
+                state["status_history_last_error"] = status_history_error
+                logger.warning("Discord Statuspage history refresh failed: %s", exc)
+
+        status_history = {
+            "cached": not status_history_refreshed,
+            "refresh_due": status_history_due,
+            "last_fetched_at": state.get("status_history_last_fetched_at"),
+            "last_attempt_at": state.get("status_history_last_attempt_at"),
+            "incidents": state.get("status_incident_history", []),
+            "maintenances": state.get("status_maintenance_history", []),
+            "error": status_history_error or state.get("status_history_last_error"),
+        }
+
         overall = _overall_status(probes, status_page)
         _detect_probe_events(state, probes, timestamp, events)
         _detect_status_events(state, status_page, timestamp, events)
@@ -884,10 +1219,12 @@ def collect_telemetry(
             "vantage": "local",
             "probes": probes,
             "status_page": status_page,
+            "status_history": status_history,
             "errors": [
                 {
                     "id": item["id"],
                     "label": item["label"],
+                    "category": item.get("category"),
                     "error": item.get("error") or item.get("dns", {}).get("error"),
                 }
                 for item in probes
@@ -906,6 +1243,7 @@ def collect_telemetry(
                     "latency_ms": item.get("latency_ms"),
                 }
                 for item in probes
+                if item.get("category") != "status-history"
             ],
             "status_page": {
                 "indicator": status_page["status"]["indicator"],
@@ -938,7 +1276,24 @@ def collect_telemetry(
                 ),
             }
         state["events"] = state["events"][:EVENT_HISTORY_LIMIT]
-        store.save(state)
+        store.save_merged(
+            state,
+            sections=(
+                "gateway_url",
+                "gateway_url_fetched_at",
+                "telemetry_latest",
+                "telemetry_history",
+                "status_page_snapshot",
+                "status_history_last_fetched_at",
+                "status_history_last_attempt_at",
+                "status_history_last_error",
+                "status_incident_history",
+                "status_maintenance_history",
+                "last_telemetry_at",
+                "last_attempt_at",
+            ),
+            source_health_prefixes=("telemetry:",),
+        )
 
         logger.info(
             "Telemetry complete: %s; %d HTTP/WebSocket probes, %d official regions, %d new event(s)",

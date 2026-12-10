@@ -12,7 +12,7 @@ This document is a technical research index, not a promise that Discord's API be
 3. Discord's `discord-api-spec` repository contains a standard OpenAPI file and a separate preview file. The repository warns that the public preview may change without notice and directs developers to follow the docs when they disagree.
 4. Wrapper libraries, community posts, and issue threads can help find edge cases but are not authoritative statements of platform behavior.
 
-## Publication scanner behavior retained in version 0.2.0
+## Publication scanner behavior retained in version 0.3.0
 
 Discord API Trace performs read-only GET requests to public source material and stores compact local state.
 
@@ -21,7 +21,7 @@ Discord API Trace performs read-only GET requests to public source material and 
 - **OpenAPI stable source:** Reads `specs/openapi.json` and creates fingerprints for each HTTP operation and reusable API component.
 - **OpenAPI preview source:** Independently reads `specs/openapi_preview.json`. Its baseline and events are kept separate from the stable spec.
 - **Change classification:** Added, removed, or changed definitions are emitted as events. Removed routes and selected reusable components receive a `potentially-breaking` review priority; added definitions are `new-surface`; other modifications are `review`. These labels are heuristics, not formal semantic-versioning or compatibility guarantees.
-- **State:** Stores source validators, heads, fingerprints, health, and bounded event history. State schema v1 and v2 migrate to v3 without discarding the previous changelog IDs, repository heads, validators, or event history.
+- **State:** Stores source validators, heads, fingerprints, health, and bounded event history. State schema v1, v2 and v3 migrate to v4 without discarding the previous changelog IDs, repository heads, validators, or event history.
 - **Logging:** Console diagnostics go to stderr. Structured JSON records are written to a rotating log file by default; HTTP retries, rate limits, source errors, and scan summaries are recorded.
 - **Installer:** PowerShell verifies the published SHA-256 checksum, installs Python 3.11+ into an isolated virtual environment, checks the installed CLI, and writes a timestamped installer log. Node.js/npm are development tooling only, not monitor runtime prerequisites.
 
@@ -31,23 +31,38 @@ The changelog/docs/OpenAPI scanner monitors public artifacts, not a complete Dis
 
 A history-gap warning is emitted when a saved documentation/spec commit head is outside the 100-commit fetch window. A source's validators and baseline advance only after that source fetch and parse succeeds.
 
-## Live telemetry behavior in version 0.2.0
+## Live telemetry behavior in version 0.3.0
 
 Live telemetry is separate from the publication scanner:
 
 - **Web/API:** Checks Discord Web and the documented unauthenticated Get Gateway REST endpoint.
-- **Gateway:** Opens the returned WSS URL, validates the Hello event (opcode 10) and heartbeat interval, and closes without sending Identify.
+- **Gateway:** Opens the returned WSS URL, validates the Hello event (opcode 10) and heartbeat interval, measures one optional Ping/Pong RTT, and closes without sending Identify.
 - **Documentation/CDN/media/invites:** Measures local HTTPS/DNS/TLS reachability for the public Discord sites.
-- **Statuspage:** Reads the public Statuspage summary endpoint and dynamically enumerates status components, groups, Voice-region children, incidents and scheduled maintenance.
+- **Statuspage:** Reads the public Statuspage summary endpoint and dynamically enumerates status components, groups, Voice-region children, active incidents and upcoming maintenance. It also polls the documented incidents and scheduled-maintenance history endpoints every five minutes to retain resolved incidents and completed maintenance.
 - **Change detection:** Detects local probe transitions, Statuspage rollup/component transitions, and new or updated incident/maintenance entries.
-- **Metrics:** Stores the latest sample and a bounded rolling history; status reports local sample availability and p50/p95 latency for each probe.
-- **State:** Schema v3 adds telemetry samples and Statuspage baselines while preserving old publication-scanner state.
+- **Metrics:** Stores the latest sample and a bounded rolling history; status reports local sample availability and p50/p95 latency for each probe. The metrics command exports Prometheus text-format metrics for the overall status, probes, component states and local historical statistics.
+- **State:** Schema v4 stores telemetry, history-feed baselines, Gateway cache and scanner state. Cross-process locking and merge-safe atomic writes prevent concurrent scanner/telemetry processes from clobbering each other's changes.
+
+### Reliability and diagnostics
+
+HTTP response bodies are bounded by per-target byte caps. JSON payloads are parsed only when complete; truncated or malformed responses are marked degraded. HTTP 429 responses retain a rate-limited classification, Retry-After value and remaining quota header. Redirect metadata is reduced to status code and destination host to avoid persisting query strings or credentials.
+
+The optional `doctor` command checks the local Python runtime, state read/write access, DNS and proxy configuration. It reports proxy schemes and bypass decisions only, never proxy URLs, usernames or passwords. JSON watch output is one compact object per sample on stdout, while operator notices remain on stderr. The sample interval is measured start-to-start rather than adding probe execution time to the configured interval.
 
 ### Worldwide telemetry boundary
 
 Voice-region states come from Discord's own public Statuspage. DNS, HTTP, TLS and Gateway latency are measured from the machine running the monitor. A single PC cannot directly measure the latency of every Discord point of presence. Independent worldwide RTT measurement requires separate remote agents and a telemetry aggregation service; this release does not claim to provide that.
 
 The official Statuspage may lag an event and does not expose Discord's private internal metrics. A successful Gateway Hello confirms that the public handshake path is reachable, not that any particular bot can Identify, that privileged intents are enabled, or that guild event delivery works.
+
+### Statuspage history endpoints
+
+Discord's public Status API documents a recent incident-history feed and a scheduled-maintenance history feed in addition to the live summary. The monitor consumes:
+
+- `/api/v2/incidents.json` for recent incidents, including resolved/postmortem records.
+- `/api/v2/scheduled-maintenances.json` for recent planned maintenance, including completed records.
+
+These are slower history sources, not health probes. They refresh every five minutes; failed attempts are retried no sooner than 60 seconds. A history-feed outage is surfaced as a source error but does not lower the overall service health indicator.
 
 ## Core API surface reference
 

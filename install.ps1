@@ -507,6 +507,8 @@ exit /b %ERRORLEVEL%
         Write-Host "    discord-api-trace watch" -ForegroundColor White
         Write-Host "    discord-api-trace scan" -ForegroundColor White
         Write-Host "    discord-api-trace status" -ForegroundColor White
+        Write-Host "    discord-api-trace doctor" -ForegroundColor White
+        Write-Host "    discord-api-trace metrics" -ForegroundColor White
         Write-Host "    discord-api-trace history" -ForegroundColor White
         Write-Host ""
         Write-Host "  State: $env:LOCALAPPDATA\discord-api-trace\state.json" -ForegroundColor DarkGray
