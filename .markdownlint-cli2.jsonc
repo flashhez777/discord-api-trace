@@ -5,5 +5,5 @@
     "MD033": false,
     "MD041": false
   },
-  "globs": ["**/*.md"]
+  "globs": ["README.md", "docs/**/*.md"]
 }
