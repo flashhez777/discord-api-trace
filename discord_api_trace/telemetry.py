@@ -867,6 +867,95 @@ def _overall_status(probes: list[dict[str, Any]], status_page: dict[str, Any] | 
     return "unknown"
 
 
+def _status_history_due(state: dict[str, Any], now: datetime | None = None) -> bool:
+    previous = state.get("status_history_last_fetched_at")
+    if not previous:
+        return True
+    try:
+        last_fetched = datetime.fromisoformat(str(previous).replace("Z", "+00:00"))
+        if last_fetched.tzinfo is None:
+            last_fetched = last_fetched.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return True
+    current = now or datetime.now(timezone.utc)
+    return (current - last_fetched).total_seconds() >= STATUS_HISTORY_REFRESH_SECONDS
+
+
+def _detect_status_history_events(
+    state: dict[str, Any],
+    incidents: list[dict[str, Any]],
+    maintenances: list[dict[str, Any]],
+    status_page: dict[str, Any] | None,
+    timestamp: str,
+    events: list[dict[str, Any]],
+) -> None:
+    # The summary feed covers active items. This deeper feed is used to catch
+    # resolved incidents and completed maintenance published between samples.
+    if not state.get("status_history_last_fetched_at"):
+        return
+    active_incidents = {
+        str(item.get("id"))
+        for item in (status_page or {}).get("incidents", [])
+    }
+    active_maintenances = {
+        str(item.get("id"))
+        for item in (status_page or {}).get("scheduled_maintenances", [])
+    }
+    for collection, records, active_ids, event_type, label in (
+        (
+            "status_incident_history",
+            incidents,
+            active_incidents,
+            "status_incident_history",
+            "incident",
+        ),
+        (
+            "status_maintenance_history",
+            maintenances,
+            active_maintenances,
+            "status_maintenance_history",
+            "scheduled maintenance",
+        ),
+    ):
+        old_records = {
+            str(item.get("id")): item
+            for item in state.get(collection, [])
+            if isinstance(item, dict) and item.get("id")
+        }
+        for item in records:
+            record_id = str(item.get("id") or "")
+            if not record_id or record_id in active_ids:
+                continue
+            old = old_records.get(record_id)
+            if old is None:
+                action = "recorded"
+                changed = True
+            else:
+                changed = (
+                    old.get("status") != item.get("status")
+                    or old.get("updated_at") != item.get("updated_at")
+                )
+                action = "updated"
+            if not changed:
+                continue
+            _add_event(
+                state,
+                events,
+                event_type=event_type,
+                event_id=record_id,
+                title=f"Discord {label} history {action}: {item['name']} ({item['status']})",
+                source_label="Discord Official Status History",
+                timestamp=timestamp,
+                impact=(
+                    "recovered"
+                    if item.get("status") in ("resolved", "completed", "postmortem")
+                    else item.get("impact", "review")
+                ),
+                record=item,
+                url=item.get("shortlink") or "https://discordstatus.com/",
+            )
+
+
 def collect_telemetry(
     data_dir: str | Path,
     *,
@@ -901,9 +990,15 @@ def collect_telemetry(
         # when a WebSocket connection using the cached URL cannot be established.
         cached_gateway_url = state.get("gateway_url")
         use_cached_gateway = isinstance(cached_gateway_url, str) and bool(cached_gateway_url)
+        status_history_due = _status_history_due(state)
+        history_target_ids = {
+            "discord-status-incidents",
+            "discord-status-maintenances",
+        }
         targets = [
             target for target in HTTP_TARGETS
             if not (use_cached_gateway and target.id == "discord-api")
+            and (status_history_due or target.id not in history_target_ids)
         ]
         with ThreadPoolExecutor(max_workers=len(targets), thread_name_prefix="discord-probe") as pool:
             futures = [
@@ -957,6 +1052,8 @@ def collect_telemetry(
                 if api_payload is not None:
                     payloads[target.id] = api_payload
                 continue
+            if target.id not in result_by_id:
+                continue
             probe, payload = result_by_id[target.id]
             probes.append(probe)
             payloads[target.id] = payload
@@ -1002,6 +1099,41 @@ def collect_telemetry(
             except ValueError as exc:
                 logger.warning("Discord Statuspage parsing failed: %s", exc)
 
+        status_history_error: str | None = None
+        if status_history_due:
+            incident_payload = payloads.get("discord-status-incidents")
+            maintenance_payload = payloads.get("discord-status-maintenances")
+            try:
+                if not isinstance(incident_payload, dict) or not isinstance(maintenance_payload, dict):
+                    raise ValueError("One or more Statuspage history feeds were unavailable")
+                incidents = parse_status_history(incident_payload, "incidents")
+                maintenances = parse_status_history(
+                    maintenance_payload,
+                    "scheduled_maintenances",
+                )
+                _detect_status_history_events(
+                    state,
+                    incidents,
+                    maintenances,
+                    status_page,
+                    timestamp,
+                    events,
+                )
+                state["status_incident_history"] = incidents
+                state["status_maintenance_history"] = maintenances
+                state["status_history_last_fetched_at"] = timestamp
+            except ValueError as exc:
+                status_history_error = str(exc)
+                logger.warning("Discord Statuspage history refresh failed: %s", exc)
+
+        status_history = {
+            "cached": not status_history_due,
+            "last_fetched_at": state.get("status_history_last_fetched_at"),
+            "incidents": state.get("status_incident_history", []),
+            "maintenances": state.get("status_maintenance_history", []),
+            "error": status_history_error,
+        }
+
         overall = _overall_status(probes, status_page)
         _detect_probe_events(state, probes, timestamp, events)
         _detect_status_events(state, status_page, timestamp, events)
@@ -1015,6 +1147,7 @@ def collect_telemetry(
             "vantage": "local",
             "probes": probes,
             "status_page": status_page,
+            "status_history": status_history,
             "errors": [
                 {
                     "id": item["id"],
@@ -1069,7 +1202,22 @@ def collect_telemetry(
                 ),
             }
         state["events"] = state["events"][:EVENT_HISTORY_LIMIT]
-        store.save(state)
+        store.save_merged(
+            state,
+            sections=(
+                "gateway_url",
+                "gateway_url_fetched_at",
+                "telemetry_latest",
+                "telemetry_history",
+                "status_page_snapshot",
+                "status_history_last_fetched_at",
+                "status_incident_history",
+                "status_maintenance_history",
+                "last_telemetry_at",
+                "last_attempt_at",
+            ),
+            source_health_prefixes=("telemetry:",),
+        )
 
         logger.info(
             "Telemetry complete: %s; %d HTTP/WebSocket probes, %d official regions, %d new event(s)",
