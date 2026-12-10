@@ -22,7 +22,7 @@ class ApiClient:
             follow_redirects=True,
             transport=transport,
             headers={
-                "User-Agent": "discord-api-trace/0.0.0 (+https://github.com/flashhez777/discord-api-trace)",
+                "User-Agent": "discord-api-trace/0.0.1 (+https://github.com/flashhez777/discord-api-trace)",
                 "Accept": "application/vnd.github+json, text/plain;q=0.9, */*;q=0.8",
                 "X-GitHub-Api-Version": "2022-11-28",
             },

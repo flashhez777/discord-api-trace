@@ -9,33 +9,79 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: publish-discord-api-trace-release
+  cancel-in-progress: false
+
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  validate:
+    name: Validate Python ${{ matrix.python-version }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12"]
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install project dependencies and verify tests
+          cache: npm
+
+      - name: Install Python package and test dependencies
+        run: python -m pip install --disable-pip-version-check -e ".[dev]"
+
+      - name: Install Node.js tooling
+        run: npm install --no-audit --no-fund
+
+      - name: Run Python tests
+        run: python -m pytest -q
+
+      - name: Check Markdown
+        run: npm run lint:md
+
+      - name: Validate PowerShell installer syntax
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          python -m pip install -e ".[dev]"
-          npm install --no-audit --no-fund
-          python -m pytest -q
-          npm run lint:md
+          $tokens = $null
+          $parseErrors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $PWD 'install.ps1'),
+            [ref]$tokens,
+            [ref]$parseErrors
+          )
+          if ($parseErrors.Count -gt 0) {
+            $parseErrors | Format-List | Out-String | Write-Error
+            exit 1
+          }
+          Write-Host "install.ps1 syntax is valid."
+
+  release:
+    name: Publish versioned release
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
       - name: Read version and check release state
         id: release
         shell: bash
         run: |
           version="v$(tr -d '[:space:]' < VERSION)"
           if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "VERSION must be a semantic version such as 0.0.0" >&2
+            echo "VERSION must be a semantic version such as 0.0.1" >&2
             exit 1
           fi
           echo "tag=$version" >> "$GITHUB_OUTPUT"
@@ -47,12 +93,14 @@ jobs:
           fi
         env:
           GH_TOKEN: ${{ github.token }}
+
       - name: Package source archive
         if: steps.release.outputs.exists == 'false'
         run: |
           mkdir -p dist
           git archive --format=zip --prefix=discord-api-trace/ --output=dist/discord-api-trace.zip HEAD
           (cd dist && sha256sum discord-api-trace.zip > SHA256SUMS)
+
       - name: Publish versioned release and installer assets
         if: steps.release.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
@@ -69,3 +117,7 @@ jobs:
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Report existing release
+        if: steps.release.outputs.exists == 'true'
+        run: echo "The requested tag already exists; GitHub release assets were left unchanged."

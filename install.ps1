@@ -1,3 +1,4 @@
+#Requires -Version 5.1
 $ErrorActionPreference = "Stop"
 $Owner = "flashhez777"
 $Repo = "discord-api-trace"
@@ -89,7 +90,7 @@ function Resolve-ReleaseTag {
         if (-not $release.tag_name) { throw "GitHub did not return a release tag." }
         return [string]$release.tag_name
     } catch {
-        throw "Could not resolve a published release from $Releases. The release workflow must publish v0.0.0 first. Details: $($_.Exception.GetBaseException().Message)"
+        throw "Could not resolve a published release from $Releases. The release workflow must publish a release first. Details: $($_.Exception.GetBaseException().Message)"
     }
 }
 
@@ -127,8 +128,8 @@ function Install-DiscordApiTrace {
         Write-Step "Extracting release to a temporary directory ..."
         Expand-Archive -LiteralPath $archivePath -DestinationPath $extractPath -Force
         $sourceRoot = Get-ChildItem -LiteralPath $extractPath -Directory -Force | Select-Object -First 1
-        if (-not $sourceRoot -or -not (Test-Path (Join-Path $sourceRoot.FullName "pyproject.toml"))) {
-            throw "The release archive does not have the expected project structure."
+        if (-not $sourceRoot -or -not (Test-Path -LiteralPath (Join-Path $sourceRoot.FullName "pyproject.toml") -PathType Leaf)) {
+            throw "The release archive does not have the expected project structure (pyproject.toml is missing)."
         }
 
         New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
@@ -137,26 +138,46 @@ function Install-DiscordApiTrace {
             Copy-Item -LiteralPath $item.FullName -Destination $InstallDir -Recurse -Force
         }
 
+        $projectFile = Join-Path $InstallDir "pyproject.toml"
+        if (-not (Test-Path -LiteralPath $projectFile -PathType Leaf)) {
+            throw "Project files were not copied correctly: $projectFile is missing."
+        }
+
         Write-Step "Creating the Python virtual environment ..."
         $venvPath = Join-Path $InstallDir ".venv"
         $pythonArgs = @($python.Args) + @("-m", "venv", $venvPath)
         & $python.Exe @pythonArgs
         if ($LASTEXITCODE -ne 0) { throw "Python could not create the virtual environment." }
         $venvPython = Join-Path $venvPath "Scripts\python.exe"
-        if (-not (Test-Path $venvPython)) { throw "The virtual environment Python executable was not created." }
+        if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) { throw "The virtual environment Python executable was not created: $venvPython" }
 
-        Write-Step "Installing Python runtime and test dependencies ..."
-        & $venvPython -m pip install --disable-pip-version-check --upgrade pip
-        if ($LASTEXITCODE -ne 0) { throw "Could not upgrade pip in the project virtual environment." }
-        & $venvPython -m pip install --disable-pip-version-check -e '.[dev]'
-        if ($LASTEXITCODE -ne 0) { throw "Could not install the Python project dependencies." }
-
-        Write-Step "Installing Node.js project tooling with npm ..."
-        Push-Location $InstallDir
+        # pip resolves editable relative paths from the current working directory.
+        # Always run pip and npm from the actual project root, not the caller's directory.
+        Push-Location -LiteralPath $InstallDir
         try {
+            if (-not (Test-Path -LiteralPath ".\pyproject.toml" -PathType Leaf)) {
+                throw "The installer entered '$((Get-Location).Path)', but pyproject.toml is missing there."
+            }
+
+            Write-Step "Installing Python runtime and test dependencies ..."
+            & $venvPython -m pip install --disable-pip-version-check --upgrade pip
+            if ($LASTEXITCODE -ne 0) { throw "Could not upgrade pip in the project virtual environment." }
+
+            & $venvPython -m pip install --disable-pip-version-check -e ".[dev]"
+            if ($LASTEXITCODE -ne 0) {
+                throw "Could not install Python dependencies from '$InstallDir'. Check that pyproject.toml exists and that pip can reach the package index."
+            }
+
+            Write-Step "Verifying the Python package ..."
+            & $venvPython -m discord_api_trace --version
+            if ($LASTEXITCODE -ne 0) { throw "The Python package installed but its CLI verification failed." }
+
+            Write-Step "Installing Node.js project tooling with npm ..."
             & npm.cmd install --no-audit --no-fund
             if ($LASTEXITCODE -ne 0) { throw "npm could not install the Node.js project tools." }
-        } finally { Pop-Location }
+        } finally {
+            Pop-Location
+        }
 
         $launcher = Join-Path $InstallDir "discord-api-trace.cmd"
         @'

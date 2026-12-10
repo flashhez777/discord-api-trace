@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml)
 
-- **Version:** `0.0.0`
+- **Version:** `0.0.1`
 - **Runtime:** Python 3.11+
 - **Project tooling/dependency manager:** Node.js 20+ and npm 10+
 - **Platform:** Windows installer included; Python CLI is cross-platform
@@ -64,7 +64,7 @@ discord-api-trace scan
 
 Discord labels its OpenAPI specification a public preview, warns that it may be incorrect or change without notice, and explicitly says to follow the docs when they disagree. Discord API Trace therefore keeps OpenAPI-spec changes distinct from documentation/changelog events. It does not interpret a spec-only change as a confirmed production API behavior change.
 
-## What version 0.0.0 does
+## What version 0.0.1 does
 
 - Reads the official changelog's MDX `<Update>` records and extracts date, title, summary, category tags, and source URL.
 - Tracks recent commit heads in the two official Discord repositories.
