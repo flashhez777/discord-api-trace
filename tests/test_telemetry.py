@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -166,17 +167,18 @@ def test_gateway_url_preserves_existing_query_parameters():
 
 
 def test_telemetry_history_reports_availability_and_latency_percentiles():
+    now = datetime.now(timezone.utc)
     history = [
         {
-            "timestamp": "2026-12-10T00:00:00+00:00",
+            "timestamp": (now - timedelta(minutes=2)).isoformat(),
             "probes": [{"id": "api", "status": "up", "latency_ms": 10.0}],
         },
         {
-            "timestamp": "2026-12-10T00:01:00+00:00",
+            "timestamp": (now - timedelta(minutes=1)).isoformat(),
             "probes": [{"id": "api", "status": "up", "latency_ms": 30.0}],
         },
         {
-            "timestamp": "2026-12-10T00:02:00+00:00",
+            "timestamp": now.isoformat(),
             "probes": [{"id": "api", "status": "down", "latency_ms": 100.0}],
         },
     ]
@@ -220,3 +222,10 @@ def test_official_voice_region_outage_affects_overall_health():
     status["components"][1]["status"] = "partial_outage"
 
     assert _overall_status([], status) == "degraded"
+
+
+def test_gateway_url_rejects_nonstandard_ports_and_credentials():
+    with pytest.raises(ValueError):
+        _gateway_uri("wss://gateway.discord.gg:444/")
+    with pytest.raises(ValueError):
+        _gateway_uri("wss://user@gateway.discord.gg/")
