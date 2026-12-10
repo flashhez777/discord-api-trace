@@ -16,11 +16,13 @@ from rich.table import Table
 
 from . import __version__
 from .logging_config import configure_logging
+from .metrics import render_prometheus
 from .state import StateStore
 from .telemetry import collect_telemetry, summarize_history
 from .tracker import scan
 
 console = Console()
+stderr_console = Console(stderr=True)
 logger = logging.getLogger("discord_api_trace.cli")
 
 
@@ -38,6 +40,11 @@ def default_data_dir() -> Path:
 def minimum_watch_interval() -> int:
     """Keep live checks responsive without creating excessive repeat traffic."""
     return 15
+
+
+def watch_sleep_duration(interval: int, elapsed: float) -> float:
+    """Return the remaining delay needed to keep start-to-start cadence."""
+    return max(0.0, float(interval) - max(0.0, float(elapsed)))
 
 
 def _event_date(event: dict[str, Any]) -> str:
@@ -152,6 +159,24 @@ def _render_telemetry(result: dict[str, Any]) -> None:
                 f"[cyan]Maintenance:[/cyan] {item.get('name')} · "
                 f"{item.get('status')} · {item.get('scheduled_for') or 'time not published'}"
             )
+        status_history = result.get("status_history") or {}
+        if status_history:
+            console.print(
+                f"Deep status history: {len(status_history.get('incidents', []))} recent incidents | "
+                f"{len(status_history.get('maintenances', []))} recent maintenances | "
+                f"last refreshed {status_history.get('last_fetched_at') or 'never'}"
+                + (" (cached)" if status_history.get("cached") else "")
+            )
+            for incident in status_history.get("incidents", [])[:5]:
+                console.print(
+                    f"[dim]History incident:[/dim] {incident.get('name')} · "
+                    f"{incident.get('status')} · {incident.get('updated_at') or 'unknown update time'}"
+                )
+            for item in status_history.get("maintenances", [])[:5]:
+                console.print(
+                    f"[dim]History maintenance:[/dim] {item.get('name')} · "
+                    f"{item.get('status')} · {item.get('updated_at') or 'unknown update time'}"
+                )
     else:
         console.print("[yellow]Official Statuspage summary unavailable in this sample.[/yellow]")
 
@@ -212,26 +237,48 @@ def cmd_scan(args: argparse.Namespace) -> int:
 def cmd_watch(args: argparse.Namespace) -> int:
     minimum = minimum_watch_interval()
     if args.interval < minimum:
-        console.print(
+        target_console = stderr_console if args.json else console
+        target_console.print(
             f"[red]The live telemetry interval must be at least {minimum} seconds.[/red]"
         )
         return 2
-    console.print(
-        f"Watching Discord live service telemetry every {args.interval} seconds. "
-        "Press Ctrl+C to stop."
-    )
+    if args.json:
+        stderr_console.print(
+            f"Watching Discord live service telemetry every {args.interval} seconds. "
+            "JSON samples are written to stdout. Press Ctrl+C to stop."
+        )
+    else:
+        console.print(
+            f"Watching Discord live service telemetry every {args.interval} seconds. "
+            "Press Ctrl+C to stop."
+        )
     try:
         while True:
+            cycle_started = time.perf_counter()
             result = collect_telemetry(str(args.data_dir))
             if args.json:
-                print(json.dumps(result, ensure_ascii=False), flush=True)
+                print(json.dumps(result, ensure_ascii=False, separators=(",", ":")), flush=True)
             else:
                 _render_telemetry(result)
-                console.print(f"Next telemetry sample in {args.interval} seconds.\n")
-            logger.info("Next live telemetry sample in %d seconds", args.interval)
-            time.sleep(args.interval)
+            elapsed = time.perf_counter() - cycle_started
+            remaining = watch_sleep_duration(args.interval, elapsed)
+            if not args.json:
+                console.print(
+                    f"Next sample in {remaining:.1f} seconds. "
+                    f"Sample duration: {elapsed:.2f} seconds.\n"
+                )
+            logger.info(
+                "Next live telemetry sample in %.2f seconds (last sample took %.2f seconds)",
+                remaining,
+                elapsed,
+            )
+            if remaining > 0:
+                time.sleep(remaining)
     except KeyboardInterrupt:
-        console.print("\nLive telemetry watch stopped.")
+        if args.json:
+            stderr_console.print("\nLive telemetry watch stopped.")
+        else:
+            console.print("\nLive telemetry watch stopped.")
         logger.info("Live telemetry watch stopped by user")
     return 0
 
@@ -249,6 +296,7 @@ def cmd_status(args: argparse.Namespace) -> int:
                     "last_telemetry_sample": state.get("last_telemetry_at"),
                     "stored_events": len(state.get("events", [])),
                     "telemetry_latest": latest,
+                    "status_history": latest.get("status_history", {}),
                     "sample_metrics_24h": rollups,
                 },
                 indent=2,
@@ -315,6 +363,13 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_metrics(args: argparse.Namespace) -> int:
+    """Write Prometheus text exposition for scraping or a textfile collector."""
+    state = StateStore(args.data_dir / "state.json").load()
+    sys.stdout.write(render_prometheus(state))
+    return 0
+
+
 def cmd_history(args: argparse.Namespace) -> int:
     state = StateStore(args.data_dir / "state.json").load()
     events = state.get("events", [])[: args.limit]
@@ -378,6 +433,12 @@ def build_parser() -> argparse.ArgumentParser:
     status_parser = subparsers.add_parser("status", help="Show the latest telemetry and 24-hour local metrics")
     status_parser.add_argument("--json", action="store_true", help="Print the full status report as JSON")
     status_parser.set_defaults(func=cmd_status)
+
+    metrics_parser = subparsers.add_parser(
+        "metrics",
+        help="Export the latest telemetry and local 24-hour rollups in Prometheus text format",
+    )
+    metrics_parser.set_defaults(func=cmd_metrics)
 
     history_parser = subparsers.add_parser("history", help="Show previously detected service/API events")
     history_parser.add_argument("--limit", type=int, default=25, help="Maximum number of events to show")
