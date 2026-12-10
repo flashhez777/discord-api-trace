@@ -24,6 +24,7 @@ def test_state_store_round_trips_json(tmp_path):
     assert loaded["spec_snapshots"] == state["spec_snapshots"]
     assert loaded["telemetry_latest"] == state["telemetry_latest"]
     assert loaded["telemetry_history"] == state["telemetry_history"]
+    assert loaded["gateway_url"] is None
     assert loaded["schema_version"] == STATE_SCHEMA_VERSION
     assert not list(tmp_path.glob("*.tmp"))
 
@@ -37,6 +38,7 @@ def test_state_store_returns_default_for_missing_file(tmp_path):
     assert state["spec_snapshots"] == {}
     assert state["telemetry_latest"] == {}
     assert state["telemetry_history"] == []
+    assert state["gateway_url"] is None
 
 
 @pytest.mark.parametrize("old_version", [1, 2])
