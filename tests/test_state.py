@@ -77,3 +77,49 @@ def test_state_store_rejects_unknown_future_schema(tmp_path):
 
     with pytest.raises(ValueError, match="Unsupported state schema"):
         StateStore(path).load()
+
+
+
+def test_merged_saves_preserve_concurrent_scanner_and_telemetry_updates(tmp_path):
+    store = StateStore(tmp_path / "state.json")
+    original_scanner_view = store.load()
+    original_telemetry_view = store.load()
+
+    original_scanner_view["heads"]["discord-api-docs"] = "new-head"
+    original_scanner_view["source_health"]["discord-api-docs"] = {
+        "status": "ok",
+        "last_checked_at": "2026-12-10T00:00:01+00:00",
+    }
+    original_scanner_view["events"].insert(0, {"id": "scanner-event", "detected_at": "2026-12-10T00:00:01+00:00"})
+
+    original_telemetry_view["telemetry_latest"] = {"overall": "operational"}
+    original_telemetry_view["source_health"]["telemetry:discord-web"] = {
+        "status": "up",
+        "last_checked_at": "2026-12-10T00:00:02+00:00",
+    }
+    original_telemetry_view["events"].insert(0, {"id": "telemetry-event", "detected_at": "2026-12-10T00:00:02+00:00"})
+
+    store.save_merged(
+        original_scanner_view,
+        sections=("heads",),
+        source_health_prefixes=("discord-",),
+    )
+    store.save_merged(
+        original_telemetry_view,
+        sections=("telemetry_latest",),
+        source_health_prefixes=("telemetry:",),
+    )
+
+    merged = store.load()
+    assert merged["heads"]["discord-api-docs"] == "new-head"
+    assert merged["telemetry_latest"] == {"overall": "operational"}
+    assert "discord-api-docs" in merged["source_health"]
+    assert "telemetry:discord-web" in merged["source_health"]
+    assert {event["id"] for event in merged["events"]} == {"scanner-event", "telemetry-event"}
+
+
+def test_merged_save_rejects_unknown_owned_sections(tmp_path):
+    store = StateStore(tmp_path / "state.json")
+
+    with pytest.raises(ValueError, match="Unknown state section"):
+        store.save_merged(store.load(), sections=("not-a-state-section",))
