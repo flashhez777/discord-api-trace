@@ -550,7 +550,7 @@ def _probe_gateway(
                 ping_rtt_ms = round((time.perf_counter() - ping_started) * 1000, 2)
             else:
                 ping_error = "Gateway Ping/Pong did not complete within 3 seconds"
-        except (AttributeError, OSError, TimeoutError, TypeError, ValueError) as exc:
+        except Exception as exc:
             ping_error = str(exc)[:300]
 
         elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
