@@ -1,143 +1,155 @@
 # Discord API Trace
 
-**A persistent monitor for Discord API changes.** Discord API Trace watches Discord's published developer changelog, official documentation history, and both variants of Discord's OpenAPI specification. It compares API operations and schema components instead of treating every Git commit as an API change.
+**Live Discord service telemetry and public API change tracking.** Discord API Trace watches Discord's web/API/CDN/Gateway paths, reads Discord's official worldwide Statuspage components, measures the network path from the machine running the monitor, and keeps a local timeline of service changes.
 
 [![CI](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml)
 
-- **Version:** `0.1.1`
+- **Version:** \`0.2.0\`
 - **Runtime:** Python 3.11+
 - **Windows installer:** PowerShell 5.1+
-- **Platform:** Windows, Linux, and macOS for the Python CLI
+- **Platforms:** Windows, Linux, and macOS
 
 ## Install on Windows
 
 Open PowerShell and run:
 
-```powershell
+\`\`\`powershell
 irm https://github.com/flashhez777/discord-api-trace/releases/latest/download/install.ps1 | iex
-```
+\`\`\`
 
 The installer installs the monitor under:
 
-```text
-%USERPROFILE%\discord-api-trace
-```
+\`\`\`text
+%USERPROFILE%\\discord-api-trace
+\`\`\`
 
-It verifies the downloaded ZIP against the release SHA-256 manifest, checks for Python 3.11+ (and can install Python 3.12 through `winget`), creates an isolated `.venv`, installs the Python monitor, verifies the CLI, and adds the install directory to the current user's `PATH`.
+It verifies the downloaded ZIP against the release SHA-256 manifest, checks for Python 3.11+ (and can install Python 3.12 through \`winget\`), creates an isolated \`.venv\`, installs the Python runtime dependencies, verifies the CLI and writes a timestamped installer log.
 
-**Node.js and npm are not runtime requirements.** They are used only by the repository's optional Markdown formatting and lint tooling.
+Node.js/npm are development-only tools for Markdown formatting and linting. They are not required by the monitor.
 
-The installer writes a timestamped log under:
+## Live Discord telemetry
 
-```text
-%LOCALAPPDATA%\discord-api-trace\logs\installer-YYYYMMDD-HHMMSS.log
-```
+Use these commands in PowerShell:
 
-To select a custom installation path when running a downloaded installer:
+\`\`\`powershell
+# One complete live sample
+discord-api-trace trace
 
-```powershell
-.\install.ps1 -InstallDir "$env:USERPROFILE\tools\discord-api-trace"
-```
+# Continuous near-real-time monitoring (default: 30 seconds)
+discord-api-trace watch
 
-## Monitor Discord API changes
+# Explicit interval; minimum 15 seconds
+discord-api-trace watch --interval 30
 
-Run these commands in a new PowerShell window:
+# Machine-readable sample / newline-delimited samples while watching
+discord-api-trace trace --json
+discord-api-trace watch --json
 
-```powershell
-discord-api-trace scan
+# Latest sample, component health and local 24-hour metrics
 discord-api-trace status
+
+# Detected outages, recoveries, incidents and maintenance changes
 discord-api-trace history
 discord-api-trace history --json
-discord-api-trace watch --interval 900
-```
+\`\`\`
 
-- `scan` fetches all configured public sources and reports newly detected events.
-- The first successful scan creates a quiet baseline; it records what exists without flooding the event history with old changes.
-- `watch` repeats scans. Its default interval is 3,600 seconds; the minimum is 300 seconds without a GitHub token, or 60 seconds with a token.
-- `status` shows each source's last health state, last attempt, last successful check, saved repository heads, and the number of OpenAPI operations/components being monitored.
-- `history` displays the locally stored event history; `--json` emits machine-readable records.
+### What is checked
 
-State is stored outside the project directory:
-
-```text
-%LOCALAPPDATA%\discord-api-trace\state.json
-```
-
-The default rotating monitor log is:
-
-```text
-%LOCALAPPDATA%\discord-api-trace\logs\monitor.log
-```
-
-Log controls:
-
-```powershell
-discord-api-trace --log-level DEBUG scan
-discord-api-trace --json-logs watch --interval 900
-discord-api-trace --log-file "$env:TEMP\discord-api-trace.jsonl" scan
-discord-api-trace --no-log-file scan
-```
-
-File logs use JSON records and rotate at 5 MB with four backups. Console logs go to stderr, leaving JSON scan output clean on stdout.
-
-## Sources and what is detected
-
-| Source | Monitor behavior | How to interpret it |
+| Signal | Live check | Data exposed |
 |---|---|---|
-| [Discord Developer Changelog](https://docs.discord.com/developers/change-log) | Parses each MDX `<Update>` entry, including date, title, summary, category tags, and source URL | Discord's primary published announcement |
-| [discord/discord-api-docs](https://github.com/discord/discord-api-docs) | Polls recent commits and compares the previous and current repository heads to surface changed file paths, change counts, and API-area categories | Official docs history; a file or commit change is not automatically an API behavior change |
-| [discord/discord-api-spec commit history](https://github.com/discord/discord-api-spec/commits/main) | Records recent repository activity and the tracked revision | Repository activity indicator; the structural OpenAPI diffs below show the actual monitored API elements |
-| [Stable OpenAPI document](https://github.com/discord/discord-api-spec/blob/main/specs/openapi.json) | Fingerprints HTTP operations, path-level parameters, and named schema/component definitions | Structural signal from the standard public specification |
-| [Preview OpenAPI document](https://github.com/discord/discord-api-spec/blob/main/specs/openapi_preview.json) | Independently fingerprints and compares preview operations and components | Experimental signal; do not treat as a production contract |
+| Discord Web | HTTPS request to \`discord.com\` | HTTP response, redirect target and request latency |
+| Discord REST API | Unauthenticated \`GET /api/v10/gateway\` | API reachability and the public Gateway connection URL |
+| Gateway | Opens the returned WSS URL and validates the Gateway Hello (opcode 10) | WebSocket handshake latency and advertised heartbeat interval |
+| Developer documentation | HTTPS request to \`docs.discord.com\` | Reachability, HTTP status, latency and TLS details |
+| CDN | HTTPS request to \`cdn.discordapp.com\` | CDN edge reachability, DNS results, HTTP status and TLS details |
+| Media Proxy | HTTPS request to \`media.discordapp.net\` | Media edge reachability, DNS results, HTTP status and TLS details |
+| Invite edge | HTTPS request to \`discord.gg\` | Redirect/edge reachability and latency |
+| Official status | \`https://discordstatus.com/api/v2/summary.json\` | Discord's published rollup, component groups, Voice regions, incidents and scheduled maintenance |
 
-OpenAPI comparisons detect added, removed, and changed HTTP operations and components such as schemas, parameters, responses, request bodies, headers, and security schemes. The fingerprinting step normalizes object keys and order-insensitive arrays (including `required`, `enum`, and operation parameters) to reduce alerts caused by formatting-only reordering.
+The Gateway check is intentionally read-only. It connects only far enough to receive and validate the documented Hello payload, then closes cleanly. It does not send Identify, authenticate, subscribe to guild events, or require a bot/user token.
 
-A removed operation or schema is marked **potentially-breaking**; an added definition is marked **new-surface**; a changed definition is marked **review**. These are review-priority heuristics, not proof of runtime behavior or a complete semantic compatibility analysis.
+### Worldwide status versus local network measurements
 
-Discord describes its OpenAPI repository as a public preview, distinguishes the standard and preview files, and says to follow the official developer documentation when the specification disagrees with it. Discord API Trace therefore keeps the two spec feeds separate and does not let a preview-only change masquerade as an announced stable API change. See [source policy](docs/SOURCES.md).
+Discord's official Statuspage publishes service components and grouped Voice-region components such as Atlanta, Brazil, Frankfurt, Hong Kong, India, Japan, Rotterdam, Singapore, South Africa, South Korea, Sydney and US regions. Discord API Trace discovers these components dynamically from the official response; it does not hard-code a frozen region list.
 
-## Rate limits and credentials
+Those regional states are **Discord-reported status**, not direct measurements from each region. DNS answers, TLS certificate details, HTTP response codes and latency are measured from the machine where Discord API Trace runs. A single PC cannot independently measure RTT from every Discord point of presence. To obtain genuine multi-vantage latency, run separate agents on remote machines in those regions and aggregate their samples.
 
-The monitor does not need a Discord account, bot token, or OAuth token. It only makes unauthenticated GET requests to public Discord documentation and public GitHub resources.
+### Results and history
 
-GitHub's unauthenticated REST API limit is 60 requests per hour per originating IP. The monitor polls two GitHub commit feeds per scan. Its 1-hour default interval is conservative; the 5-minute minimum allows 24 commit-feed requests per hour in steady state, leaving headroom for compare requests. For more frequent polling, configure a valid GitHub token:
+Each sample records:
 
-```powershell
-$env:GITHUB_TOKEN = "YOUR_GITHUB_TOKEN"
-discord-api-trace watch --interval 60
-```
+- HTTP status, final URL, response size and request latency.
+- Local DNS A/AAAA answers and resolver duration.
+- TLS protocol, negotiated cipher and certificate expiry when the HTTP transport exposes them.
+- Gateway connection/Hello latency and Discord's advertised heartbeat interval.
+- The official Statuspage rollup, service components, grouped Voice regions, incidents and maintenance.
+- State transitions, outage/recovery events and a bounded rolling history.
 
-Use a token with only the permissions needed to read public repository data. The client attaches it only to `api.github.com` requests, never to Discord or raw-content hosts, and never writes it to logs. Avoid putting tokens directly in scripts, command history, or source control. The monitor continues to work without a token.
+\`status\` calculates sample availability and p50/p95 latency for each local probe over the last 24 hours. These are sample-based measurements from the monitor's own network path, not Discord's internal metrics.
 
-## State, reliability, and logging
+## Public API change tracking
 
-- HTTP requests use ETag and `Last-Modified` conditional headers when supported by the upstream.
-- Network and server errors use bounded retries. Rate-limit responses are surfaced, and short explicit `Retry-After` delays are honored within a configured bound.
-- A failed source fetch or parse does not advance that source's ETag, commit head, or spec snapshot. A failed documentation comparison remains pending and is retried.
-- Each source has separate health metadata, including last attempt, last check, and last successful check. Health and attempt time are saved even when every upstream fails.
-- State writes use a same-directory temporary file and atomic replacement.
-- State schema v1 is migrated to v2 while preserving existing changelog IDs, repository heads, and stored events.
-- Full OpenAPI documents are parsed in memory; compact SHA-256 fingerprints are stored instead of copying the JSON documents into local state.
-- Repository commit polling is bounded to the 100 most recent commits per source. A history-gap warning is emitted when a saved head falls outside the returned window.
-- Documentation-file events are categorized where possible (Gateway, permissions, OAuth2, interactions, components, REST resources, changelog, and reference docs) and include commit timestamps when available.
+The original publication/specification scanner remains available separately:
 
-## Privacy and scope
+\`\`\`powershell
+discord-api-trace scan
+\`\`\`
 
-Discord API Trace is a read-only public-source monitor. It does not call Discord's authenticated REST API or Gateway, probe undocumented endpoints, access user accounts, read local Discord client files, change servers/apps, or collect bot credentials. It monitors the public source material described above; it cannot detect private internal Discord changes that have not appeared in a monitored public source.
+It monitors:
+
+| Source | Behavior |
+|---|---|
+| [Discord Developer Changelog](https://docs.discord.com/developers/change-log) | Parses official structured changelog entries |
+| [discord/discord-api-docs](https://github.com/discord/discord-api-docs) | Tracks official documentation repository commits and changed paths |
+| [Stable OpenAPI document](https://github.com/discord/discord-api-spec/blob/main/specs/openapi.json) | Fingerprints stable HTTP operations and reusable schema components |
+| [Preview OpenAPI document](https://github.com/discord/discord-api-spec/blob/main/specs/openapi_preview.json) | Independently tracks preview operations and components |
+
+Use \`scan\` for published API changes. Use \`trace\` or \`watch\` for live service telemetry. They share the same local event history but have separate baselines and schedules.
+
+## State and logs
+
+Default Windows paths:
+
+\`\`\`text
+%LOCALAPPDATA%\\discord-api-trace\\state.json
+%LOCALAPPDATA%\\discord-api-trace\\logs\\monitor.log
+%LOCALAPPDATA%\\discord-api-trace\\logs\\installer-YYYYMMDD-HHMMSS.log
+\`\`\`
+
+Override the state directory with \`DISCORD_API_TRACE_DATA\`.
+
+Logging controls:
+
+\`\`\`powershell
+discord-api-trace --log-level DEBUG trace
+discord-api-trace --json-logs watch --interval 30
+discord-api-trace --log-file "$env:TEMP\\discord-api-trace.jsonl" trace
+discord-api-trace --no-log-file trace
+\`\`\`
+
+File logs use JSON records and rotate at 5 MB with four backups. Console logs go to stderr, leaving JSON telemetry clean on stdout.
+
+## Rate limits, credentials and privacy
+
+Live telemetry uses a small set of unauthenticated public GET requests and a short unauthenticated Gateway handshake. The default watch interval is 30 seconds; the minimum is 15 seconds. Use a sensible interval and avoid running many redundant monitors against the same network.
+
+The monitor does not need a Discord account, bot token or OAuth token. It does not call authenticated Discord endpoints, send Gateway Identify, read local Discord client files, inspect account content, join servers, or change settings. No Discord credential is collected or written to telemetry.
+
+The optional \`GITHUB_TOKEN\` is used only by the separate publication scanner and is attached only to \`api.github.com\` requests. It is never sent to Discord or raw-content hosts and is never written to logs.
+
+The monitor sees only public status information and the network path from its own machine. It cannot reveal Discord's private internal metrics, hidden server state, individual guild health, or unreported incidents.
 
 ## Development
 
-The application is Python. Node.js/npm is used only for repository documentation quality tooling.
-
-```powershell
+\`\`\`powershell
 py -3.11 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\\.venv\\Scripts\\python.exe -m pip install -e ".[dev]"
 npm install
-.\.venv\Scripts\python.exe -m pytest -q
+.\\.venv\\Scripts\\python.exe -m pytest -q
 npm run lint:md
-```
+\`\`\`
 
-See [Discord API research notes](docs/DISCORD_API_RESEARCH.md) and [source policy](docs/SOURCES.md).
+See [telemetry architecture](docs/TELEMETRY.md), [source policy](docs/SOURCES.md), and [Discord API research notes](docs/DISCORD_API_RESEARCH.md).
 
 ## License
 
