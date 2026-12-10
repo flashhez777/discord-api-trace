@@ -141,5 +141,5 @@ def test_prometheus_vantage_labels_are_escaped():
         ]
     )
 
-    assert 'node=\\"node-\\\\"one\\\\"\"' in output
-    assert "reported_region=\\"EU\\\\\\\\West\\\\nFrankfurt\\" " not in output
+    assert 'node="node-\\\"one\\\""' in output
+    assert 'reported_region="EU\\\\West\\nFrankfurt"' in output
