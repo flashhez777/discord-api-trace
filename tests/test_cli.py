@@ -201,9 +201,10 @@ def test_ping_json_emits_one_measured_record_per_sample(monkeypatch, capsys, tmp
         ]
     )
     monkeypatch.setattr(cli, "probe_tcp_connect", lambda *_args, **_kwargs: next(samples))
+    monkeypatch.setattr(cli, "resolve_host", lambda _host: (["203.0.113.5"], 0.5, None))
     monkeypatch.setattr(cli.time, "sleep", lambda _seconds: None)
     args = build_parser().parse_args(
-        ["ping", "--target", "gateway", "--interval", "0.01", "--count", "2", "--json"]
+        ["ping", "--target", "gateway", "--interval", "0.25", "--count", "2", "--json"]
     )
     args.data_dir = tmp_path
 
