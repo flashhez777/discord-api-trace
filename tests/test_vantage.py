@@ -606,14 +606,14 @@ def test_agent_secret_rejects_unpaired_unicode_surrogates():
     from discord_api_trace.vantage import _validate_secret
 
     with pytest.raises(ValueError, match="UTF-8"):
-        _validate_secret("\\ud800" * 64)
+        _validate_secret(chr(0xD800) * 64)
 
 
 def test_region_label_rejects_unpaired_unicode_surrogates():
     from discord_api_trace.vantage import _validate_region
 
     with pytest.raises(ValueError, match="printable"):
-        _validate_region("Frankfurt\\ud800")
+        _validate_region("Frankfurt" + chr(0xD800))
 
 
 
@@ -621,7 +621,7 @@ def test_upload_validation_sanitizes_unprintable_fallback_diagnostics():
     from discord_api_trace.vantage import normalize_upload
 
     sample = sample_payload()
-    sample["icmp_fallback_reason"] = "ICMP blocked\\ud800 by local policy"
+    sample["icmp_fallback_reason"] = "ICMP blocked" + chr(0xD800) + " by local policy"
     normalized = normalize_upload(
         {
             "node_id": "node-a",
