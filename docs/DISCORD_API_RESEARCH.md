@@ -52,7 +52,7 @@ The optional `doctor` command checks the local Python runtime, state read/write 
 
 ### Worldwide telemetry boundary
 
-Voice-region states come from Discord's own public Statuspage. DNS, direct TCP/443 connect RTT, HTTP timings, TLS and Gateway WebSocket Ping/Pong RTT are measured from the machine running the monitor. TCP connect RTT is not an ICMP Echo measurement and does not include application/server processing time.
+Voice-region states come from Discord's own public Statuspage. DNS, direct TCP/443 connect RTT, HTTP timings, TLS and Gateway WebSocket Ping/Pong RTT are measured from the machine running the monitor. ICMP Echo RTT is measured when Windows IP Helper is available. If it is unavailable or receives no reply, auto mode falls back to a separately labelled TCP connect handshake; Linux/macOS use TCP fallback in this release. TCP connect RTT is not an ICMP Echo measurement and does not include application/server processing time.
 
 A single PC cannot directly measure the latency of every Discord point of presence. The public Statuspage component list does not expose a probeable host per voice region. A live voice endpoint is returned only after a voice-state update and is tied to a voice session identifier and temporary server token; connecting to it requires the voice protocol's Identify handshake. This monitor does not claim per-region voice-server RTT. Independent multi-vantage edge RTT requires agents in remote locations; genuine voice-region RTT would require a separately designed authenticated voice-session probe and explicit session lifecycle handling.
 
