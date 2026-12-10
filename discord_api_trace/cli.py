@@ -26,7 +26,7 @@ from rich.table import Table
 from . import __version__
 from .logging_config import configure_logging
 from .metrics import render_prometheus
-from .network import probe_tcp_connect
+from .network import probe_icmp_echo, probe_tcp_connect
 from .state import StateStore
 from .telemetry import _gateway_uri, collect_telemetry, resolve_host, summarize_history
 from .tracker import scan
@@ -375,7 +375,9 @@ def cmd_ping(args: argparse.Namespace) -> int:
     if not args.json:
         stderr_console.print(
             f"Live TCP-connect RTT · {args.target} · every {args.interval:g}s · "
-            "direct local TCP/443 (not ICMP). Press Ctrl+C to stop."
+            ("ICMP Echo first; transparent TCP/443 fallback" if args.mode == "auto" else
+         "direct ICMP Echo" if args.mode == "icmp" else "direct TCP/443 (not ICMP)")
+        + ". Press Ctrl+C to stop."
         )
 
     try:
@@ -383,18 +385,46 @@ def cmd_ping(args: argparse.Namespace) -> int:
             cycle_started = time.perf_counter()
             sequence += 1
 
-            def sample_one(item: tuple[str, str]) -> tuple[str, str, dict[str, Any], float | None, list[str], float, str | None]:
+            def sample_one(item: tuple[str, str]) -> tuple[str, str, dict[str, Any], float | None, list[str], float, str | None, dict[str, Any] | None]:
                 label, host = item
                 addresses, dns_ms, dns_error = resolve_host(host)
-                result = probe_tcp_connect(
-                    host,
-                    addresses=addresses,
-                    port=443,
-                    samples=1,
-                    timeout=args.timeout,
-                )
+                icmp_result: dict[str, Any] | None = None
+
+                if args.mode in ("auto", "icmp"):
+                    icmp_result = probe_icmp_echo(
+                        host,
+                        addresses=addresses,
+                        samples=1,
+                        timeout=args.timeout,
+                    )
+                    if icmp_result.get("status") == "up" or args.mode == "icmp":
+                        result = icmp_result
+                    else:
+                        tcp_result = probe_tcp_connect(
+                            host,
+                            addresses=addresses,
+                            port=443,
+                            samples=1,
+                            timeout=args.timeout,
+                        )
+                        result = {
+                            **tcp_result,
+                            "icmp_fallback_reason": (
+                                icmp_result.get("error")
+                                or "ICMP Echo received no reply"
+                            ),
+                        }
+                else:
+                    result = probe_tcp_connect(
+                        host,
+                        addresses=addresses,
+                        port=443,
+                        samples=1,
+                        timeout=args.timeout,
+                    )
+
                 rtt = result.get("avg_ms") if result.get("successes", 0) else None
-                return label, host, result, rtt, addresses, dns_ms, dns_error
+                return label, host, result, rtt, addresses, dns_ms, dns_error, icmp_result
 
             entries = list(targets.items())
             with ThreadPoolExecutor(
@@ -403,16 +433,18 @@ def cmd_ping(args: argparse.Namespace) -> int:
             ) as pool:
                 results = list(pool.map(sample_one, entries))
 
-            for label, host, result, rtt, addresses, dns_ms, dns_error in results:
+            for label, host, result, rtt, addresses, dns_ms, dns_error, icmp_result in results:
                 observed_samples += 1
                 successful_samples += 1 if rtt is not None else 0
                 failed_samples += 1 if rtt is None else 0
                 # A DNS miss is not a TCP packet-loss sample. Only append when
                 # a socket attempt was actually made; a failed connection is
                 # represented by None and counts toward the rolling loss.
+                transport = str(result.get("transport", "unknown"))
+                history_key = f"{label}:{transport}"
                 if result.get("attempts", 0) > 0:
-                    histories[label].append(float(rtt) if rtt is not None else None)
-                rolling = _rolling_ping_stats(histories[label])
+                    histories[history_key].append(float(rtt) if rtt is not None else None)
+                rolling = _rolling_ping_stats(histories[history_key])
                 loss_value = rolling["packet_loss_pct"]
                 loss_text = f"{loss_value:.1f}%" if isinstance(loss_value, (int, float)) else "n/a"
                 record = {
@@ -421,7 +453,8 @@ def cmd_ping(args: argparse.Namespace) -> int:
                     "target": label,
                     "host": host,
                     "port": 443,
-                    "transport": "direct_tcp_connect",
+                    "requested_mode": args.mode,
+                    "transport": transport,
                     "measurement_scope": "local_vantage",
                     "status": result.get("status", "unknown"),
                     "rtt_ms": round(float(rtt), 2) if rtt is not None else None,
@@ -430,6 +463,8 @@ def cmd_ping(args: argparse.Namespace) -> int:
                     "fallback_attempts": result.get("fallback_attempts", 0),
                     "fallback_errors": result.get("fallback_errors", []),
                     "sample_packet_loss_pct": result.get("packet_loss_pct"),
+                    "icmp": icmp_result,
+                    "icmp_fallback_reason": result.get("icmp_fallback_reason"),
                     "dns": {
                         "addresses": addresses,
                         "latency_ms": dns_ms,
@@ -443,7 +478,7 @@ def cmd_ping(args: argparse.Namespace) -> int:
                 else:
                     console.print(
                         f"[cyan]{label}[/cyan] {host}: "
-                        f"{_latency(record['rtt_ms'])} TCP · "
+                        f"{_latency(record['rtt_ms'])} {('ICMP' if transport == 'icmp_echo' else 'TCP') } · "
                         f"avg {_latency(rolling['avg_ms'])} · "
                         f"min {_latency(rolling['min_ms'])} · "
                         f"max {_latency(rolling['max_ms'])} · "
@@ -761,6 +796,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("gateway", "api", "web", "cdn", "media", "invites", "status", "docs", "all"),
         default="gateway",
         help="Discord service edge to probe (default: gateway)",
+    )
+    ping_parser.add_argument(
+        "--mode",
+        choices=("auto", "icmp", "tcp"),
+        default="auto",
+        help="Measurement: ICMP Echo first with TCP fallback (auto), ICMP only, or TCP only",
     )
     ping_parser.add_argument(
         "--interval",
