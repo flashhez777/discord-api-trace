@@ -482,7 +482,13 @@ def test_collector_rejects_ambiguous_http_body_framing(tmp_path, framing_headers
         ).encode("ascii")
         with socket.create_connection(("127.0.0.1", server.server_port), timeout=3) as client:
             client.sendall(request)
-            response = client.recv(4096)
+            response_parts = []
+            while True:
+                chunk = client.recv(4096)
+                if not chunk:
+                    break
+                response_parts.append(chunk)
+            response = b"".join(response_parts)
 
         assert b"400" in response.split(b"\r\n", 1)[0]
         assert error.encode("ascii") in response
