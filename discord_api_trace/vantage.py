@@ -22,7 +22,7 @@ import time
 from collections import defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from statistics import mean, median
 from typing import Any, Mapping
@@ -765,7 +765,7 @@ class VantageStore:
         )
 
 
-class VantageHTTPServer(__import__("http.server", fromlist=["ThreadingHTTPServer"]).ThreadingHTTPServer):
+class VantageHTTPServer(ThreadingHTTPServer):
     """Threaded local collector server with a bounded socket timeout."""
 
     request_queue_size = 64
