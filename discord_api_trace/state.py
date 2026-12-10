@@ -32,6 +32,8 @@ DEFAULT_STATE: dict[str, Any] = {
     "telemetry_history": [],
     "status_page_snapshot": {},
     "status_history_last_fetched_at": None,
+    "status_history_last_attempt_at": None,
+    "status_history_last_error": None,
     "status_incident_history": [],
     "status_maintenance_history": [],
     "events": [],
