@@ -3,21 +3,22 @@
 ## Execution model
 
 - `trace` collects one live sample and exits.
-- `watch` repeats live samples (default 30 seconds; minimum 15 seconds), using a start-to-start cadence.
+- `watch` repeats full service telemetry samples (default 30 seconds; minimum 15 seconds), using a start-to-start cadence.
+- `ping` continuously samples direct TCP-connect RTT to a selected public Discord service edge (default: Gateway, one sample per second); `--target all` samples the supported service-host set in parallel, `--count N` stops after N rounds, and `--json` emits JSON lines.
 - `status` renders the last sample and computes sample-based local availability and p50/p95 latency.
 - `history` renders persisted incident, component, service-probe and publication events.
 - `metrics` exports the latest state and rolling local metrics in Prometheus text format.
 - `doctor` inspects the local runtime, state directory, DNS resolver and proxy configuration without displaying credentials.
 - `scan` remains independent and tracks the official changelog, developer documentation history and stable/preview OpenAPI definitions.
 
-The live sampler probes the public web, REST, developer docs, CDN, media and invite edges concurrently. It then performs a short Gateway WebSocket handshake. The public Statuspage summary is sampled each cycle; deeper resolved-incident and completed-maintenance feeds refresh every five minutes. State schema v4 migrates v1/v2/v3 without discarding previous baselines.
+The live sampler probes the public web, REST, developer docs, CDN, media and invite edges concurrently. For each distinct service hostname it also records three direct TCP/443 connect samples; the two deep-history endpoints share the Statuspage host and avoid duplicate TCP samples. It then performs a short Gateway WebSocket handshake. The public Statuspage summary is sampled each cycle; deeper resolved-incident and completed-maintenance feeds refresh every five minutes. State schema v4 migrates v1/v2/v3 without discarding previous baselines.
 
 ## Probe sequence
 
 1. Resolve each target hostname through the operating-system DNS resolver and record returned A/AAAA addresses and resolver duration.
 2. Perform bounded HTTPS requests to Discord Web, developer docs, CDN, media proxy, invite edge and the official Statuspage summary. Each target has a body-size limit; JSON endpoints are rejected when their body is truncated or malformed.
 3. On first use, call the documented `GET /api/v10/gateway`, validate that the returned WSS URL uses the official `discord.gg` domain, and cache it in local state. Reuse it for routine samples.
-4. Open the cached Gateway WebSocket, validate the JSON Hello event (opcode 10) and positive `d.heartbeat_interval`. Then issue one RFC 6455 Ping and wait up to three seconds for Pong. Record Hello latency and Ping/Pong RTT separately, then close normally.
+4. For the Gateway host, record direct TCP connect RTT separately. Open the cached Gateway WebSocket and time the WebSocket connect call separately from the wait for the JSON Hello event (opcode 10) and positive `d.heartbeat_interval`. Then issue one RFC 6455 Ping and wait up to three seconds for Pong. Report TCP connect RTT, connect-to-Hello duration, Hello wait and Ping/Pong RTT as distinct values, then close normally.
 5. If the cached Gateway WebSocket cannot be established or does not yield a valid Hello, request Get Gateway once, validate/cache the new URL and make one retry. Do not send Identify or authenticate.
 6. Normalize the Statuspage summary. Discover service groups and Voice-region children from the returned `group_id` relationships rather than a hard-coded region list.
 7. Every five minutes, fetch the documented recent incident and scheduled-maintenance endpoints. Preserve resolved incidents, completed maintenance and the latest five public updates per record. If either history feed fails, retain the previous snapshot and retry no sooner than 60 seconds.
@@ -28,21 +29,34 @@ The live sampler probes the public web, REST, developer docs, CDN, media and inv
 
 | Metric | Measurement origin | Meaning |
 |---|---|---|
-| HTTP response and latency | Local machine | Reachability of the public URL through this machine's configured HTTP client |
+| HTTP response and latency | Local machine / configured HTTP client | End-to-end request duration; may include an HTTP proxy path |
+| HTTP time to first byte (TTFB) | Local machine / configured HTTP client | Time until response headers arrive; includes the HTTP client's connection setup |
+| HTTP body download duration | Local machine / configured HTTP client | Time spent reading the bounded response body after headers |
+| Direct TCP connect RTT | Local machine / direct socket to a resolved IP | Time for a new TCP connection handshake to port 443; bypasses HTTP proxy settings, is not ICMP and is not server processing time |
+| TCP fallback diagnostics | Local machine | A failed preferred IP followed by a successful alternate resolver answer is recorded separately from sample packet loss |
 | HTTP status class | Local machine | Success, client error, server error, rate-limited, invalid JSON or transport error |
 | HTTP body size | Local machine | Bytes actually read before completion or the target's configured body cap |
 | Redirect chain | Local machine | HTTP status and destination host for each redirect; no query or credential values are copied |
 | Retry-After and rate-limit remaining | Discord HTTP response | Safe rate-limit metadata returned by the endpoint |
 | DNS addresses and duration | Local OS resolver | Addresses returned by this machine's resolver; not necessarily the resolver used by a configured proxy |
 | TLS protocol, cipher and certificate expiry | Local HTTPS connection | TLS session details when exposed by the HTTP transport |
-| Gateway Hello latency | Local machine | Time to establish WSS and receive Discord's first Gateway Hello |
-| Gateway Ping/Pong RTT | Local machine | Time for one WebSocket Ping control frame and its matching Pong response |
+| Gateway connect duration | Local machine / WebSocket client | Duration of the WebSocket connect call, including its transport/TLS/upgrade work and any proxy behavior supported by the client |
+| Gateway Hello wait | Local machine | Time spent waiting for the initial Hello after the WebSocket connect call completed |
+| Gateway connect-to-Hello duration | Local machine | Connect duration plus Hello wait; excludes DNS, the separately sampled TCP probe and the following Ping/Pong sample |
+| Gateway WebSocket Ping/Pong RTT | Local machine | Time for one WebSocket Ping control frame and its matching Pong response |
+| Continuous `ping` RTT | Local machine / direct TCP socket | Once-per-interval TCP connect handshake to the chosen public Discord edge; rolling min/average/median/max/jitter and failed-sample percentage |
 | Gateway URL | Local state cache | Reused between samples; refreshed only after a failed Gateway connection |
 | Voice-region state | Discord Statuspage | State Discord publishes for each component under its Voice group |
 | Incident and maintenance history | Discord Statuspage | Recent public incidents, resolved states, maintenance records and recent public updates |
 | 24-hour availability / p50 / p95 | Local stored samples | Sample-based values for each local probe; not a provider SLA |
 
-**Worldwide-status distinction:** the monitor reports every region and service component exposed by Discord's live Statuspage, but it does not pretend a local machine can ping each region. Regional states are Discord-reported. Direct multi-region RTT needs separate remote agents and an aggregation service.
+**Worldwide-status distinction:** the monitor reports every region and service component exposed by Discord's live Statuspage, but it does not pretend a local machine can ping each region. Regional states are Discord-reported. The public Gateway URL is not a map of voice-region hosts. Discord only supplies an actual voice server endpoint as part of a voice session; direct voice-server measurements would require a real voice-state handshake and temporary session credentials. Direct multi-region RTT therefore needs separately located agents, and real per-region voice RTT needs a deliberately implemented authenticated voice-session probe.
+
+## TCP connect and continuous ping
+
+`ping` defaults to the `gateway` target and one sample per second. It resolves the host with the local OS resolver for each sampling round, then makes a new direct TCP/443 connection to the resolver-preferred address. If that address fails, it tries the remaining resolved addresses before counting the sample as lost. Each successful connection is immediately closed. Rolling statistics retain the latest 60 samples per target.
+
+This is a genuine measured TCP connection handshake, not an ICMP Echo request. It measures the local machine-to-edge TCP path and does not include TLS, HTTP request processing, response download or Gateway application handling. HTTP checks may use a configured proxy, whereas direct TCP connect probes use a direct socket; the two paths are intentionally reported separately. A server may accept TCP/443 while rejecting a root HTTP request, or vice versa through a proxy.
 
 ## HTTP response and rate-limit handling
 
@@ -79,8 +93,8 @@ The scanner and telemetry watcher can run in separate processes. Writes use a cr
 `metrics` prints Prometheus text exposition for:
 
 - Current overall status and Statuspage indicator.
-- Per-probe state, reachability and latency.
-- Gateway Ping/Pong RTT when available.
+- Per-probe state, reachability, HTTP request latency, direct TCP connect RTT and TCP sample loss.
+- Gateway WebSocket Ping/Pong RTT and 24-hour TCP/Ping percentiles when available.
 - Per-component published status.
 - 24-hour sample availability, p50 latency and p95 latency.
 
