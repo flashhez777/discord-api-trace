@@ -451,6 +451,10 @@ def _status_snapshot(status_page: dict[str, Any] | None) -> dict[str, Any]:
     return {
         "indicator": status_page["status"]["indicator"],
         "description": status_page["status"]["description"],
+        "groups": [
+            {"id": item["id"], "name": item["name"], "status": item["status"]}
+            for item in status_page["groups"]
+        ],
         "components": [
             {
                 "id": item["id"],
@@ -520,15 +524,73 @@ def _detect_status_events(
                 url="https://discordstatus.com/",
             )
 
+        old_groups = {str(item.get("id")): item for item in previous.get("groups", [])}
+        current_groups = {item["id"]: item for item in current["groups"]}
+        for group_id, item in current_groups.items():
+            old = old_groups.get(group_id)
+            if old is None:
+                _add_event(
+                    state,
+                    events,
+                    event_type="status_group_added",
+                    event_id=group_id,
+                    title=f"Discord status group added: {item['name']}",
+                    source_label="Discord Official Status",
+                    timestamp=timestamp,
+                    group=item,
+                    url="https://discordstatus.com/",
+                )
+            elif old.get("status") != item["status"]:
+                _add_event(
+                    state,
+                    events,
+                    event_type="status_group_change",
+                    event_id=group_id,
+                    title=f"{item['name']} group status changed: {old.get('status')} → {item['status']}",
+                    source_label="Discord Official Status",
+                    timestamp=timestamp,
+                    impact="outage" if item["status"] in ("partial_outage", "major_outage") else "review",
+                    group=item,
+                    previous=old.get("status"),
+                    current=item["status"],
+                    url="https://discordstatus.com/",
+                )
+        for group_id, item in old_groups.items():
+            if group_id not in current_groups:
+                _add_event(
+                    state,
+                    events,
+                    event_type="status_group_removed",
+                    event_id=group_id,
+                    title=f"Discord status group no longer listed: {item.get('name')}",
+                    source_label="Discord Official Status",
+                    timestamp=timestamp,
+                    group=item,
+                    url="https://discordstatus.com/",
+                )
+
         old_components = {str(item.get("id")): item for item in previous.get("components", [])}
-        for item in current["components"]:
-            old = old_components.get(item["id"])
-            if old and old.get("status") != item["status"]:
+        current_components = {item["id"]: item for item in current["components"]}
+        for component_id, item in current_components.items():
+            old = old_components.get(component_id)
+            if old is None:
+                _add_event(
+                    state,
+                    events,
+                    event_type="status_component_added",
+                    event_id=component_id,
+                    title=f"Discord status component added: {item['name']}",
+                    source_label="Discord Official Status",
+                    timestamp=timestamp,
+                    component=item,
+                    url="https://discordstatus.com/",
+                )
+            elif old.get("status") != item["status"]:
                 _add_event(
                     state,
                     events,
                     event_type="status_component_change",
-                    event_id=item["id"],
+                    event_id=component_id,
                     title=f"{item['name']} status changed: {old.get('status')} → {item['status']}",
                     source_label="Discord Official Status",
                     timestamp=timestamp,
@@ -536,6 +598,19 @@ def _detect_status_events(
                     component=item,
                     previous=old.get("status"),
                     current=item["status"],
+                    url="https://discordstatus.com/",
+                )
+        for component_id, item in old_components.items():
+            if component_id not in current_components:
+                _add_event(
+                    state,
+                    events,
+                    event_type="status_component_removed",
+                    event_id=component_id,
+                    title=f"Discord status component no longer listed: {item.get('name')}",
+                    source_label="Discord Official Status",
+                    timestamp=timestamp,
+                    component=item,
                     url="https://discordstatus.com/",
                 )
 
@@ -562,6 +637,21 @@ def _detect_status_events(
                         impact=item.get("impact", "review"),
                         record=item,
                         url=item.get("shortlink") or "https://discordstatus.com/",
+                    )
+            current_ids = {item["id"] for item in current.get(collection, [])}
+            for previous_id, previous_item in old_records.items():
+                if previous_id not in current_ids:
+                    _add_event(
+                        state,
+                        events,
+                        event_type=event_type,
+                        event_id=previous_id,
+                        title=f"Discord {label} no longer listed: {previous_item['name']}",
+                        source_label="Discord Official Status",
+                        timestamp=timestamp,
+                        impact="recovered" if collection == "incidents" else "review",
+                        record={**previous_item, "status": "no_longer_listed"},
+                        url=previous_item.get("shortlink") or "https://discordstatus.com/",
                     )
     state["status_page_snapshot"] = current
 
