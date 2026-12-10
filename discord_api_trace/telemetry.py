@@ -701,7 +701,10 @@ def _overall_status(probes: list[dict[str, Any]], status_page: dict[str, Any] | 
     )
     component_statuses = {
         str(item.get("status", "unknown"))
-        for item in (status_page or {}).get("components", [])
+        for item in (
+            (status_page or {}).get("components", [])
+            + (status_page or {}).get("groups", [])
+        )
         if isinstance(item, dict)
     }
     critical_component = bool(component_statuses & {"major_outage"})
