@@ -1,0 +1,783 @@
+"""Live Discord service telemetry from public endpoints and the official status page.
+
+The monitor uses one local network vantage point. Worldwide Voice-region health is
+reported exactly as Discord publishes it on its Statuspage component tree.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import socket
+import ssl
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from statistics import median
+from typing import Any, Callable
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+import httpx
+
+from . import __version__
+from .state import StateStore
+
+logger = logging.getLogger("discord_api_trace.telemetry")
+
+STATUS_SUMMARY_URL = "https://discordstatus.com/api/v2/summary.json"
+GATEWAY_API_URL = "https://discord.com/api/v10/gateway"
+
+
+@dataclass(frozen=True, slots=True)
+class HttpTarget:
+    id: str
+    label: str
+    category: str
+    url: str
+    allow_client_error: bool = False
+    parse_json: bool = False
+
+
+HTTP_TARGETS = (
+    HttpTarget("discord-web", "Discord Web", "web", "https://discord.com/"),
+    HttpTarget(
+        "discord-api",
+        "Discord REST API / Get Gateway",
+        "api",
+        GATEWAY_API_URL,
+        parse_json=True,
+    ),
+    HttpTarget(
+        "discord-docs",
+        "Discord Developer Documentation",
+        "documentation",
+        "https://docs.discord.com/developers/reference",
+    ),
+    HttpTarget(
+        "discord-cdn",
+        "Discord CDN",
+        "cdn",
+        "https://cdn.discordapp.com/",
+        allow_client_error=True,
+    ),
+    HttpTarget(
+        "discord-media-proxy",
+        "Discord Media Proxy",
+        "media",
+        "https://media.discordapp.net/",
+        allow_client_error=True,
+    ),
+    HttpTarget(
+        "discord-invites",
+        "Discord Invite Edge",
+        "edge",
+        "https://discord.gg/",
+    ),
+    HttpTarget(
+        "discord-status",
+        "Discord Official Status API",
+        "status",
+        STATUS_SUMMARY_URL,
+        parse_json=True,
+    ),
+)
+
+VOICE_GROUP_NAME = "voice"
+EVENT_HISTORY_LIMIT = 10_000
+TELEMETRY_HISTORY_LIMIT = 2_880
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def resolve_host(host: str) -> tuple[list[str], float, str | None]:
+    """Resolve A/AAAA addresses through the operating system resolver."""
+    started = time.perf_counter()
+    try:
+        answers = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        addresses = sorted({str(item[4][0]) for item in answers if item and item[4]})
+        if not addresses:
+            return [], round((time.perf_counter() - started) * 1000, 2), "No A/AAAA addresses returned"
+        return addresses, round((time.perf_counter() - started) * 1000, 2), None
+    except OSError as exc:
+        return [], round((time.perf_counter() - started) * 1000, 2), str(exc)[:400]
+
+
+def _tls_metadata(response: httpx.Response) -> dict[str, Any]:
+    """Read negotiated TLS details from httpcore when the transport exposes them."""
+    result: dict[str, Any] = {}
+    try:
+        stream = response.extensions.get("network_stream")
+        ssl_object = stream.get_extra_info("ssl_object") if stream is not None else None
+        if ssl_object is None:
+            return result
+        result["version"] = ssl_object.version()
+        cipher = ssl_object.cipher()
+        if cipher:
+            result["cipher"] = cipher[0]
+        certificate = ssl_object.getpeercert()
+        not_after = certificate.get("notAfter") if isinstance(certificate, dict) else None
+        if not_after:
+            expiry = datetime.fromtimestamp(ssl.cert_time_to_seconds(not_after), timezone.utc)
+            result["expires_at"] = expiry.isoformat(timespec="seconds")
+            result["days_remaining"] = round(
+                (expiry - datetime.now(timezone.utc)).total_seconds() / 86_400,
+                2,
+            )
+    except (AttributeError, OSError, TypeError, ValueError, ssl.SSLError):
+        logger.debug("TLS metadata was not available for %s", response.url)
+    return result
+
+
+def _probe_http(
+    client: httpx.Client,
+    target: HttpTarget,
+    resolver: Callable[[str], tuple[list[str], float, str | None]],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    parts = urlsplit(target.url)
+    host = parts.hostname or ""
+    addresses, dns_ms, dns_error = resolver(host)
+    started = time.perf_counter()
+    payload: dict[str, Any] | None = None
+
+    headers = {"Range": "bytes=0-65535"} if not target.parse_json else {}
+    try:
+        response = client.get(target.url, headers=headers)
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        code = response.status_code
+        if code < 400 or (target.allow_client_error and code < 500):
+            state = "up"
+        elif code < 500:
+            state = "degraded"
+        else:
+            state = "down"
+
+        error: str | None = None
+        if target.parse_json:
+            try:
+                value = response.json()
+                if not isinstance(value, dict):
+                    raise ValueError("JSON root was not an object")
+                payload = value
+                if target.id == "discord-api":
+                    gateway_url = value.get("url")
+                    if not isinstance(gateway_url, str) or not gateway_url.startswith("wss://"):
+                        state = "degraded"
+                        error = "Get Gateway response did not contain a valid WSS URL"
+                elif target.id == "discord-status":
+                    # Validate the public Statuspage response before accepting the check.
+                    parse_status_summary(value)
+            except (ValueError, json.JSONDecodeError) as exc:
+                state = "degraded"
+                error = f"Invalid JSON/status response: {exc}"
+
+        probe = {
+            "id": target.id,
+            "label": target.label,
+            "category": target.category,
+            "url": target.url,
+            "host": host,
+            "status": state,
+            "http_status": code,
+            "latency_ms": elapsed_ms,
+            "dns": {
+                "addresses": addresses,
+                "latency_ms": dns_ms,
+                "error": dns_error,
+            },
+            "tls": _tls_metadata(response),
+            "final_url": str(response.url),
+            "content_type": response.headers.get("content-type"),
+            "bytes_received": len(response.content),
+            "error": error,
+        }
+        logger.info(
+            "Probe %s: %s HTTP %s in %.2f ms (%d DNS address(es))",
+            target.id,
+            state,
+            code,
+            elapsed_ms,
+            len(addresses),
+        )
+        return probe, payload
+    except (httpx.HTTPError, OSError, ValueError) as exc:
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        message = str(exc)[:800]
+        probe = {
+            "id": target.id,
+            "label": target.label,
+            "category": target.category,
+            "url": target.url,
+            "host": host,
+            "status": "down",
+            "http_status": None,
+            "latency_ms": elapsed_ms,
+            "dns": {
+                "addresses": addresses,
+                "latency_ms": dns_ms,
+                "error": dns_error,
+            },
+            "tls": {},
+            "final_url": None,
+            "content_type": None,
+            "bytes_received": 0,
+            "error": message,
+        }
+        logger.warning("Probe %s failed after %.2f ms: %s", target.id, elapsed_ms, message)
+        return probe, None
+
+
+def parse_status_summary(payload: dict[str, Any]) -> dict[str, Any]:
+    """Normalize Statuspage summary data, including nested groups such as Voice."""
+    if not isinstance(payload, dict):
+        raise ValueError("Statuspage payload must be a JSON object")
+    page = payload.get("page")
+    status = payload.get("status")
+    raw_components = payload.get("components")
+    if not isinstance(page, dict) or not isinstance(status, dict):
+        raise ValueError("Statuspage payload is missing page or status metadata")
+    if not isinstance(raw_components, list):
+        raise ValueError("Statuspage payload is missing the components array")
+
+    group_by_id = {
+        str(item.get("id")): item
+        for item in raw_components
+        if isinstance(item, dict) and item.get("id") and item.get("group") is True
+    }
+    groups: list[dict[str, Any]] = []
+    components: list[dict[str, Any]] = []
+    for item in raw_components:
+        if not isinstance(item, dict):
+            continue
+        component_id = str(item.get("id") or "")
+        name = str(item.get("name") or component_id or "Unknown")
+        state = str(item.get("status") or "unknown")
+        if item.get("group") is True:
+            groups.append(
+                {
+                    "id": component_id,
+                    "name": name,
+                    "status": state,
+                    "components": list(item.get("components") or []),
+                }
+            )
+            continue
+        parent = group_by_id.get(str(item.get("group_id") or ""))
+        group_name = str(parent.get("name")) if parent else None
+        scope = "region" if (group_name or "").casefold() == VOICE_GROUP_NAME else "service"
+        components.append(
+            {
+                "id": component_id,
+                "name": name,
+                "status": state,
+                "group_name": group_name,
+                "scope": scope,
+                "description": item.get("description"),
+                "updated_at": item.get("updated_at"),
+                "showcase": bool(item.get("showcase", False)),
+            }
+        )
+
+    def compact_records(name: str) -> list[dict[str, Any]]:
+        records = payload.get(name) or []
+        if not isinstance(records, list):
+            return []
+        compacted: list[dict[str, Any]] = []
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            compacted.append(
+                {
+                    "id": str(record.get("id") or ""),
+                    "name": str(record.get("name") or "Untitled"),
+                    "status": str(record.get("status") or "unknown"),
+                    "impact": str(record.get("impact") or "none"),
+                    "created_at": record.get("created_at"),
+                    "updated_at": record.get("updated_at"),
+                    "resolved_at": record.get("resolved_at"),
+                    "shortlink": record.get("shortlink"),
+                    "scheduled_for": record.get("scheduled_for"),
+                    "scheduled_until": record.get("scheduled_until"),
+                    "updates_count": len(record.get("incident_updates") or []),
+                }
+            )
+        return compacted
+
+    counts: dict[str, int] = {}
+    for component in components:
+        counts[component["status"]] = counts.get(component["status"], 0) + 1
+
+    return {
+        "page_name": str(page.get("name") or "Discord"),
+        "page_url": str(page.get("url") or "https://discordstatus.com"),
+        "page_updated_at": page.get("updated_at"),
+        "status": {
+            "indicator": str(status.get("indicator") or "unknown"),
+            "description": str(status.get("description") or "Status unavailable"),
+        },
+        "groups": groups,
+        "components": components,
+        "services": [item for item in components if item["scope"] == "service"],
+        "regions": [item for item in components if item["scope"] == "region"],
+        "component_counts": {
+            "total": len(components),
+            "by_status": counts,
+            "regions": sum(1 for item in components if item["scope"] == "region"),
+        },
+        "incidents": compact_records("incidents"),
+        "scheduled_maintenances": compact_records("scheduled_maintenances"),
+    }
+
+
+def _gateway_uri(gateway_url: str) -> str:
+    parts = urlsplit(gateway_url)
+    host = (parts.hostname or "").casefold()
+    if parts.scheme != "wss" or not (host == "discord.gg" or host.endswith(".discord.gg")):
+        raise ValueError("Get Gateway returned a WSS host outside the official discord.gg domain")
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    query.update({"v": "10", "encoding": "json"})
+    return urlunsplit((parts.scheme, parts.netloc, parts.path or "/", urlencode(query), parts.fragment))
+
+
+def _default_websocket_connect(uri: str, **kwargs: Any) -> Any:
+    from websockets.sync.client import connect
+
+    return connect(uri, **kwargs)
+
+
+def _probe_gateway(
+    gateway_url: str | None,
+    resolver: Callable[[str], tuple[list[str], float, str | None]],
+    websocket_connect: Callable[..., Any],
+) -> dict[str, Any]:
+    if not gateway_url:
+        return {
+            "id": "discord-gateway",
+            "label": "Discord Gateway WebSocket",
+            "category": "gateway",
+            "status": "unknown",
+            "host": None,
+            "latency_ms": None,
+            "dns": {"addresses": [], "latency_ms": None, "error": "Get Gateway URL unavailable"},
+            "hello_received": False,
+            "heartbeat_interval_ms": None,
+            "error": "Gateway probe skipped because the REST API did not return a URL",
+        }
+
+    started = time.perf_counter()
+    connection: Any = None
+    try:
+        uri = _gateway_uri(gateway_url)
+        host = urlsplit(uri).hostname or ""
+        addresses, dns_ms, dns_error = resolver(host)
+        connection = websocket_connect(
+            uri,
+            open_timeout=10,
+            close_timeout=2,
+            max_size=1_048_576,
+            compression=None,
+        )
+        raw_message = connection.recv(timeout=10)
+        if isinstance(raw_message, bytes):
+            raw_message = raw_message.decode("utf-8")
+        message = json.loads(raw_message)
+        if not isinstance(message, dict) or message.get("op") != 10:
+            raise ValueError("Gateway did not send the documented Hello event (opcode 10)")
+        data = message.get("d")
+        heartbeat = data.get("heartbeat_interval") if isinstance(data, dict) else None
+        if not isinstance(heartbeat, (int, float)) or heartbeat <= 0:
+            raise ValueError("Gateway Hello event did not contain a valid heartbeat_interval")
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        result = {
+            "id": "discord-gateway",
+            "label": "Discord Gateway WebSocket",
+            "category": "gateway",
+            "status": "up",
+            "host": host,
+            "latency_ms": elapsed_ms,
+            "dns": {"addresses": addresses, "latency_ms": dns_ms, "error": dns_error},
+            "hello_received": True,
+            "heartbeat_interval_ms": int(heartbeat),
+            "error": None,
+        }
+        logger.info(
+            "Gateway WebSocket: up; Hello received in %.2f ms (heartbeat %.0f ms)",
+            elapsed_ms,
+            heartbeat,
+        )
+        return result
+    except Exception as exc:
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        message = str(exc)[:800]
+        logger.warning("Gateway WebSocket probe failed after %.2f ms: %s", elapsed_ms, message)
+        host = urlsplit(gateway_url).hostname if gateway_url else None
+        addresses, dns_ms, dns_error = resolver(host) if host else ([], None, None)
+        return {
+            "id": "discord-gateway",
+            "label": "Discord Gateway WebSocket",
+            "category": "gateway",
+            "status": "down",
+            "host": host,
+            "latency_ms": elapsed_ms,
+            "dns": {"addresses": addresses, "latency_ms": dns_ms, "error": dns_error},
+            "hello_received": False,
+            "heartbeat_interval_ms": None,
+            "error": message,
+        }
+    finally:
+        if connection is not None:
+            try:
+                connection.close(code=1000, reason="Discord API Trace health check complete")
+            except Exception:
+                logger.debug("Gateway probe connection close raised an exception", exc_info=True)
+
+
+def _status_snapshot(status_page: dict[str, Any] | None) -> dict[str, Any]:
+    if not status_page:
+        return {}
+    return {
+        "indicator": status_page["status"]["indicator"],
+        "description": status_page["status"]["description"],
+        "components": [
+            {
+                "id": item["id"],
+                "name": item["name"],
+                "status": item["status"],
+                "group_name": item["group_name"],
+                "scope": item["scope"],
+            }
+            for item in status_page["components"]
+        ],
+        "incidents": status_page["incidents"],
+        "scheduled_maintenances": status_page["scheduled_maintenances"],
+    }
+
+
+def _add_event(
+    state: dict[str, Any],
+    events: list[dict[str, Any]],
+    *,
+    event_type: str,
+    event_id: str,
+    title: str,
+    source_label: str,
+    timestamp: str,
+    impact: str = "review",
+    **details: Any,
+) -> None:
+    event = {
+        "id": f"{event_type}:{event_id}:{timestamp}",
+        "type": event_type,
+        "source_id": "discord-live-telemetry",
+        "source_label": source_label,
+        "title": title,
+        "impact": impact,
+        "detected_at": timestamp,
+        **details,
+    }
+    events.append(event)
+    state["events"].insert(0, event)
+
+
+def _detect_status_events(
+    state: dict[str, Any],
+    status_page: dict[str, Any] | None,
+    timestamp: str,
+    events: list[dict[str, Any]],
+) -> None:
+    if not status_page:
+        return
+    current = _status_snapshot(status_page)
+    previous = state.get("status_page_snapshot") or {}
+    if previous:
+        old_indicator = previous.get("indicator")
+        new_indicator = current.get("indicator")
+        if old_indicator != new_indicator:
+            _add_event(
+                state,
+                events,
+                event_type="status_rollup_change",
+                event_id="discord-status-rollup",
+                title=f"Discord official status changed: {old_indicator} → {new_indicator}",
+                source_label="Discord Official Status",
+                timestamp=timestamp,
+                impact="outage" if new_indicator in ("major", "critical") else "review",
+                previous=old_indicator,
+                current=new_indicator,
+                url="https://discordstatus.com/",
+            )
+
+        old_components = {str(item.get("id")): item for item in previous.get("components", [])}
+        for item in current["components"]:
+            old = old_components.get(item["id"])
+            if old and old.get("status") != item["status"]:
+                _add_event(
+                    state,
+                    events,
+                    event_type="status_component_change",
+                    event_id=item["id"],
+                    title=f"{item['name']} status changed: {old.get('status')} → {item['status']}",
+                    source_label="Discord Official Status",
+                    timestamp=timestamp,
+                    impact="outage" if item["status"] in ("partial_outage", "major_outage") else "review",
+                    component=item,
+                    previous=old.get("status"),
+                    current=item["status"],
+                    url="https://discordstatus.com/",
+                )
+
+        for collection, event_type, label in (
+            ("incidents", "status_incident", "incident"),
+            ("scheduled_maintenances", "status_maintenance", "scheduled maintenance"),
+        ):
+            old_records = {str(item.get("id")): item for item in previous.get(collection, [])}
+            for item in current.get(collection, []):
+                old = old_records.get(item["id"])
+                if old is None or (
+                    old.get("status") != item.get("status")
+                    or old.get("updated_at") != item.get("updated_at")
+                ):
+                    action = "published" if old is None else "updated"
+                    _add_event(
+                        state,
+                        events,
+                        event_type=event_type,
+                        event_id=item["id"],
+                        title=f"Discord {label} {action}: {item['name']} ({item['status']})",
+                        source_label="Discord Official Status",
+                        timestamp=timestamp,
+                        impact=item.get("impact", "review"),
+                        record=item,
+                        url=item.get("shortlink") or "https://discordstatus.com/",
+                    )
+    state["status_page_snapshot"] = current
+
+
+def _detect_probe_events(
+    state: dict[str, Any],
+    probes: list[dict[str, Any]],
+    timestamp: str,
+    events: list[dict[str, Any]],
+) -> None:
+    previous = {
+        str(item.get("id")): item
+        for item in (state.get("telemetry_latest") or {}).get("probes", [])
+        if isinstance(item, dict)
+    }
+    for probe in probes:
+        old = previous.get(probe["id"])
+        if old and old.get("status") != probe.get("status"):
+            status = probe.get("status")
+            _add_event(
+                state,
+                events,
+                event_type="service_probe_change",
+                event_id=probe["id"],
+                title=f"{probe['label']} changed: {old.get('status')} → {status}",
+                source_label="Discord Live Network Telemetry",
+                timestamp=timestamp,
+                impact="outage" if status == "down" else "recovered",
+                probe_id=probe["id"],
+                previous=old.get("status"),
+                current=status,
+                url=probe.get("url"),
+            )
+
+
+def _overall_status(probes: list[dict[str, Any]], status_page: dict[str, Any] | None) -> str:
+    essential_ids = {"discord-web", "discord-api", "discord-gateway"}
+    essential_down = any(
+        item.get("id") in essential_ids and item.get("status") == "down"
+        for item in probes
+    )
+    all_down = bool(probes) and all(item.get("status") == "down" for item in probes)
+    indicator = (
+        status_page.get("status", {}).get("indicator", "unknown")
+        if status_page
+        else "unknown"
+    )
+    if essential_down or all_down or indicator in ("major", "critical"):
+        return "outage"
+    if (
+        any(item.get("status") in ("down", "degraded") for item in probes)
+        or indicator == "minor"
+        or indicator == "maintenance"
+    ):
+        return "degraded"
+    if status_page and probes:
+        return "operational"
+    return "unknown"
+
+
+def collect_telemetry(
+    data_dir: str,
+    *,
+    http_client: httpx.Client | None = None,
+    websocket_connect: Callable[..., Any] | None = None,
+    resolver: Callable[[str], tuple[list[str], float, str | None]] = resolve_host,
+) -> dict[str, Any]:
+    """Probe public Discord services, status components, and the Gateway handshake."""
+    owns_client = http_client is None
+    client = http_client or httpx.Client(
+        timeout=httpx.Timeout(connect=5.0, read=10.0, write=5.0, pool=5.0),
+        follow_redirects=True,
+        limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
+        headers={
+            "User-Agent": f"discord-api-trace/{__version__}",
+            "Accept": "application/json, text/html;q=0.9, */*;q=0.8",
+        },
+    )
+    connect_ws = websocket_connect or _default_websocket_connect
+    store = StateStore(__import__("pathlib").Path(data_dir) / "state.json")
+    try:
+        state = store.load()
+    except Exception:
+        if owns_client:
+            client.close()
+        raise
+
+    timestamp = utc_now()
+    events: list[dict[str, Any]] = []
+    try:
+        with ThreadPoolExecutor(max_workers=len(HTTP_TARGETS), thread_name_prefix="discord-probe") as pool:
+            futures = [
+                pool.submit(_probe_http, client, target, resolver)
+                for target in HTTP_TARGETS
+            ]
+            completed = [future.result() for future in futures]
+
+        probes = [item[0] for item in completed]
+        payloads = {target.id: item[1] for target, item in zip(HTTP_TARGETS, completed)}
+        api_payload = payloads.get("discord-api")
+        gateway_url = api_payload.get("url") if isinstance(api_payload, dict) else None
+        gateway_probe = _probe_gateway(gateway_url, resolver, connect_ws)
+        probes.append(gateway_probe)
+
+        status_payload = payloads.get("discord-status")
+        status_page: dict[str, Any] | None = None
+        if isinstance(status_payload, dict):
+            try:
+                status_page = parse_status_summary(status_payload)
+            except ValueError as exc:
+                logger.warning("Discord Statuspage parsing failed: %s", exc)
+
+        overall = _overall_status(probes, status_page)
+        _detect_probe_events(state, probes, timestamp, events)
+        _detect_status_events(state, status_page, timestamp, events)
+
+        result = {
+            "version": __version__,
+            "timestamp": timestamp,
+            "overall": overall,
+            "vantage": "local",
+            "probes": probes,
+            "status_page": status_page,
+            "errors": [
+                {
+                    "id": item["id"],
+                    "label": item["label"],
+                    "error": item.get("error") or item.get("dns", {}).get("error"),
+                }
+                for item in probes
+                if item.get("status") in ("down", "degraded")
+            ],
+            "new_events": events,
+        }
+
+        history_sample = {
+            "timestamp": timestamp,
+            "overall": overall,
+            "probes": [
+                {
+                    "id": item["id"],
+                    "status": item["status"],
+                    "latency_ms": item.get("latency_ms"),
+                }
+                for item in probes
+            ],
+            "status_page": {
+                "indicator": status_page["status"]["indicator"],
+                "regions": [
+                    {"id": item["id"], "name": item["name"], "status": item["status"]}
+                    for item in status_page["regions"]
+                ],
+            } if status_page else None,
+        }
+        state["telemetry_latest"] = result
+        state["telemetry_history"].append(history_sample)
+        state["telemetry_history"] = state["telemetry_history"][-TELEMETRY_HISTORY_LIMIT:]
+        state["last_telemetry_at"] = timestamp
+        state["last_attempt_at"] = timestamp
+        for item in probes:
+            state["source_health"][f"telemetry:{item['id']}"] = {
+                "status": item["status"],
+                "last_checked_at": timestamp,
+                "last_success_at": timestamp if item["status"] == "up" else (
+                    state["source_health"].get(f"telemetry:{item['id']}", {}).get("last_success_at")
+                ),
+                "message": item.get("error") or "",
+            }
+        state["events"] = state["events"][:EVENT_HISTORY_LIMIT]
+        store.save(state)
+
+        logger.info(
+            "Telemetry complete: %s; %d HTTP/WebSocket probes, %d official regions, %d new event(s)",
+            overall,
+            len(probes),
+            len(status_page["regions"]) if status_page else 0,
+            len(events),
+        )
+        return result
+    finally:
+        if owns_client:
+            client.close()
+
+
+def _percentile(values: list[float], percentile: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    index = max(0, math.ceil(percentile * len(ordered)) - 1)
+    return round(ordered[index], 2)
+
+
+def summarize_history(history: list[dict[str, Any]], hours: int = 24) -> dict[str, Any]:
+    """Calculate sample availability and latency percentiles for recent local probes."""
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+    selected: list[dict[str, Any]] = []
+    for item in history:
+        try:
+            stamp = datetime.fromisoformat(str(item.get("timestamp", "")).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            if stamp >= cutoff:
+                selected.append(item)
+        except (TypeError, ValueError):
+            continue
+
+    aggregate: dict[str, list[dict[str, Any]]] = {}
+    for sample in selected:
+        for probe in sample.get("probes", []):
+            if isinstance(probe, dict) and probe.get("id"):
+                aggregate.setdefault(str(probe["id"]), []).append(probe)
+
+    result: dict[str, Any] = {}
+    for probe_id, samples in sorted(aggregate.items()):
+        successful = [item for item in samples if item.get("status") == "up"]
+        latencies = [
+            float(item["latency_ms"])
+            for item in successful
+            if isinstance(item.get("latency_ms"), (int, float))
+        ]
+        result[probe_id] = {
+            "samples": len(samples),
+            "up_samples": len(successful),
+            "availability_pct": round(len(successful) / len(samples) * 100, 2),
+            "latency_ms_p50": _percentile(latencies, 0.50),
+            "latency_ms_p95": _percentile(latencies, 0.95),
+            "latency_ms_median": round(median(latencies), 2) if latencies else None,
+        }
+    return result
