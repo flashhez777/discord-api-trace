@@ -223,7 +223,7 @@ def _probe_http(
             if body_truncated and target.parse_json:
                 state = "degraded"
                 error = f"Response exceeded the {target.max_body_bytes}-byte JSON body limit"
-            elif target.parse_json:
+            elif target.parse_json and code < 400:
                 try:
                     value = json.loads(bytes(body))
                     if not isinstance(value, dict):
