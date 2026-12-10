@@ -36,6 +36,7 @@ logger = logging.getLogger("discord_api_trace.cli")
 
 PING_TARGETS = {
     "gateway": "gateway.discord.gg",
+    "api": "discord.com",
     "web": "discord.com",
     "cdn": "cdn.discordapp.com",
     "media": "media.discordapp.net",
@@ -727,7 +728,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ping_parser.add_argument(
         "--target",
-        choices=("gateway", "web", "cdn", "media", "invites", "status", "docs", "all"),
+        choices=("gateway", "api", "web", "cdn", "media", "invites", "status", "docs", "all"),
         default="gateway",
         help="Discord service edge to probe (default: gateway)",
     )
