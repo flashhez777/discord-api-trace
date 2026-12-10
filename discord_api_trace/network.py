@@ -23,7 +23,7 @@ from typing import Any, Callable, Sequence
 
 
 _PING_TIME_PATTERN = re.compile(
-    r"\\btime\\s*([=<])\\s*(\\d+(?:[.,]\\d+)?)\\s*ms\\b",
+    r"\btime\s*([=<])\s*(\d+(?:[.,]\d+)?)\s*ms\b",
     re.IGNORECASE,
 )
 
@@ -108,7 +108,7 @@ def _system_ping_echo(
     except FileNotFoundError as exc:
         raise OSError("The system ping executable is not available") from exc
 
-    output = "\\n".join(
+    output = "\n".join(
         part for part in (getattr(completed, "stdout", ""), getattr(completed, "stderr", ""))
         if part
     )
