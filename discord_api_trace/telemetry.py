@@ -1343,6 +1343,8 @@ def collect_telemetry(
                     "id": item["id"],
                     "status": item["status"],
                     "latency_ms": item.get("latency_ms"),
+                    "tcp_connect": item.get("tcp_connect"),
+                    "ping_rtt_ms": item.get("ping_rtt_ms"),
                 }
                 for item in probes
                 if item.get("category") != "status-history"
@@ -1450,6 +1452,22 @@ def summarize_history(history: list[dict[str, Any]], hours: int = 24) -> dict[st
             for item in successful
             if isinstance(item.get("latency_ms"), (int, float))
         ]
+        tcp_latencies = [
+            float((item.get("tcp_connect") or {})["avg_ms"])
+            for item in samples
+            if (item.get("tcp_connect") or {}).get("status") == "up"
+            and isinstance((item.get("tcp_connect") or {}).get("avg_ms"), (int, float))
+        ]
+        gateway_pings = [
+            float(item["ping_rtt_ms"])
+            for item in samples
+            if isinstance(item.get("ping_rtt_ms"), (int, float))
+        ]
+        tcp_loss = [
+            float((item.get("tcp_connect") or {})["packet_loss_pct"])
+            for item in samples
+            if isinstance((item.get("tcp_connect") or {}).get("packet_loss_pct"), (int, float))
+        ]
         result[probe_id] = {
             "samples": len(samples),
             "up_samples": len(successful),
@@ -1457,5 +1475,12 @@ def summarize_history(history: list[dict[str, Any]], hours: int = 24) -> dict[st
             "latency_ms_p50": _percentile(latencies, 0.50),
             "latency_ms_p95": _percentile(latencies, 0.95),
             "latency_ms_median": round(median(latencies), 2) if latencies else None,
+            "tcp_connect_ms_p50": _percentile(tcp_latencies, 0.50),
+            "tcp_connect_ms_p95": _percentile(tcp_latencies, 0.95),
+            "tcp_connect_ms_avg": round(sum(tcp_latencies) / len(tcp_latencies), 2) if tcp_latencies else None,
+            "tcp_packet_loss_pct_avg": round(sum(tcp_loss) / len(tcp_loss), 2) if tcp_loss else None,
+            "ping_rtt_ms_p50": _percentile(gateway_pings, 0.50),
+            "ping_rtt_ms_p95": _percentile(gateway_pings, 0.95),
+            "ping_rtt_ms_avg": round(sum(gateway_pings) / len(gateway_pings), 2) if gateway_pings else None,
         }
     return result
