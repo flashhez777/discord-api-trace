@@ -426,6 +426,9 @@ def cmd_ping(args: argparse.Namespace) -> int:
                     "status": result.get("status", "unknown"),
                     "rtt_ms": round(float(rtt), 2) if rtt is not None else None,
                     "address": result.get("address"),
+                    "addresses_tried": result.get("addresses_tried", []),
+                    "fallback_attempts": result.get("fallback_attempts", 0),
+                    "fallback_errors": result.get("fallback_errors", []),
                     "sample_packet_loss_pct": result.get("packet_loss_pct"),
                     "dns": {
                         "addresses": addresses,
@@ -528,8 +531,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         table.add_column("Samples", justify="right")
         table.add_column("Up", justify="right")
         table.add_column("Availability", justify="right")
-        table.add_column("HTTP p50", justify="right")
-        table.add_column("HTTP p95", justify="right")
+        table.add_column("Request / Hello p50", justify="right")
+        table.add_column("Request / Hello p95", justify="right")
         table.add_column("TCP p50", justify="right")
         table.add_column("TCP loss", justify="right")
         table.add_column("Gateway WS p50", justify="right")
