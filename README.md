@@ -68,7 +68,7 @@ discord-api-trace history --json
 | Invite edge | HTTPS request to `discord.gg` | Redirect/edge reachability and latency |
 | Official status | `https://discordstatus.com/api/v2/summary.json` | Discord's published rollup, component groups, Voice regions, incidents and scheduled maintenance |
 
-The Gateway check is intentionally read-only. It connects only far enough to receive and validate the documented Hello payload, then closes cleanly. It does not send Identify, authenticate, subscribe to guild events, or require a bot/user token.
+The Gateway check is intentionally read-only. It connects only far enough to receive and validate the documented Hello payload, then closes cleanly. Discord’s returned Gateway URL is cached and requested again only when a connection using the cached URL fails. It does not send Identify, authenticate, subscribe to guild events, or require a bot/user token.
 
 ### Worldwide status versus local network measurements
 
