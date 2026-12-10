@@ -41,7 +41,7 @@ def test_state_store_returns_default_for_missing_file(tmp_path):
     assert state["gateway_url"] is None
 
 
-@pytest.mark.parametrize("old_version", [1, 2])
+@pytest.mark.parametrize("old_version", [1, 2, 3])
 def test_state_store_migrates_old_versions_without_losing_baselines(tmp_path, old_version):
     path = tmp_path / "state.json"
     old = {
