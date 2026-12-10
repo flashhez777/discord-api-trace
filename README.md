@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml)
 
-- **Version:** `0.2.0`
+- **Version:** `0.3.0`
 - **Runtime:** Python 3.11+
 - **Windows installer:** PowerShell 5.1+
 - **Platforms:** Windows, Linux, and macOS
@@ -50,6 +50,13 @@ discord-api-trace status
 # Full live status report as JSON
 discord-api-trace status --json
 
+# Deep local diagnostics (proxy credentials are never displayed)
+discord-api-trace doctor
+discord-api-trace doctor --json
+
+# Prometheus text exposition for a scraper or textfile collector
+discord-api-trace metrics
+
 # Detected outages, recoveries, incidents and maintenance changes
 discord-api-trace history
 discord-api-trace history --json
@@ -61,14 +68,15 @@ discord-api-trace history --json
 |---|---|---|
 | Discord Web | HTTPS request to `discord.com` | HTTP response, redirect target and request latency |
 | Discord REST API | Unauthenticated `GET /api/v10/gateway` on first run; URL cached and refreshed after a failed Gateway connection | API discovery and cached public Gateway URL |
-| Gateway | Opens the returned WSS URL and validates the Gateway Hello (opcode 10) | WebSocket handshake latency and advertised heartbeat interval |
+| Gateway | Opens the returned WSS URL, validates Hello (opcode 10), then sends one WebSocket Ping | Hello latency, advertised heartbeat interval and separate Ping/Pong RTT |
 | Developer documentation | HTTPS request to `docs.discord.com` | Reachability, HTTP status, latency and TLS details |
 | CDN | HTTPS request to `cdn.discordapp.com` | CDN edge reachability, DNS results, HTTP status and TLS details |
 | Media Proxy | HTTPS request to `media.discordapp.net` | Media edge reachability, DNS results, HTTP status and TLS details |
 | Invite edge | HTTPS request to `discord.gg` | Redirect/edge reachability and latency |
-| Official status | `https://discordstatus.com/api/v2/summary.json` | Discord's published rollup, component groups, Voice regions, incidents and scheduled maintenance |
+| Official status | `https://discordstatus.com/api/v2/summary.json` | Discord's published rollup, component groups, Voice regions, active incidents and upcoming maintenance |
+| Deep status history | `/api/v2/incidents.json` and `/api/v2/scheduled-maintenances.json` | Recent resolved incidents, completed maintenance and their latest public updates; refreshed every five minutes |
 
-The Gateway check is intentionally read-only. It connects only far enough to receive and validate the documented Hello payload, then closes cleanly. Discord’s returned Gateway URL is cached and requested again only when a connection using the cached URL fails. It does not send Identify, authenticate, subscribe to guild events, or require a bot/user token.
+The Gateway check is intentionally read-only. It connects only far enough to receive and validate the documented Hello payload, measures one Ping/Pong round-trip, then closes cleanly. A Ping timeout is recorded separately and does not erase a successful Hello. Discord’s returned Gateway URL is cached and requested again only when a connection using the cached URL fails. It does not send Identify, authenticate, subscribe to guild events, or require a bot/user token.
 
 ### Worldwide status versus local network measurements
 
@@ -83,11 +91,13 @@ Each sample records:
 - HTTP status, final URL, response size and request latency.
 - Local DNS A/AAAA answers and resolver duration.
 - TLS protocol, negotiated cipher and certificate expiry when the HTTP transport exposes them.
-- Gateway connection/Hello latency and Discord's advertised heartbeat interval.
-- The official Statuspage rollup, service components, grouped Voice regions, incidents and maintenance.
+- Gateway connection/Hello latency, one optional Ping/Pong RTT and Discord's advertised heartbeat interval.
+- The official Statuspage rollup, service components, grouped Voice regions, active incidents and maintenance.
+- Recent resolved incidents and completed maintenance, including the latest five public update bodies per record.
+- HTTP status classification, response-size truncation, redirect chain, safe request metadata and parsed Retry-After/rate-limit remaining values.
 - State transitions, outage/recovery events and a bounded rolling history.
 
-`status` calculates sample availability and p50/p95 latency for each local probe over the last 24 hours. These are sample-based measurements from the monitor's own network path, not Discord's internal metrics.
+`status` calculates sample availability and p50/p95 latency for each local probe over the last 24 hours. `metrics` exports the latest state and those rollups in Prometheus text format. `doctor` checks the local Python runtime, state read/write access, DNS and proxy configuration; it reports proxy schemes/bypass decisions only and never prints proxy URLs or credentials. These are sample-based measurements from the monitor's own network path, not Discord's internal metrics.
 
 ## Public API change tracking
 
@@ -108,7 +118,13 @@ It monitors:
 
 Use `scan` for published API changes. Use `trace` or `watch` for live service telemetry. They share the same local event history but have separate baselines and schedules.
 
-## State and logs
+## State, safety and diagnostics
+
+The v0.3.0 state schema is version 4. Older v1/v2/v3 state files migrate additively. A cross-process lock plus merge-safe atomic writes protect the shared state when `scan` and `watch` run at the same time; scanner baselines, telemetry samples and event history are retained independently.
+
+HTTP bodies have per-target size caps, and JSON endpoints reject truncated or malformed payloads instead of parsing partial data. HTTP 429 responses are labelled as rate-limited with Retry-After details. Optional incident-history feeds refresh every five minutes; failed refreshes back off for at least 60 seconds and do not mark Discord's live service health as degraded.
+
+With `watch --json`, standard output contains only one compact JSON object per sample. Startup/stop notices are sent to standard error. The interval is measured start-to-start, so slow probes do not add their entire execution time on top of the selected cadence.
 
 Default Windows paths:
 
