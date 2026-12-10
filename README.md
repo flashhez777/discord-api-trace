@@ -60,7 +60,7 @@ discord-api-trace history --json
 | Signal | Live check | Data exposed |
 |---|---|---|
 | Discord Web | HTTPS request to `discord.com` | HTTP response, redirect target and request latency |
-| Discord REST API | Unauthenticated `GET /api/v10/gateway` | API reachability and the public Gateway connection URL |
+| Discord REST API | Unauthenticated `GET /api/v10/gateway` on first run; URL cached and refreshed after a failed Gateway connection | API discovery and cached public Gateway URL |
 | Gateway | Opens the returned WSS URL and validates the Gateway Hello (opcode 10) | WebSocket handshake latency and advertised heartbeat interval |
 | Developer documentation | HTTPS request to `docs.discord.com` | Reachability, HTTP status, latency and TLS details |
 | CDN | HTTPS request to `cdn.discordapp.com` | CDN edge reachability, DNS results, HTTP status and TLS details |
