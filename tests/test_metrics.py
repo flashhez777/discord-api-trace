@@ -56,4 +56,4 @@ def test_prometheus_export_handles_empty_state():
 
     assert output.endswith("\n")
     assert "# TYPE discord_api_trace_info gauge" in output
-    assert "discord_api_trace_info 1" in output
+    assert 'discord_api_trace_info{version="' in output
