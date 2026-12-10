@@ -123,7 +123,7 @@ def test_doctor_json_reports_safe_runtime_proxy_dns_and_state_details(
 
     assert report["state"]["writable"] is True
     assert report["state"]["schema_version"] >= 4
-    assert report["network"]["proxy_schemes"] == ["https"]
+    assert report["network"]["proxy_schemes_configured"] == ["https"]
     assert report["network"]["discord_proxy_bypass"] is True
     assert report["network"]["dns"]["addresses"] == ["203.0.113.8"]
     assert "secret-user" not in output
