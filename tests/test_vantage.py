@@ -1,6 +1,5 @@
 import json
 import threading
-import time
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 
@@ -287,3 +286,69 @@ def test_agent_key_file_loads_multiple_nodes(tmp_path):
     )
 
     assert load_agent_keys(path) == {"node-a": SECRET, "node-b": "b" * 64}
+
+
+
+def test_sqlite_nonce_replay_protection_survives_collector_restart(tmp_path):
+    path = tmp_path / "vantages.sqlite3"
+    first_instance = VantageStore(path)
+    nonce = "fedcba9876543210fedcba9876543210"
+
+    assert first_instance.consume_nonce("node-a", nonce, now=1_800_000_000)
+
+    restarted_instance = VantageStore(path)
+    assert restarted_instance.consume_nonce(
+        "node-a",
+        "0123456789abcdef0123456789abcdef",
+        now=1_800_000_001,
+    )
+    assert not restarted_instance.consume_nonce(
+        "node-a",
+        nonce,
+        now=1_800_000_002,
+    )
+
+
+def test_sqlite_retention_remains_bounded_after_reopening_store(tmp_path):
+    path = tmp_path / "vantages.sqlite3"
+    store = VantageStore(path, max_samples=3)
+    now = datetime.now(timezone.utc).isoformat()
+
+    for index in range(4):
+        store.append_sample(
+            {
+                "node_id": "node-a",
+                "region": "Frankfurt",
+                "timestamp": now,
+                "sequence": index,
+                "target": "gateway",
+                "host": "gateway.discord.gg",
+                "transport": "icmp_echo",
+                "status": "up",
+                "rtt_ms": float(index + 1),
+                "address": "203.0.113.5",
+                "packet_loss_pct": 0.0,
+            }
+        )
+    assert len(store.list_samples(hours=24)) == 3
+
+    reopened = VantageStore(path, max_samples=3)
+    reopened.append_sample(
+        {
+            "node_id": "node-a",
+            "region": "Frankfurt",
+            "timestamp": now,
+            "sequence": 5,
+            "target": "gateway",
+            "host": "gateway.discord.gg",
+            "transport": "icmp_echo",
+            "status": "up",
+            "rtt_ms": 5.0,
+            "address": "203.0.113.5",
+            "packet_loss_pct": 0.0,
+        }
+    )
+
+    rows = reopened.list_samples(hours=24)
+    assert len(rows) == 3
+    assert {row["rtt_ms"] for row in rows} == {3.0, 4.0, 5.0}
