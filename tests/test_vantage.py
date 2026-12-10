@@ -572,3 +572,29 @@ def test_collector_server_sets_connection_timeout_before_header_parsing(monkeypa
     assert request is fake_socket
     assert address == ("127.0.0.1", 12345)
     assert fake_socket.timeout == 10.0
+
+
+
+def test_report_only_vantage_store_rejects_mutations(tmp_path):
+    store = VantageStore(tmp_path / "vantages.sqlite3", manage_retention=False)
+
+    with pytest.raises(RuntimeError, match="report-only"):
+        store.append_sample(
+            {
+                "node_id": "node-a",
+                "region": "Frankfurt",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "target": "gateway",
+                "host": "gateway.discord.gg",
+                "transport": "icmp_echo",
+                "status": "up",
+                "rtt_ms": 10.0,
+            }
+        )
+
+    with pytest.raises(RuntimeError, match="report-only"):
+        store.consume_nonce(
+            "node-a",
+            "0123456789abcdef0123456789abcdef",
+            now=1_800_000_000,
+        )
