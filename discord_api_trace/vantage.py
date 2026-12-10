@@ -584,6 +584,8 @@ class VantageStore:
                 )
 
     def append_sample(self, sample: Mapping[str, Any]) -> int:
+        if not self.manage_retention:
+            raise RuntimeError("report-only vantage store cannot append samples")
         required = (
             "node_id", "region", "timestamp", "target", "host", "transport", "status"
         )
@@ -632,6 +634,8 @@ class VantageStore:
         ttl_seconds: int = REPLAY_TTL_SECONDS,
     ) -> bool:
         """Persist a signed-request nonce so replay protection survives restarts."""
+        if not self.manage_retention:
+            raise RuntimeError("report-only vantage store cannot consume replay nonces")
         if ttl_seconds < 1:
             raise ValueError("nonce TTL must be positive")
         with closing(self._connect()) as connection:
