@@ -454,3 +454,40 @@ def test_upload_validation_rejects_malformed_types_and_numeric_overflow(field, v
 
     with pytest.raises(ValueError, match=message):
         normalize_upload(envelope, authenticated_node_id="node-a")
+
+
+
+@pytest.mark.parametrize(
+    ("framing_headers", "error"),
+    [
+        ("Content-Length: 2\r\nTransfer-Encoding: chunked\r\n", "transfer_encoding_not_supported"),
+        ("Content-Length: 2\r\nContent-Length: 2\r\n", "duplicate_content_length"),
+    ],
+)
+def test_collector_rejects_ambiguous_http_body_framing(tmp_path, framing_headers, error):
+    import socket
+
+    store = VantageStore(tmp_path / "vantages.sqlite3")
+    handler = build_collector_handler({"node-a": SECRET}, store)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        request = (
+            f"POST /api/v1/samples HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{server.server_port}\r\n"
+            "Content-Type: application/json\r\n"
+            f"{framing_headers}"
+            "Connection: close\r\n\r\n{}"
+        ).encode("ascii")
+        with socket.create_connection(("127.0.0.1", server.server_port), timeout=3) as client:
+            client.sendall(request)
+            response = client.recv(4096)
+
+        assert b"400" in response.split(b"\r\n", 1)[0]
+        assert error.encode("ascii") in response
+        assert store.list_samples(hours=24) == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
