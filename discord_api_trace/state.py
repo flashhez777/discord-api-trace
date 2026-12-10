@@ -1,14 +1,16 @@
-"""Versioned, atomic JSON state persistence for change scans and live telemetry."""
+"""Versioned, atomic and merge-safe JSON state persistence."""
 
 from __future__ import annotations
 
 import json
 import os
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
-STATE_SCHEMA_VERSION = 3
+STATE_SCHEMA_VERSION = 4
+EVENT_HISTORY_LIMIT = 10_000
 
 DEFAULT_STATE: dict[str, Any] = {
     "schema_version": STATE_SCHEMA_VERSION,
@@ -29,6 +31,9 @@ DEFAULT_STATE: dict[str, Any] = {
     "telemetry_latest": {},
     "telemetry_history": [],
     "status_page_snapshot": {},
+    "status_history_last_fetched_at": None,
+    "status_incident_history": [],
+    "status_maintenance_history": [],
     "events": [],
     "warnings": [],
 }
@@ -38,9 +43,61 @@ def _fresh_defaults() -> dict[str, Any]:
     return json.loads(json.dumps(DEFAULT_STATE))
 
 
+def _event_key(event: dict[str, Any]) -> str:
+    event_id = event.get("id")
+    if event_id:
+        return str(event_id)
+    return json.dumps(event, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def _event_timestamp(event: dict[str, Any]) -> str:
+    return str(
+        event.get("detected_at")
+        or event.get("published_at")
+        or event.get("timestamp")
+        or ""
+    )
+
+
 class StateStore:
+    """Atomic state store with a cross-process lock for writes and merge operations.
+
+    Scanner and telemetry commands may run at the same time. A normal read/modify/write
+    cycle can lose one command's changes even when each individual JSON write is atomic.
+    save_merged() reloads the newest document under a process lock and applies only the
+    sections owned by the caller, preserving unrelated sections and merging events.
+    """
+
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
+        self.lock_path = self.path.with_name(f"{self.path.name}.lock")
+
+    @contextmanager
+    def _exclusive_lock(self) -> Iterator[None]:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.lock_path.open("a+b") as handle:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0, os.SEEK_END)
+                if handle.tell() == 0:
+                    handle.write(b"\0")
+                    handle.flush()
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                try:
+                    yield
+                finally:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
     def load(self) -> dict[str, Any]:
         if not self.path.exists():
@@ -53,25 +110,20 @@ class StateStore:
             raise ValueError(f"Invalid tracker state file: {self.path}")
 
         version = data.get("schema_version", 1)
-        if version in (1, 2):
-            # Preserve the v1/v2 publication scanner baselines and event history.
+        if version in (1, 2, 3):
+            # Additive migrations preserve publication and telemetry baselines.
             data["schema_version"] = STATE_SCHEMA_VERSION
-            data.setdefault("spec_snapshots", {})
-            data.setdefault("source_health", {})
-            data.setdefault("telemetry_latest", {})
-            data.setdefault("telemetry_history", [])
-            data.setdefault("status_page_snapshot", {})
-            data.setdefault("last_telemetry_at", None)
         elif version != STATE_SCHEMA_VERSION:
             raise ValueError(
                 f"Unsupported state schema version {version!r} in {self.path}; "
-                f"expected 1, 2, or {STATE_SCHEMA_VERSION}"
+                f"expected 1, 2, 3, or {STATE_SCHEMA_VERSION}"
             )
 
         defaults = _fresh_defaults()
         for key, default in defaults.items():
             data.setdefault(key, default)
-        for key in (
+
+        mapping_sections = (
             "heads",
             "initialized_sources",
             "etags",
@@ -80,15 +132,24 @@ class StateStore:
             "source_health",
             "telemetry_latest",
             "status_page_snapshot",
-        ):
+        )
+        list_sections = (
+            "known_updates",
+            "telemetry_history",
+            "status_incident_history",
+            "status_maintenance_history",
+            "events",
+            "warnings",
+        )
+        for key in mapping_sections:
             if not isinstance(data.get(key), dict):
                 raise ValueError(f"Invalid '{key}' section in tracker state file: {self.path}")
-        for key in ("known_updates", "telemetry_history", "events", "warnings"):
+        for key in list_sections:
             if not isinstance(data.get(key), list):
                 raise ValueError(f"Invalid '{key}' section in tracker state file: {self.path}")
         return data
 
-    def save(self, data: dict[str, Any]) -> None:
+    def _write_unlocked(self, data: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         data["schema_version"] = STATE_SCHEMA_VERSION
         serialized = json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
@@ -111,3 +172,56 @@ class StateStore:
         finally:
             if temporary_path is not None and temporary_path.exists():
                 temporary_path.unlink()
+
+    def save(self, data: dict[str, Any]) -> None:
+        """Atomically save a complete state document under the process lock."""
+        with self._exclusive_lock():
+            self._write_unlocked(data)
+
+    def save_merged(
+        self,
+        data: dict[str, Any],
+        *,
+        sections: tuple[str, ...] | list[str],
+        source_health_prefixes: tuple[str, ...] | list[str] = (),
+        merge_events: bool = True,
+    ) -> dict[str, Any]:
+        """Merge caller-owned sections into the newest state and atomically persist.
+
+        The caller passes only top-level sections it intentionally modified.
+        source_health is merged by key-prefix because scanner and telemetry each own
+        different namespaces within that shared mapping.
+        """
+        allowed = set(DEFAULT_STATE) - {"schema_version", "events", "source_health"}
+        unknown = set(sections) - allowed
+        if unknown:
+            raise ValueError(f"Unknown state section(s): {', '.join(sorted(unknown))}")
+
+        with self._exclusive_lock():
+            latest = self.load()
+            for section in sections:
+                if section not in data:
+                    raise ValueError(f"Missing caller state section: {section}")
+                latest[section] = data[section]
+
+            if source_health_prefixes:
+                incoming_health = data.get("source_health", {})
+                if not isinstance(incoming_health, dict):
+                    raise ValueError("Caller source_health section must be an object")
+                for key, value in incoming_health.items():
+                    if any(str(key).startswith(prefix) for prefix in source_health_prefixes):
+                        latest["source_health"][key] = value
+
+            if merge_events:
+                combined: dict[str, dict[str, Any]] = {}
+                for event in list(data.get("events", [])) + list(latest.get("events", [])):
+                    if isinstance(event, dict):
+                        combined[_event_key(event)] = event
+                latest["events"] = sorted(
+                    combined.values(),
+                    key=_event_timestamp,
+                    reverse=True,
+                )[:EVENT_HISTORY_LIMIT]
+
+            self._write_unlocked(latest)
+            return latest
