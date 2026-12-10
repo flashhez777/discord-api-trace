@@ -75,3 +75,29 @@ def test_watch_json_writes_only_json_records_to_stdout(monkeypatch, capsys, tmp_
 )
 def test_watch_cadence_uses_remaining_interval(interval, elapsed, expected):
     assert cli.watch_sleep_duration(interval, elapsed) == expected
+
+
+def test_metrics_command_emits_prometheus_text(monkeypatch, capsys, tmp_path):
+    import discord_api_trace.cli as cli
+
+    state = {
+        "telemetry_latest": {
+            "overall": "operational",
+            "timestamp": "2026-12-10T00:00:00+00:00",
+            "probes": [],
+            "status_page": {"status": {"indicator": "none"}, "components": []},
+        },
+        "telemetry_history": [],
+    }
+    monkeypatch.setattr(cli.StateStore, "load", lambda _self: state)
+    args = argparse.Namespace(data_dir=tmp_path)
+
+    assert cli.cmd_metrics(args) == 0
+    output = capsys.readouterr().out
+    assert output.startswith("# HELP discord_api_trace_info")
+    assert "discord_api_trace_overall_status" in output
+
+
+def test_cli_exposes_metrics_command():
+    args = build_parser().parse_args(["metrics"])
+    assert args.command == "metrics"
