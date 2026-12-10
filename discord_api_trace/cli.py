@@ -6,8 +6,11 @@ import argparse
 import json
 import logging
 import os
+import platform
 import sys
+import tempfile
 import time
+from urllib.request import getproxies, proxy_bypass
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +21,7 @@ from . import __version__
 from .logging_config import configure_logging
 from .metrics import render_prometheus
 from .state import StateStore
-from .telemetry import collect_telemetry, summarize_history
+from .telemetry import collect_telemetry, resolve_host, summarize_history
 from .tracker import scan
 
 console = Console()
@@ -364,6 +367,132 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """Inspect local runtime, writable state, DNS and proxy configuration safely."""
+    data_dir = args.data_dir.expanduser()
+    state_path = data_dir / "state.json"
+    writable = False
+    write_error: str | None = None
+    state: dict[str, Any] | None = None
+    state_error: str | None = None
+
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix=".discord-api-trace-doctor-",
+            suffix=".tmp",
+            dir=data_dir,
+            delete=True,
+        ) as handle:
+            handle.write("ok")
+            handle.flush()
+        writable = True
+    except OSError as exc:
+        write_error = str(exc)[:400]
+
+    try:
+        state = StateStore(state_path).load()
+    except (OSError, ValueError) as exc:
+        state_error = str(exc)[:600]
+
+    proxies = getproxies()
+    proxy_schemes = sorted(
+        str(key).casefold()
+        for key, value in proxies.items()
+        if value and str(key).casefold() not in ("no", "no_proxy")
+    )
+    bypass = {
+        host: proxy_bypass(host)
+        for host in ("discord.com", "discord.gg", "discordstatus.com")
+    }
+    addresses, dns_ms, dns_error = resolve_host("discord.com")
+
+    report = {
+        "version": __version__,
+        "runtime": {
+            "python": platform.python_version(),
+            "implementation": platform.python_implementation(),
+            "platform": platform.platform(),
+            "executable": sys.executable,
+        },
+        "state": {
+            "directory": str(data_dir),
+            "file": str(state_path),
+            "exists": state_path.exists(),
+            "writable": writable,
+            "write_error": write_error,
+            "readable": state is not None,
+            "read_error": state_error,
+            "schema_version": state.get("schema_version") if state else None,
+            "stored_events": len(state.get("events", [])) if state else None,
+            "telemetry_samples": len(state.get("telemetry_history", [])) if state else None,
+            "gateway_url_cached": bool(state.get("gateway_url")) if state else False,
+            "last_telemetry_at": state.get("last_telemetry_at") if state else None,
+            "status_history_last_fetched_at": (
+                state.get("status_history_last_fetched_at") if state else None
+            ),
+        },
+        "network": {
+            "proxy_schemes_configured": proxy_schemes,
+            "discord_proxy_bypass": bypass,
+            "proxy_note": (
+                "Only proxy schemes and bypass decisions are shown. Proxy URLs and "
+                "credentials are deliberately omitted."
+            ),
+            "dns": {
+                "host": "discord.com",
+                "scope": "local OS resolver",
+                "addresses": addresses,
+                "latency_ms": dns_ms,
+                "error": dns_error,
+            },
+        },
+    }
+
+    if getattr(args, "json", False):
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        console.print(f"Discord API Trace v{__version__} · Local diagnostics")
+        console.print(
+            f"Runtime: Python {report['runtime']['python']} "
+            f"({report['runtime']['implementation']})"
+        )
+        console.print(f"Platform: {report['runtime']['platform']}")
+        console.print(f"State file: {state_path}")
+        console.print(
+            f"State read: {'OK' if state is not None else 'FAILED'} | "
+            f"Writable: {'YES' if writable else 'NO'} | "
+            f"Schema: {report['state']['schema_version'] or 'unknown'}"
+        )
+        console.print(
+            f"Stored telemetry samples: {report['state']['telemetry_samples'] or 0} | "
+            f"Events: {report['state']['stored_events'] or 0}"
+        )
+        console.print(
+            f"Gateway URL cached: {'YES' if report['state']['gateway_url_cached'] else 'NO'}"
+        )
+        console.print(
+            f"Environment proxy schemes: {', '.join(proxy_schemes) or 'none detected'}"
+        )
+        for host, is_bypassed in bypass.items():
+            console.print(
+                f"Proxy bypass for {host}: {'yes' if is_bypassed else 'no/unspecified'}"
+            )
+        console.print(
+            f"Local DNS for discord.com: {len(addresses)} address(es) in {dns_ms:.2f} ms"
+            if dns_ms is not None
+            else f"Local DNS for discord.com failed: {dns_error}"
+        )
+        if write_error:
+            console.print(f"[red]State directory write failed:[/red] {write_error}")
+        if state_error:
+            console.print(f"[red]State read failed:[/red] {state_error}")
+
+    return 0 if writable and state is not None else 1
+
+
 def cmd_metrics(args: argparse.Namespace) -> int:
     """Write Prometheus text exposition for scraping or a textfile collector."""
     state = StateStore(args.data_dir / "state.json").load()
@@ -434,6 +563,13 @@ def build_parser() -> argparse.ArgumentParser:
     status_parser = subparsers.add_parser("status", help="Show the latest telemetry and 24-hour local metrics")
     status_parser.add_argument("--json", action="store_true", help="Print the full status report as JSON")
     status_parser.set_defaults(func=cmd_status)
+
+    doctor_parser = subparsers.add_parser(
+        "doctor",
+        help="Inspect local runtime, state directory, DNS and proxy configuration",
+    )
+    doctor_parser.add_argument("--json", action="store_true", help="Print diagnostics as JSON")
+    doctor_parser.set_defaults(func=cmd_doctor)
 
     metrics_parser = subparsers.add_parser(
         "metrics",
