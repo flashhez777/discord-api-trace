@@ -614,3 +614,21 @@ def test_region_label_rejects_unpaired_unicode_surrogates():
 
     with pytest.raises(ValueError, match="printable"):
         _validate_region("Frankfurt\\ud800")
+
+
+
+def test_upload_validation_sanitizes_unprintable_fallback_diagnostics():
+    from discord_api_trace.vantage import normalize_upload
+
+    sample = sample_payload()
+    sample["icmp_fallback_reason"] = "ICMP blocked\\ud800 by local policy"
+    normalized = normalize_upload(
+        {
+            "node_id": "node-a",
+            "region": "Frankfurt",
+            "sample": sample,
+        },
+        authenticated_node_id="node-a",
+    )
+
+    assert normalized["fallback_reason"] == "ICMP blocked by local policy"
