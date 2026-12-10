@@ -28,3 +28,11 @@ def test_watch_interval_is_not_coupled_to_github_token(monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", "test-token")
 
     assert minimum_watch_interval() == 15
+
+
+def test_status_supports_json_report():
+    parser = build_parser()
+    args = parser.parse_args(["status", "--json"])
+
+    assert args.command == "status"
+    assert args.json is True
