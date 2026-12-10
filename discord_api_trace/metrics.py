@@ -61,6 +61,8 @@ def render_prometheus(state: dict[str, Any]) -> str:
             "# TYPE discord_api_trace_probe_up gauge",
             "# HELP discord_api_trace_probe_latency_ms Last local probe latency in milliseconds.",
             "# TYPE discord_api_trace_probe_latency_ms gauge",
+            "# HELP discord_api_trace_gateway_ping_rtt_ms Last Gateway WebSocket Ping/Pong round-trip in milliseconds.",
+            "# TYPE discord_api_trace_gateway_ping_rtt_ms gauge",
         ]
     )
     for probe in latest.get("probes", []):
@@ -80,6 +82,9 @@ def render_prometheus(state: dict[str, Any]) -> str:
             lines.append(
                 f'discord_api_trace_probe_latency_ms{{probe="{probe_id}"}} {_number(latency)}'
             )
+        ping_rtt = probe.get("ping_rtt_ms")
+        if isinstance(ping_rtt, (int, float)) and math.isfinite(float(ping_rtt)):
+            lines.append(f"discord_api_trace_gateway_ping_rtt_ms {_number(ping_rtt)}")
 
     status_page = latest.get("status_page") or {}
     indicator = str((status_page.get("status") or {}).get("indicator", "unknown"))
