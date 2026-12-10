@@ -603,12 +603,27 @@ def _overall_status(probes: list[dict[str, Any]], status_page: dict[str, Any] | 
         if status_page
         else "unknown"
     )
-    if essential_down or all_down or indicator in ("major", "critical"):
+    component_statuses = {
+        str(item.get("status", "unknown"))
+        for item in (status_page or {}).get("components", [])
+        if isinstance(item, dict)
+    }
+    critical_component = bool(component_statuses & {"major_outage"})
+    degraded_component = bool(
+        component_statuses
+        & {"degraded_performance", "partial_outage", "under_maintenance"}
+    )
+    if (
+        essential_down
+        or all_down
+        or indicator in ("major", "critical")
+        or critical_component
+    ):
         return "outage"
     if (
         any(item.get("status") in ("down", "degraded") for item in probes)
-        or indicator == "minor"
-        or indicator == "maintenance"
+        or indicator in ("minor", "maintenance")
+        or degraded_component
     ):
         return "degraded"
     if status_page and probes:
