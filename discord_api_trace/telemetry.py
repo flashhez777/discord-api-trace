@@ -609,8 +609,10 @@ def _probe_gateway(
             connect_ms = round((time.perf_counter() - connect_started) * 1000, 2)
 
         hello_started = time.perf_counter()
-        raw_message = connection.recv(timeout=10)
-        hello_wait_ms = round((time.perf_counter() - hello_started) * 1000, 2)
+        try:
+            raw_message = connection.recv(timeout=10)
+        finally:
+            hello_wait_ms = round((time.perf_counter() - hello_started) * 1000, 2)
         if isinstance(raw_message, bytes):
             raw_message = raw_message.decode("utf-8")
         message = json.loads(raw_message)
@@ -667,12 +669,10 @@ def _probe_gateway(
     except Exception as exc:
         probe_duration_ms = round((time.perf_counter() - probe_started) * 1000, 2)
         message = str(exc)[:800]
-        if connect_ms is None and host:
-            connect_ms = probe_duration_ms
         hello_latency_ms = (
             round((connect_ms or 0.0) + (hello_wait_ms or 0.0), 2)
-            if connect_ms is not None or hello_wait_ms is not None
-            else probe_duration_ms
+            if connect_ms is not None
+            else None
         )
         logger.warning("Gateway WebSocket probe failed after %.2f ms: %s", probe_duration_ms, message)
         # Only resolve a host after _gateway_uri has validated the official domain.
