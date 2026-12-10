@@ -69,7 +69,7 @@ The official Statuspage may lag an event and does not expose Discord's private i
 ### Gateway
 
 - The Gateway is a persistent WebSocket event interface. Its lifecycle includes connection negotiation, Hello/heartbeat, Identify, Ready, reconnect, and Resume paths.
-- Live telemetry performs an unauthenticated GET /api/v10/gateway, opens the returned WSS URL, validates the first Hello (opcode 10) and heartbeat_interval, then closes normally. It does not send Identify, authenticate, request intents, or subscribe to events.
+- Live telemetry performs an unauthenticated GET /api/v10/gateway on first use, caches the returned WSS URL, opens it, validates the first Hello (opcode 10) and heartbeat_interval, then closes normally. It refreshes the cached URL only after a failed connection. It does not send Identify, authenticate, request intents, or subscribe to events.
 - Intents determine which event families an application receives. Privileged intents may require enablement or approval.
 - Gateway connection and Identify concurrency limits are distinct from REST request limits.
 - A bot should request only the intents and permissions it actually needs.
