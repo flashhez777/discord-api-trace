@@ -330,7 +330,23 @@ def scan(data_dir: Path | str, client: ApiClient | None = None) -> dict[str, Any
 
         state["warnings"] = warnings[-100:]
         # Persist health and the attempt time even when every upstream is down.
-        store.save(state)
+        store.save_merged(
+            state,
+            sections=(
+                "initialized",
+                "created_at",
+                "last_attempt_at",
+                "last_scan_at",
+                "heads",
+                "initialized_sources",
+                "etags",
+                "last_modified",
+                "known_updates",
+                "spec_snapshots",
+                "warnings",
+            ),
+            source_health_prefixes=("discord-",),
+        )
 
         logger.info(
             "Scan complete: %d source(s) checked, %d new event(s), %d error(s)",
