@@ -57,3 +57,32 @@ def test_prometheus_export_handles_empty_state():
     assert output.endswith("\n")
     assert "# TYPE discord_api_trace_info gauge" in output
     assert 'discord_api_trace_info{version="' in output
+
+
+def test_prometheus_export_exposes_tcp_connect_rtt_and_packet_loss():
+    state = {
+        "telemetry_latest": {
+            "overall": "operational",
+            "timestamp": "2026-12-10T00:00:00+00:00",
+            "probes": [
+                {
+                    "id": "discord-web",
+                    "status": "up",
+                    "latency_ms": 80.0,
+                    "tcp_connect": {
+                        "avg_ms": 22.5,
+                        "min_ms": 20.0,
+                        "max_ms": 25.0,
+                        "packet_loss_pct": 10.0,
+                    },
+                }
+            ],
+            "status_page": {"status": {"indicator": "none"}, "components": []},
+        },
+        "telemetry_history": [],
+    }
+
+    output = render_prometheus(state)
+
+    assert 'discord_api_trace_probe_tcp_connect_ms{probe="discord-web"} 22.5' in output
+    assert 'discord_api_trace_probe_tcp_packet_loss_percent{probe="discord-web"} 10' in output
