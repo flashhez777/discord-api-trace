@@ -135,3 +135,17 @@ def test_cli_exposes_doctor_json_command():
     args = build_parser().parse_args(["doctor", "--json"])
     assert args.command == "doctor"
     assert args.json is True
+
+
+def test_macos_uses_application_support_for_default_state(monkeypatch):
+    import discord_api_trace.cli as cli
+    from pathlib import Path
+
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    monkeypatch.delenv("DISCORD_API_TRACE_DATA", raising=False)
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: Path("/Users/test-user"))
+
+    assert cli.default_data_dir() == Path(
+        "/Users/test-user/Library/Application Support/discord-api-trace"
+    )
