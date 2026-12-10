@@ -43,7 +43,7 @@ MAX_FUTURE_SAMPLE_SECONDS = 120
 AUTH_WINDOW_SECONDS = 90
 REPLAY_TTL_SECONDS = 120
 MAX_REPLAY_ENTRIES = 100_000
-DEFAULT_MAX_SAMPLES = 50_000
+DEFAULT_MAX_SAMPLES = 500_000
 
 _AGENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{16,96}$")
@@ -531,7 +531,7 @@ class VantageStore:
             )
             self._last_prune_id = int(
                 connection.execute("SELECT COALESCE(MAX(id), 0) FROM samples").fetchone()[0]
-            )
+            ) - 999
 
     def append_sample(self, sample: Mapping[str, Any]) -> int:
         required = (
