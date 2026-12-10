@@ -312,12 +312,14 @@ def cmd_watch(args: argparse.Namespace) -> int:
 
 
 def _rolling_ping_stats(history: deque[float | None]) -> dict[str, Any]:
-    values = [value for value in history if isinstance(value, (int, float))]
+    attempts = list(history)
+    values = [value for value in attempts if isinstance(value, (int, float))]
     differences = [
         abs(current - previous)
-        for previous, current in zip(values, values[1:])
+        for previous, current in zip(attempts, attempts[1:])
+        if isinstance(previous, (int, float)) and isinstance(current, (int, float))
     ]
-    total = len(history)
+    total = len(attempts)
     return {
         "samples": total,
         "successes": len(values),
@@ -355,7 +357,7 @@ def _ping_target_hosts(target: str, data_dir: Path) -> dict[str, str]:
 
 
 def cmd_ping(args: argparse.Namespace) -> int:
-    """Continuously sample direct TCP-connect RTT to actual Discord edge hosts."""
+    """Continuously sample ICMP Echo RTT with an explicitly labelled TCP fallback."""
     if not math.isfinite(args.interval) or args.interval < 0.25:
         stderr_console.print("[red]Ping interval must be finite and at least 0.25 seconds.[/red]")
         return 2
@@ -500,7 +502,7 @@ def cmd_ping(args: argparse.Namespace) -> int:
                     time.sleep(remaining)
     except KeyboardInterrupt:
         if not args.json:
-            console.print("\nLive TCP ping stopped.")
+            console.print("\nLive ping stopped.")
         logger.info("Live TCP ping stopped by user")
         return 0
 
@@ -795,7 +797,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     ping_parser = subparsers.add_parser(
         "ping",
-        help="Continuously measure real TCP-connect RTT to Discord service edges",
+        help="Continuously measure real ICMP Echo RTT with a labelled TCP fallback",
     )
     ping_parser.add_argument(
         "--target",
