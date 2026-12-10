@@ -1,4 +1,4 @@
-"""Command-line interface for Discord API Trace."""
+"""Command-line interface for Discord live telemetry and API change tracking."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from rich.table import Table
 from . import __version__
 from .logging_config import configure_logging
 from .state import StateStore
+from .telemetry import collect_telemetry, summarize_history
 from .tracker import scan
 
 console = Console()
@@ -35,8 +36,8 @@ def default_data_dir() -> Path:
 
 
 def minimum_watch_interval() -> int:
-    """Stay inside the unauthenticated GitHub budget unless a token is configured."""
-    return 60 if os.environ.get("GITHUB_TOKEN") else 300
+    """Keep live checks responsive without creating excessive repeat traffic."""
+    return 15
 
 
 def _event_date(event: dict[str, Any]) -> str:
@@ -49,7 +50,7 @@ def _event_date(event: dict[str, Any]) -> str:
 
 
 def _render_events(events: list[dict[str, Any]]) -> None:
-    table = Table(title="Discord API changes", show_lines=False)
+    table = Table(title="Discord detected events", show_lines=False)
     table.add_column("Detected", style="cyan", no_wrap=True)
     table.add_column("Impact", style="yellow", no_wrap=True)
     table.add_column("Source", style="magenta")
@@ -70,7 +71,96 @@ def _render_events(events: list[dict[str, Any]]) -> None:
             console.print(f"[blue underline]{event['url']}[/blue underline]")
 
 
+def _latency(value: Any) -> str:
+    return f"{float(value):.2f} ms" if isinstance(value, (int, float)) else "—"
+
+
+def _render_telemetry(result: dict[str, Any]) -> None:
+    status = str(result.get("overall", "unknown")).upper()
+    table = Table(title=f"Discord Live Telemetry — {status}", show_lines=False)
+    table.add_column("Service", style="cyan")
+    table.add_column("State", style="bold")
+    table.add_column("HTTP", justify="right")
+    table.add_column("Latency", justify="right")
+    table.add_column("DNS", justify="right")
+    table.add_column("TLS", overflow="fold")
+    for probe in result.get("probes", []):
+        dns = probe.get("dns") or {}
+        addresses = dns.get("addresses") or []
+        tls = probe.get("tls") or {}
+        tls_text = tls.get("version") or "—"
+        if tls.get("days_remaining") is not None:
+            tls_text += f" · cert {tls['days_remaining']}d"
+        table.add_row(
+            str(probe.get("label", probe.get("id", "Unknown"))),
+            str(probe.get("status", "unknown")),
+            str(probe.get("http_status") or "—"),
+            _latency(probe.get("latency_ms")),
+            str(len(addresses)),
+            tls_text,
+        )
+    console.print(table)
+
+    status_page = result.get("status_page")
+    if status_page:
+        summary = status_page.get("status") or {}
+        counts = status_page.get("component_counts") or {}
+        console.print(
+            f"Official Discord status: [bold]{summary.get('description', 'Unknown')}[/bold] "
+            f"(indicator: {summary.get('indicator', 'unknown')})"
+        )
+        console.print(
+            f"Published components: {counts.get('total', 0)} | "
+            f"Voice regions: {counts.get('regions', 0)} | "
+            f"Incidents: {len(status_page.get('incidents', []))} | "
+            f"Scheduled maintenance: {len(status_page.get('scheduled_maintenances', []))}"
+        )
+        regions = status_page.get("regions") or []
+        if regions:
+            region_table = Table(title="Discord-reported Voice regions", show_lines=False)
+            region_table.add_column("Region")
+            region_table.add_column("Official status")
+            for region in regions:
+                region_table.add_row(str(region.get("name")), str(region.get("status")))
+            console.print(region_table)
+        incidents = status_page.get("incidents") or []
+        for incident in incidents:
+            console.print(
+                f"[yellow]Incident:[/yellow] {incident.get('name')} · "
+                f"{incident.get('status')} · impact {incident.get('impact')}"
+            )
+            if incident.get("shortlink"):
+                console.print(f"[blue underline]{incident['shortlink']}[/blue underline]")
+        maintenance = status_page.get("scheduled_maintenances") or []
+        for item in maintenance:
+            console.print(
+                f"[cyan]Maintenance:[/cyan] {item.get('name')} · "
+                f"{item.get('status')} · {item.get('scheduled_for') or 'time not published'}"
+            )
+    else:
+        console.print("[yellow]Official Statuspage summary unavailable in this sample.[/yellow]")
+
+    if result.get("new_events"):
+        _render_events(result["new_events"])
+    for error in result.get("errors", []):
+        console.print(
+            f"[red]{error.get('label', error.get('id', 'Probe'))}:[/red] "
+            f"{error.get('error') or 'check failed'}"
+        )
+
+
+def cmd_trace(args: argparse.Namespace) -> int:
+    result = collect_telemetry(str(args.data_dir))
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        _render_telemetry(result)
+        console.print(f"Sample time: {result['timestamp']} | Vantage: {result['vantage']}")
+    return 1 if result.get("overall") in ("outage", "degraded", "unknown") else 0
+
+
 def cmd_scan(args: argparse.Namespace) -> int:
+    """Run the separate changelog/documentation/OpenAPI change scanner."""
     result = scan(args.data_dir)
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -83,7 +173,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
         elif result["new_events"]:
             _render_events(result["new_events"])
         else:
-            console.print("[green]No new Discord API changes detected.[/green]")
+            console.print("[green]No new Discord API publication/specification changes detected.[/green]")
         console.print(
             f"Sources checked: {result['sources_checked']} | "
             f"Last successful scan: {result['timestamp'] or 'not recorded'}"
@@ -99,30 +189,94 @@ def cmd_scan(args: argparse.Namespace) -> int:
         for error in result["errors"]:
             console.print(f"[red]Error:[/red] {error}")
     if result["errors"]:
-        logger.warning("Scan completed with source errors")
+        logger.warning("Publication/specification scan completed with source errors")
         return 1
+    return 0
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    minimum = minimum_watch_interval()
+    if args.interval < minimum:
+        console.print(
+            f"[red]The live telemetry interval must be at least {minimum} seconds.[/red]"
+        )
+        return 2
+    console.print(
+        f"Watching Discord live service telemetry every {args.interval} seconds. "
+        "Press Ctrl+C to stop."
+    )
+    try:
+        while True:
+            result = collect_telemetry(str(args.data_dir))
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False), flush=True)
+            else:
+                _render_telemetry(result)
+                console.print(f"Next telemetry sample in {args.interval} seconds.\n")
+            logger.info("Next live telemetry sample in %d seconds", args.interval)
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        console.print("\nLive telemetry watch stopped.")
+        logger.info("Live telemetry watch stopped by user")
     return 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
     state = StateStore(args.data_dir / "state.json").load()
     console.print(f"Discord API Trace v{__version__}")
-    console.print(f"Baseline initialized: {'yes' if state.get('initialized') else 'no'}")
-    console.print(f"Last attempt: {state.get('last_attempt_at') or 'never'}")
-    console.print(f"Last successful scan: {state.get('last_scan_at') or 'never'}")
+    console.print(f"Last publication scan: {state.get('last_scan_at') or 'never'}")
+    console.print(f"Last live telemetry sample: {state.get('last_telemetry_at') or 'never'}")
     console.print(f"Stored events: {len(state.get('events', []))}")
+
+    latest = state.get("telemetry_latest") or {}
+    if latest:
+        console.print(f"Live service status: [bold]{str(latest.get('overall', 'unknown')).upper()}[/bold]")
+        for probe in latest.get("probes", []):
+            console.print(
+                f"  {probe.get('id')}: {probe.get('status')} | "
+                f"HTTP {probe.get('http_status') or '—'} | "
+                f"{_latency(probe.get('latency_ms'))}"
+            )
+        status_page = latest.get("status_page") or {}
+        if status_page:
+            summary = status_page.get("status") or {}
+            counts = status_page.get("component_counts") or {}
+            console.print(
+                f"Official status: {summary.get('description')} | "
+                f"{counts.get('total', 0)} components | "
+                f"{counts.get('regions', 0)} Voice regions"
+            )
+            for region in status_page.get("regions", []):
+                console.print(f"  Region {region.get('name')}: {region.get('status')}")
+
+    rollups = summarize_history(state.get("telemetry_history", []), hours=24)
+    if rollups:
+        table = Table(title="Local probe sample statistics · last 24 hours")
+        table.add_column("Probe")
+        table.add_column("Samples", justify="right")
+        table.add_column("Up", justify="right")
+        table.add_column("Availability", justify="right")
+        table.add_column("p50", justify="right")
+        table.add_column("p95", justify="right")
+        for probe_id, values in rollups.items():
+            table.add_row(
+                probe_id,
+                str(values["samples"]),
+                str(values["up_samples"]),
+                f"{values['availability_pct']:.2f}%",
+                _latency(values["latency_ms_p50"]),
+                _latency(values["latency_ms_p95"]),
+            )
+        console.print(table)
+
     for source, health in sorted(state.get("source_health", {}).items()):
+        if source.startswith("telemetry:"):
+            continue
         status = health.get("status", "unknown")
         last_success = health.get("last_success_at", "never")
         console.print(f"{source}: {status} | last success: {last_success}")
         if health.get("message"):
             console.print(f"  [dim]{health['message']}[/dim]")
-    for source, head in sorted(state.get("heads", {}).items()):
-        console.print(f"{source} head: {head}")
-    for source, snapshot in sorted(state.get("spec_snapshots", {}).items()):
-        operations = len(snapshot.get("operations", {}))
-        components = sum(len(items) for items in snapshot.get("components", {}).values())
-        console.print(f"{source}: {operations} operations | {components} components")
     return 0
 
 
@@ -134,30 +288,7 @@ def cmd_history(args: argparse.Namespace) -> int:
     elif events:
         _render_events(events)
     else:
-        console.print("No change events stored yet. Run the scan command first.")
-    return 0
-
-
-def cmd_watch(args: argparse.Namespace) -> int:
-    minimum = minimum_watch_interval()
-    if args.interval < minimum:
-        console.print(
-            f"[red]The watch interval must be at least {minimum} seconds "
-            f"({'1 minute with GITHUB_TOKEN' if minimum == 60 else '5 minutes without GITHUB_TOKEN'}).[/red]"
-        )
-        return 2
-    console.print(
-        f"Watching Discord sources every {args.interval} seconds. "
-        "Press Ctrl+C to stop."
-    )
-    try:
-        while True:
-            cmd_scan(argparse.Namespace(data_dir=args.data_dir, json=False))
-            logger.info("Next scan in %d seconds", args.interval)
-            time.sleep(args.interval)
-    except KeyboardInterrupt:
-        console.print("\nWatch stopped.")
-        logger.info("Watch stopped by user")
+        console.print("No events stored yet. Run trace/watch or scan first.")
     return 0
 
 
@@ -165,12 +296,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="discord-api-trace",
         description=(
-            "Monitor Discord's public changelog, developer documentation, "
-            "and stable/preview OpenAPI definitions."
+            "Trace Discord web/API/CDN/Gateway connectivity and worldwide published "
+            "service status; optionally track changelog and OpenAPI changes."
         ),
     )
     parser.add_argument("--version", action="version", version=f"discord-api-trace {__version__}")
-    parser.add_argument("--data-dir", type=Path, default=default_data_dir(), help="Directory for local scan state")
+    parser.add_argument("--data-dir", type=Path, default=default_data_dir(), help="Directory for local scan and telemetry state")
     parser.add_argument(
         "--log-level",
         choices=("DEBUG", "INFO", "WARNING", "ERROR"),
@@ -182,21 +313,37 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--json-logs", action="store_true", help="Write structured JSON log records")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    scan_parser = subparsers.add_parser("scan", help="Fetch sources and report changes since the previous scan")
-    scan_parser.add_argument("--json", action="store_true", help="Print the result as JSON")
-    scan_parser.set_defaults(func=cmd_scan)
+    trace_parser = subparsers.add_parser(
+        "trace",
+        help="Run live Discord web/API/CDN/Gateway and worldwide status checks once",
+    )
+    trace_parser.add_argument("--json", action="store_true", help="Print telemetry as JSON")
+    trace_parser.set_defaults(func=cmd_trace)
 
     watch_parser = subparsers.add_parser(
         "watch",
-        help="Repeat scans (minimum 300 seconds without a GitHub token, 60 with a token)",
+        help="Continuously watch live Discord service and worldwide status telemetry",
     )
-    watch_parser.add_argument("--interval", type=int, default=3600, help="Polling interval in seconds")
+    watch_parser.add_argument(
+        "--interval",
+        type=int,
+        default=30,
+        help="Telemetry interval in seconds (default: 30; minimum: 15)",
+    )
+    watch_parser.add_argument("--json", action="store_true", help="Emit one JSON object per sample")
     watch_parser.set_defaults(func=cmd_watch)
 
-    status_parser = subparsers.add_parser("status", help="Show tracker state and source health")
+    scan_parser = subparsers.add_parser(
+        "scan",
+        help="Check Discord changelog, developer documentation, and stable/preview OpenAPI changes",
+    )
+    scan_parser.add_argument("--json", action="store_true", help="Print the result as JSON")
+    scan_parser.set_defaults(func=cmd_scan)
+
+    status_parser = subparsers.add_parser("status", help="Show the latest telemetry and 24-hour local metrics")
     status_parser.set_defaults(func=cmd_status)
 
-    history_parser = subparsers.add_parser("history", help="Show previously detected changes")
+    history_parser = subparsers.add_parser("history", help="Show previously detected service/API events")
     history_parser.add_argument("--limit", type=int, default=25, help="Maximum number of events to show")
     history_parser.add_argument("--json", action="store_true", help="Print events as JSON")
     history_parser.set_defaults(func=cmd_history)
@@ -208,13 +355,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if getattr(args, "limit", 1) < 1:
         parser.error("--limit must be at least 1")
+    if getattr(args, "interval", minimum_watch_interval()) < 1:
+        parser.error("--interval must be at least 1")
     args.data_dir = args.data_dir.expanduser()
     log_file = None if args.no_log_file else (args.log_file or args.data_dir / "logs" / "monitor.log")
     try:
         configure_logging(level=args.log_level, log_file=log_file, json_logs=args.json_logs)
         logger.debug("Using data directory: %s", args.data_dir)
         logger.debug("Persistent log file: %s", log_file or "disabled")
-        logger.debug("GitHub token configured: %s", bool(os.environ.get("GITHUB_TOKEN")))
+        logger.debug("GitHub token configured for publication scanner: %s", bool(os.environ.get("GITHUB_TOKEN")))
         return int(args.func(args))
     except (OSError, ValueError) as exc:
         console.print(f"[red]Fatal error:[/red] {exc}")
