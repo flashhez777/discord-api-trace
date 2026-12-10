@@ -1454,8 +1454,9 @@ def summarize_history(history: list[dict[str, Any]], hours: int = 24) -> dict[st
         ]
         tcp_latencies = [
             float((item.get("tcp_connect") or {})["avg_ms"])
-            for item in successful
-            if isinstance((item.get("tcp_connect") or {}).get("avg_ms"), (int, float))
+            for item in samples
+            if (item.get("tcp_connect") or {}).get("status") != "down"
+            and isinstance((item.get("tcp_connect") or {}).get("avg_ms"), (int, float))
         ]
         gateway_pings = [
             float(item["ping_rtt_ms"])
