@@ -1,8 +1,8 @@
-"""Direct TCP-connect latency measurements for public Discord service edges.
+"""Direct TCP-connect and ICMP Echo latency measurements for Discord service edges.
 
-These measurements time a real local TCP three-way connection handshake to a
-resolved endpoint on port 443. They are not ICMP echo measurements and do not
-represent a remote/global vantage point.
+TCP metrics time a local connection handshake to port 443. ICMP metrics time
+network-layer Echo replies. Both are local-vantage measurements, not remote
+or worldwide RTT from a single host.
 """
 
 from __future__ import annotations
