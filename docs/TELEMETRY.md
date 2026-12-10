@@ -4,10 +4,13 @@
 
 - `trace` collects one live sample and exits.
 - `watch` repeats full service telemetry samples (default 30 seconds; minimum 15 seconds), using a start-to-start cadence.
+- `agent` runs the same local ICMP/TCP measurements and uploads each sample to an authenticated multi-vantage collector.
+- `collect` runs the HMAC-authenticated collector bound to `127.0.0.1`.
+- `vantages` groups remote RTT, availability and packet-loss samples by agent, reported region, target and transport.
 - `ping` continuously samples a selected public Discord service edge (default: Gateway, one sample per second). Windows IPv4 uses native IP Helper ICMP; Windows IPv6 and Linux/macOS use the platform `ping` utility. In `auto` mode, unavailable or blocked ICMP falls back to a clearly labelled direct TCP/443 handshake. `--mode icmp` requires ICMP, while `--mode tcp` forces TCP. `--target all` samples supported hosts in parallel, `--count N` stops after N rounds, and `--json` emits JSON lines.
 - `status` renders the last sample and computes sample-based local availability and p50/p95 latency.
 - `history` renders persisted incident, component, service-probe and publication events.
-- `metrics` exports the latest state and rolling local metrics in Prometheus text format.
+- `metrics` exports local telemetry plus stored remote-agent RTT and availability rollups in Prometheus text format.
 - `doctor` inspects the local runtime, state directory, DNS resolver and proxy configuration without displaying credentials.
 - `scan` remains independent and tracks the official changelog, developer documentation history and stable/preview OpenAPI definitions.
 
@@ -50,13 +53,19 @@ The live sampler probes the public web, REST, developer docs, CDN, media and inv
 | Incident and maintenance history | Discord Statuspage | Recent public incidents, resolved states, maintenance records and recent public updates |
 | 24-hour availability / p50 / p95 | Local stored samples | Sample-based values for each local probe; not a provider SLA |
 
-**Worldwide-status distinction:** the monitor reports every region and service component exposed by Discord's live Statuspage, but it does not pretend a local machine can ping each region. Regional states are Discord-reported. The public Gateway URL is not a map of voice-region hosts. Discord only supplies an actual voice server endpoint as part of a voice session; direct voice-server measurements would require a real voice-state handshake and temporary session credentials. Direct multi-region RTT therefore needs separately located agents, and real per-region voice RTT needs a deliberately implemented authenticated voice-session probe.
+**Worldwide-status distinction:** the monitor reports every region and service component exposed by Discord's live Statuspage, but it does not pretend a local machine can ping each region. Regional states are Discord-reported. The public Gateway URL is not a map of voice-region hosts. Discord only supplies an actual voice server endpoint as part of a voice session; direct voice-server measurements would require a real voice-state handshake and temporary session credentials. v0.6.0 adds authenticated remote agents: each separately located host measures public Discord edges from its own network path and uploads samples to a central collector. The `vantages` command compares those node-level paths; region labels are self-reported and not verified. These measurements do not directly ping every Discord Voice region. A real per-region voice RTT measurement still requires a voice-session handshake and temporary session credentials.
 
 ## TCP connect and continuous ping
 
 `ping` defaults to the `gateway` target and one sample per second. Windows IPv4 uses the native IP Helper API; Windows IPv6 and Linux/macOS use the platform `ping`/`ping6` executable without a shell, with numeric addresses to avoid a second DNS lookup. If ICMP is unavailable, blocked, or receives no reply, `auto` mode records the reason and measures a direct TCP/443 handshake instead. `--mode icmp` disables fallback; `--mode tcp` forces direct TCP. Each ICMP sample tries resolver-returned IPv4/IPv6 addresses in order and falls back to the next address before counting packet loss. TCP samples use the same address failover policy. Successful TCP sockets are immediately closed. Rolling statistics retain the latest 60 samples per target and transport. If a platform reports only `time<1ms`, the parser records the midpoint estimate (0.5 ms) rather than zero.
 
 ICMP Echo RTT measures the network-layer round trip to the resolved IPv4 or IPv6 endpoint. TCP fallback measures the local machine-to-edge TCP handshake and does not include TLS, HTTP request processing, response download or Gateway application handling. HTTP checks may use a configured proxy, whereas direct TCP probes use a direct socket; the two paths are intentionally reported separately. A server may accept TCP/443 while rejecting a root HTTP request, or vice versa through a proxy.
+
+## Multi-vantage agent and collector
+
+See [Multi-vantage deployment](MULTI_VANTAGE.md) for a step-by-step secure configuration. Agents run the existing local `ping` measurement engine and upload compact sample records with per-node HMAC-SHA256 authentication. The signature covers the exact request timestamp, one-time nonce and JSON body. Requests outside the 90-second authentication freshness window are rejected; replayed nonces are persisted in the collector's SQLite database so a collector restart does not reset replay protection. Upload bodies are limited to 64 KiB, timestamps are bounded, and host/target pairs must match a fixed Discord-host allowlist. The collector listens only on `127.0.0.1`; remote agents must connect through an HTTPS reverse proxy. The collector key file contains unique per-node secrets and must be protected by the host operating system. Configure reverse-proxy rate limiting and keep node clocks synchronized.
+
+Remote sample storage is separate from the local JSON state file, in `vantages.sqlite3`. Retention is bounded (default maximum 500,000 samples); expired replay nonces are cleaned automatically. `vantages` computes per-agent/per-reported-region rollups for ICMP and TCP independently. `metrics` emits remote Prometheus gauges alongside the existing local metrics. Region metadata is marked `agent_reported`; it is not inferred from IP or independently verified. An agent's RTT is measured to the configured public Discord service host from the agent's network and does not prove that the target is physically in the agent's reported region.
 
 ## HTTP response and rate-limit handling
 
@@ -97,6 +106,7 @@ The scanner and telemetry watcher can run in separate processes. Writes use a cr
 - Gateway WebSocket Ping/Pong RTT and 24-hour TCP/Ping percentiles when available.
 - Per-component published status.
 - 24-hour sample availability, p50 latency and p95 latency.
+- Remote agent sample counts, availability, average/p50/p95/min/max RTT, average packet loss and last-sample timestamps, labelled by node, agent-reported region, target and transport.
 
 The command writes metrics to stdout so it can be redirected to a Prometheus textfile collector. This release does not run an HTTP metrics server.
 
