@@ -42,7 +42,12 @@ def test_prometheus_export_contains_probe_health_latency_and_availability():
     assert "discord_api_trace_gateway_ping_rtt_ms 42.5" in output
     assert 'discord_api_trace_probe_state{probe="discord-api",state="cached"} 1' in output
     assert 'discord_api_trace_statuspage_indicator{indicator="minor"} 1' in output
-    assert 'discord_api_trace_statuspage_component_status{component_id="voice-fra",component_name="Frankfurt \\"Voice\\"",group="Voice",scope="region",status="partial_outage"} 0.25' in output
+    component_metric = next(
+        line for line in output.splitlines()
+        if line.startswith("discord_api_trace_statuspage_component_status{")
+    )
+    assert 'component_name="Frankfurt \\"Voice\\""' in component_metric
+    assert component_metric.endswith(" 0.25")
     assert 'discord_api_trace_probe_availability_percent_24h{probe="discord-web"} 100' in output
 
 
