@@ -374,10 +374,15 @@ def cmd_ping(args: argparse.Namespace) -> int:
     failed_samples = 0
     if not args.json:
         stderr_console.print(
-            f"Live TCP-connect RTT · {args.target} · every {args.interval:g}s · "
-            ("ICMP Echo first; transparent TCP/443 fallback" if args.mode == "auto" else
-         "direct ICMP Echo" if args.mode == "icmp" else "direct TCP/443 (not ICMP)")
-        + ". Press Ctrl+C to stop."
+            f"Live ping · {args.target} · every {args.interval:g}s · "
+            + (
+                "ICMP Echo first; transparent TCP/443 fallback"
+                if args.mode == "auto"
+                else "direct ICMP Echo"
+                if args.mode == "icmp"
+                else "direct TCP/443 (not ICMP)"
+            )
+            + ". Press Ctrl+C to stop."
         )
 
     try:
@@ -478,7 +483,8 @@ def cmd_ping(args: argparse.Namespace) -> int:
                 else:
                     console.print(
                         f"[cyan]{label}[/cyan] {host}: "
-                        f"{_latency(record['rtt_ms'])} {('ICMP' if transport == 'icmp_echo' else 'TCP') } · "
+                        f"{_latency(record['rtt_ms'])} "
+                        f"{'ICMP Echo' if transport == 'icmp_echo' else 'TCP connect'} · "
                         f"avg {_latency(rolling['avg_ms'])} · "
                         f"min {_latency(rolling['min_ms'])} · "
                         f"max {_latency(rolling['max_ms'])} · "
@@ -819,7 +825,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--timeout",
         type=float,
         default=2.0,
-        help="Timeout per TCP connect attempt in seconds (default: 2.0)",
+        help="Timeout per ICMP Echo or TCP connect attempt in seconds (default: 2.0)",
     )
     ping_parser.add_argument("--json", action="store_true", help="Emit newline-delimited JSON samples")
     ping_parser.set_defaults(func=cmd_ping)
