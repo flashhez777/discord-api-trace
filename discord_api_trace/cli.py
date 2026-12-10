@@ -26,7 +26,7 @@ from rich.table import Table
 
 from . import __version__
 from .logging_config import configure_logging
-from .metrics import render_prometheus
+from .metrics import render_prometheus, render_vantage_prometheus
 from .network import probe_icmp_echo, probe_tcp_connect
 from .state import StateStore
 from .telemetry import _gateway_uri, collect_telemetry, resolve_host, summarize_history
@@ -896,9 +896,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def cmd_metrics(args: argparse.Namespace) -> int:
-    """Write Prometheus text exposition for scraping or a textfile collector."""
+    """Write local and remote-vantage Prometheus text exposition."""
     state = StateStore(args.data_dir / "state.json").load()
+    vantage_store = VantageStore(args.data_dir / "vantages.sqlite3")
     sys.stdout.write(render_prometheus(state))
+    sys.stdout.write(render_vantage_prometheus(vantage_store.summaries(hours=24)))
     return 0
 
 
