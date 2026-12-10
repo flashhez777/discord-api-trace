@@ -497,3 +497,35 @@ def test_collector_rejects_ambiguous_http_body_framing(tmp_path, framing_headers
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+
+def test_read_only_vantage_store_does_not_change_configured_retention(tmp_path):
+    path = tmp_path / "vantages.sqlite3"
+    collector_store = VantageStore(path, max_samples=5)
+    timestamp = datetime.now(timezone.utc).isoformat()
+
+    for index in range(5):
+        collector_store.append_sample(
+            {
+                "node_id": "node-a",
+                "region": "Frankfurt",
+                "timestamp": timestamp,
+                "sequence": index,
+                "target": "gateway",
+                "host": "gateway.discord.gg",
+                "transport": "icmp_echo",
+                "status": "up",
+                "rtt_ms": float(index + 1),
+                "address": "203.0.113.5",
+                "packet_loss_pct": 0.0,
+            }
+        )
+
+    # A report process must not apply its own default cap to the DB.
+    report_store = VantageStore(path, manage_retention=False)
+    assert len(report_store.list_samples(hours=24)) == 5
+
+    # A later collector open with its configured cap still owns retention.
+    reopened_collector = VantageStore(path, max_samples=5)
+    assert len(reopened_collector.list_samples(hours=24)) == 5
