@@ -236,13 +236,14 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
 def cmd_watch(args: argparse.Namespace) -> int:
     minimum = minimum_watch_interval()
+    json_output = bool(getattr(args, "json", False))
     if args.interval < minimum:
-        target_console = stderr_console if args.json else console
+        target_console = stderr_console if json_output else console
         target_console.print(
             f"[red]The live telemetry interval must be at least {minimum} seconds.[/red]"
         )
         return 2
-    if args.json:
+    if json_output:
         stderr_console.print(
             f"Watching Discord live service telemetry every {args.interval} seconds. "
             "JSON samples are written to stdout. Press Ctrl+C to stop."
@@ -256,13 +257,13 @@ def cmd_watch(args: argparse.Namespace) -> int:
         while True:
             cycle_started = time.perf_counter()
             result = collect_telemetry(str(args.data_dir))
-            if args.json:
+            if json_output:
                 print(json.dumps(result, ensure_ascii=False, separators=(",", ":")), flush=True)
             else:
                 _render_telemetry(result)
             elapsed = time.perf_counter() - cycle_started
             remaining = watch_sleep_duration(args.interval, elapsed)
-            if not args.json:
+            if not json_output:
                 console.print(
                     f"Next sample in {remaining:.1f} seconds. "
                     f"Sample duration: {elapsed:.2f} seconds.\n"
@@ -275,7 +276,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
             if remaining > 0:
                 time.sleep(remaining)
     except KeyboardInterrupt:
-        if args.json:
+        if json_output:
             stderr_console.print("\nLive telemetry watch stopped.")
         else:
             console.print("\nLive telemetry watch stopped.")
