@@ -1,4 +1,4 @@
-"""Versioned, atomic JSON state persistence."""
+"""Versioned, atomic JSON state persistence for change scans and live telemetry."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-STATE_SCHEMA_VERSION = 2
+STATE_SCHEMA_VERSION = 3
 
 DEFAULT_STATE: dict[str, Any] = {
     "schema_version": STATE_SCHEMA_VERSION,
@@ -16,6 +16,9 @@ DEFAULT_STATE: dict[str, Any] = {
     "created_at": None,
     "last_attempt_at": None,
     "last_scan_at": None,
+    "last_telemetry_at": None,
+    "gateway_url": None,
+    "gateway_url_fetched_at": None,
     "heads": {},
     "initialized_sources": {},
     "etags": {},
@@ -23,6 +26,9 @@ DEFAULT_STATE: dict[str, Any] = {
     "known_updates": [],
     "spec_snapshots": {},
     "source_health": {},
+    "telemetry_latest": {},
+    "telemetry_history": [],
+    "status_page_snapshot": {},
     "events": [],
     "warnings": [],
 }
@@ -47,24 +53,37 @@ class StateStore:
             raise ValueError(f"Invalid tracker state file: {self.path}")
 
         version = data.get("schema_version", 1)
-        if version == 1:
-            # Preserve the 0.0.x changelog and commit baselines during migration.
+        if version in (1, 2):
+            # Preserve the v1/v2 publication scanner baselines and event history.
             data["schema_version"] = STATE_SCHEMA_VERSION
             data.setdefault("spec_snapshots", {})
             data.setdefault("source_health", {})
+            data.setdefault("telemetry_latest", {})
+            data.setdefault("telemetry_history", [])
+            data.setdefault("status_page_snapshot", {})
+            data.setdefault("last_telemetry_at", None)
         elif version != STATE_SCHEMA_VERSION:
             raise ValueError(
                 f"Unsupported state schema version {version!r} in {self.path}; "
-                f"expected 1 or {STATE_SCHEMA_VERSION}"
+                f"expected 1, 2, or {STATE_SCHEMA_VERSION}"
             )
 
         defaults = _fresh_defaults()
         for key, default in defaults.items():
             data.setdefault(key, default)
-        for key in ("heads", "initialized_sources", "etags", "last_modified", "spec_snapshots", "source_health"):
+        for key in (
+            "heads",
+            "initialized_sources",
+            "etags",
+            "last_modified",
+            "spec_snapshots",
+            "source_health",
+            "telemetry_latest",
+            "status_page_snapshot",
+        ):
             if not isinstance(data.get(key), dict):
                 raise ValueError(f"Invalid '{key}' section in tracker state file: {self.path}")
-        for key in ("known_updates", "events", "warnings"):
+        for key in ("known_updates", "telemetry_history", "events", "warnings"):
             if not isinstance(data.get(key), list):
                 raise ValueError(f"Invalid '{key}' section in tracker state file: {self.path}")
         return data

@@ -1,0 +1,355 @@
+import json
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+
+from discord_api_trace.telemetry import (
+    _gateway_uri,
+    _overall_status,
+    collect_telemetry,
+    parse_status_summary,
+    summarize_history,
+)
+
+
+def status_payload(*, indicator="none", api_status="operational", incident=False):
+    components = [
+        {"id": "api", "name": "API", "status": api_status, "group": False, "group_id": None},
+        {"id": "voice", "name": "Voice", "status": "operational", "group": True, "components": ["atl", "fra"]},
+        {"id": "atl", "name": "Atlanta", "status": "operational", "group": False, "group_id": "voice"},
+        {"id": "fra", "name": "Frankfurt", "status": "operational", "group": False, "group_id": "voice"},
+    ]
+    incidents = (
+        [{
+            "id": "incident-1",
+            "name": "API errors",
+            "status": "investigating",
+            "impact": "major",
+            "created_at": "2026-12-10T00:00:00Z",
+            "updated_at": "2026-12-10T00:01:00Z",
+            "incident_updates": [],
+        }]
+        if incident else []
+    )
+    return {
+        "page": {
+            "id": "page",
+            "name": "Discord",
+            "url": "https://discordstatus.com",
+            "updated_at": "2026-12-10T00:00:00Z",
+        },
+        "status": {
+            "indicator": indicator,
+            "description": "All Systems Operational" if indicator == "none" else "Major System Outage",
+        },
+        "components": components,
+        "incidents": incidents,
+        "scheduled_maintenances": [],
+    }
+
+
+class FakeGateway:
+    def __init__(self):
+        self.closed = False
+
+    def recv(self, timeout=None):
+        assert timeout == 10
+        return json.dumps({"op": 10, "d": {"heartbeat_interval": 45000}})
+
+    def close(self, code=1000, reason=""):
+        self.closed = True
+
+
+def fake_resolver(_host):
+    return ["203.0.113.10", "2001:db8::10"], 0.25, None
+
+
+def make_http_client(*, outage=False, status=None):
+    status = status or status_payload()
+
+    def handler(request):
+        if request.url.path == "/api/v10/gateway":
+            return httpx.Response(200, json={"url": "wss://gateway.discord.gg/"}, request=request)
+        if request.url.path == "/api/v2/summary.json":
+            return httpx.Response(200, json=status, request=request)
+        if outage and request.url.host == "discord.com" and request.url.path == "/":
+            return httpx.Response(503, text="unavailable", request=request)
+        return httpx.Response(200, text="ok", request=request)
+
+    return httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
+
+
+def test_status_parser_preserves_official_voice_group_and_region_components():
+    result = parse_status_summary(status_payload())
+
+    assert result["page_name"] == "Discord"
+    assert len(result["regions"]) == 2
+    assert {item["name"] for item in result["regions"]} == {"Atlanta", "Frankfurt"}
+    assert all(item["group_name"] == "Voice" for item in result["regions"])
+    assert result["component_counts"]["total"] == 3
+
+
+def test_trace_saves_live_baseline_and_gateway_hello_without_identifying(tmp_path):
+    http = make_http_client()
+    gateway = FakeGateway()
+    observed = {}
+
+    def websocket_connect(uri, **kwargs):
+        observed["uri"] = uri
+        observed["kwargs"] = kwargs
+        return gateway
+
+    result = collect_telemetry(
+        str(tmp_path),
+        http_client=http,
+        websocket_connect=websocket_connect,
+        resolver=fake_resolver,
+    )
+
+    assert result["initial_baseline"] is True
+    assert result["overall"] == "operational"
+    assert result["status_page"]["component_counts"]["regions"] == 2
+    assert len(result["probes"]) == 8
+    gateway_result = next(item for item in result["probes"] if item["id"] == "discord-gateway")
+    assert gateway_result["status"] == "up"
+    assert gateway_result["hello_received"] is True
+    assert gateway_result["heartbeat_interval_ms"] == 45000
+    assert "v=10" in observed["uri"]
+    assert "encoding=json" in observed["uri"]
+    assert observed["kwargs"]["compression"] is None
+    assert gateway.closed is True
+
+    state = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    assert state["schema_version"] == 3
+    assert len(state["telemetry_history"]) == 1
+    assert state["status_page_snapshot"]["indicator"] == "none"
+
+
+def test_trace_detects_live_probe_and_worldwide_status_changes(tmp_path):
+    collect_telemetry(
+        str(tmp_path),
+        http_client=make_http_client(),
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+
+    result = collect_telemetry(
+        str(tmp_path),
+        http_client=make_http_client(
+            outage=True,
+            status=status_payload(indicator="major", api_status="major_outage", incident=True),
+        ),
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+
+    event_types = {item["type"] for item in result["new_events"]}
+    assert result["overall"] == "outage"
+    assert "service_probe_change" in event_types
+    assert "status_rollup_change" in event_types
+    assert "status_component_change" in event_types
+    assert "status_incident" in event_types
+
+
+def test_gateway_url_rejects_non_discord_hosts():
+    with pytest.raises(ValueError, match="official discord.gg"):
+        _gateway_uri("wss://example.invalid/socket")
+
+
+def test_gateway_url_preserves_existing_query_parameters():
+    value = _gateway_uri("wss://gateway.discord.gg/?compress=zlib-stream")
+
+    assert value.startswith("wss://gateway.discord.gg/")
+    assert "compress=zlib-stream" in value
+    assert "v=10" in value
+    assert "encoding=json" in value
+
+
+def test_telemetry_history_reports_availability_and_latency_percentiles():
+    now = datetime.now(timezone.utc)
+    history = [
+        {
+            "timestamp": (now - timedelta(minutes=2)).isoformat(),
+            "probes": [{"id": "api", "status": "up", "latency_ms": 10.0}],
+        },
+        {
+            "timestamp": (now - timedelta(minutes=1)).isoformat(),
+            "probes": [{"id": "api", "status": "up", "latency_ms": 30.0}],
+        },
+        {
+            "timestamp": now.isoformat(),
+            "probes": [{"id": "api", "status": "down", "latency_ms": 100.0}],
+        },
+    ]
+
+    result = summarize_history(history, hours=24)["api"]
+
+    assert result["samples"] == 3
+    assert result["up_samples"] == 2
+    assert result["availability_pct"] == pytest.approx(66.67)
+    assert result["latency_ms_p50"] == 10.0
+    assert result["latency_ms_p95"] == 30.0
+
+
+def test_api_probe_does_not_send_a_discord_token(tmp_path):
+    auth_headers = []
+
+    def handler(request):
+        auth_headers.append(request.headers.get("authorization"))
+        if request.url.path == "/api/v10/gateway":
+            return httpx.Response(200, json={"url": "wss://gateway.discord.gg/"}, request=request)
+        if request.url.path == "/api/v2/summary.json":
+            return httpx.Response(200, json=status_payload(), request=request)
+        return httpx.Response(200, text="ok", request=request)
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    collect_telemetry(
+        str(tmp_path),
+        http_client=http,
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+
+    assert auth_headers
+    assert all(value is None for value in auth_headers)
+
+
+
+def test_official_voice_region_outage_affects_overall_health():
+    status = parse_status_summary(status_payload())
+    status["regions"][0]["status"] = "partial_outage"
+    status["components"][1]["status"] = "partial_outage"
+
+    assert _overall_status([], status) == "degraded"
+
+
+def test_gateway_url_rejects_nonstandard_ports_and_credentials():
+    with pytest.raises(ValueError):
+        _gateway_uri("wss://gateway.discord.gg:444/")
+    with pytest.raises(ValueError):
+        _gateway_uri("wss://user@gateway.discord.gg/")
+
+
+def test_trace_records_incident_and_component_removal_transitions(tmp_path):
+    initial_status = status_payload(incident=True)
+    initial_status["components"].append({
+        "id": "retired-region",
+        "name": "Retired Region",
+        "status": "operational",
+        "group": False,
+        "group_id": None,
+    })
+    collect_telemetry(
+        str(tmp_path),
+        http_client=make_http_client(status=initial_status),
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+
+    result = collect_telemetry(
+        str(tmp_path),
+        http_client=make_http_client(status=status_payload()),
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+
+    transitions = [
+        item for item in result["new_events"]
+        if item["type"] in ("status_incident", "status_component_removed")
+    ]
+    assert any("no longer listed" in item["title"] for item in transitions)
+    assert any(item["type"] == "status_component_removed" for item in transitions)
+
+
+def test_unknown_official_status_is_not_reported_as_operational():
+    status = parse_status_summary(status_payload())
+    status["status"]["indicator"] = "unknown"
+
+    assert _overall_status([], status) == "unknown"
+
+
+def test_gateway_url_is_cached_between_live_samples(tmp_path):
+    gateway_calls = 0
+
+    def handler(request):
+        nonlocal gateway_calls
+        if request.url.path == "/api/v10/gateway":
+            gateway_calls += 1
+            return httpx.Response(200, json={"url": "wss://gateway.discord.gg/"}, request=request)
+        if request.url.path == "/api/v2/summary.json":
+            return httpx.Response(200, json=status_payload(), request=request)
+        return httpx.Response(200, text="ok", request=request)
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    first = collect_telemetry(
+        str(tmp_path),
+        http_client=http,
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+    second = collect_telemetry(
+        str(tmp_path),
+        http_client=http,
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+
+    api_probe = next(item for item in second["probes"] if item["id"] == "discord-api")
+    assert gateway_calls == 1
+    assert api_probe["status"] == "cached"
+    assert api_probe["cached"] is True
+    assert second["overall"] == "operational"
+    assert first["probes"]
+    assert second["new_events"] == []
+
+
+def test_failed_cached_gateway_connection_refreshes_url_once(tmp_path):
+    gateway_calls = 0
+    websocket_calls = 0
+
+    def handler(request):
+        nonlocal gateway_calls
+        if request.url.path == "/api/v10/gateway":
+            gateway_calls += 1
+            path = "/gateway-v2/" if gateway_calls > 1 else "/"
+            return httpx.Response(
+                200,
+                json={"url": f"wss://gateway.discord.gg{path}"},
+                request=request,
+            )
+        if request.url.path == "/api/v2/summary.json":
+            return httpx.Response(200, json=status_payload(), request=request)
+        return httpx.Response(200, text="ok", request=request)
+
+    def connect(uri, **_kwargs):
+        nonlocal websocket_calls
+        websocket_calls += 1
+        if websocket_calls == 1:
+            raise OSError("cached Gateway URL connection failed")
+        return FakeGateway()
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    collect_telemetry(
+        str(tmp_path),
+        http_client=http,
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+    result = collect_telemetry(
+        str(tmp_path),
+        http_client=http,
+        websocket_connect=connect,
+        resolver=fake_resolver,
+    )
+
+    api_probe = next(item for item in result["probes"] if item["id"] == "discord-api")
+    gateway_probe = next(item for item in result["probes"] if item["id"] == "discord-gateway")
+    state = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+
+    assert gateway_calls == 2
+    assert websocket_calls == 2  # failed cached URL, then successful refreshed URL
+    assert api_probe["status"] == "up"
+    assert gateway_probe["status"] == "up"
+    assert state["gateway_url"] == "wss://gateway.discord.gg/gateway-v2/"
+    assert state["gateway_url_fetched_at"] == result["timestamp"]

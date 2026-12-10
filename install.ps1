@@ -483,7 +483,7 @@ function Install-DiscordApiTrace {
             Write-Step "Verifying the monitor CLI ..."
             Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-m", "discord_api_trace", "--version") -FailureMessage "The Python package installed but its CLI verification failed"
 
-            Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-c", "import discord_api_trace, httpx, rich; print('Python runtime dependencies verified.')") -FailureMessage "The monitor runtime dependencies could not be imported"
+            Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-c", "import discord_api_trace, httpx, rich, websockets; print('Python runtime dependencies verified.')") -FailureMessage "The monitor runtime dependencies could not be imported"
         } finally {
             Pop-Location
         }
@@ -503,8 +503,9 @@ exit /b %ERRORLEVEL%
         Write-Ok "Python virtual environment and monitor CLI are ready"
         Write-Host ""
         Write-Host "  Run in this or a new PowerShell window:" -ForegroundColor Cyan
+        Write-Host "    discord-api-trace trace" -ForegroundColor White
+        Write-Host "    discord-api-trace watch" -ForegroundColor White
         Write-Host "    discord-api-trace scan" -ForegroundColor White
-        Write-Host "    discord-api-trace watch --interval 900" -ForegroundColor White
         Write-Host "    discord-api-trace status" -ForegroundColor White
         Write-Host "    discord-api-trace history" -ForegroundColor White
         Write-Host ""
