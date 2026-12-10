@@ -31,7 +31,6 @@ The changelog/docs/OpenAPI scanner monitors public artifacts, not a complete Dis
 
 A history-gap warning is emitted when a saved documentation/spec commit head is outside the 100-commit fetch window. A source's validators and baseline advance only after that source fetch and parse succeeds.
 
-
 ## Live telemetry behavior in version 0.2.0
 
 Live telemetry is separate from the publication scanner:
