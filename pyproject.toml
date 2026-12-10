@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "discord-api-trace"
-version = "0.2.0"
-description = "Live telemetry for Discord web, API, CDN, Gateway, and worldwide published service status."
+version = "0.3.0"
+description = "Advanced live telemetry, Statuspage history, diagnostics and API change tracking for Discord."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -13,7 +13,7 @@ authors = [{ name = "flashhez777" }]
 dependencies = [
   "httpx>=0.27,<1.0",
   "rich>=13.7,<15.0",
-  "websockets>=12,<16",
+  "websockets>=12,<18",
 ]
 
 [project.optional-dependencies]
