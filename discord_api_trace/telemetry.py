@@ -112,6 +112,7 @@ HTTP_TARGETS = (
 VOICE_GROUP_NAME = "voice"
 EVENT_HISTORY_LIMIT = 10_000
 TELEMETRY_HISTORY_LIMIT = 2_880
+STATUS_HISTORY_REFRESH_SECONDS = 300
 
 
 def utc_now() -> str:
@@ -327,6 +328,54 @@ def _probe_http(
         return probe, None
 
 
+def _compact_status_record(record: dict[str, Any]) -> dict[str, Any]:
+    raw_updates = record.get("incident_updates") or []
+    recent_updates = []
+    if isinstance(raw_updates, list):
+        for update in raw_updates[-5:]:
+            if not isinstance(update, dict):
+                continue
+            body = update.get("body")
+            recent_updates.append(
+                {
+                    "id": str(update.get("id") or ""),
+                    "status": str(update.get("status") or "unknown"),
+                    "created_at": update.get("created_at"),
+                    "updated_at": update.get("updated_at"),
+                    "body": str(body)[:1_000] if body is not None else None,
+                }
+            )
+    return {
+        "id": str(record.get("id") or ""),
+        "name": str(record.get("name") or "Untitled"),
+        "status": str(record.get("status") or "unknown"),
+        "impact": str(record.get("impact") or "none"),
+        "created_at": record.get("created_at"),
+        "updated_at": record.get("updated_at"),
+        "resolved_at": record.get("resolved_at"),
+        "shortlink": record.get("shortlink"),
+        "scheduled_for": record.get("scheduled_for"),
+        "scheduled_until": record.get("scheduled_until"),
+        "updates_count": len(raw_updates) if isinstance(raw_updates, list) else 0,
+        "recent_updates": recent_updates,
+    }
+
+
+def parse_status_history(payload: dict[str, Any], collection: str) -> list[dict[str, Any]]:
+    """Validate and normalize a documented Statuspage history endpoint response."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("page"), dict):
+        raise ValueError("Statuspage history response is missing page metadata")
+    records = payload.get(collection)
+    if not isinstance(records, list):
+        raise ValueError(f"Statuspage history response is missing {collection}")
+    normalized = [
+        _compact_status_record(record)
+        for record in records
+        if isinstance(record, dict) and record.get("id")
+    ]
+    return normalized
+
+
 def parse_status_summary(payload: dict[str, Any]) -> dict[str, Any]:
     """Normalize Statuspage summary data, including nested groups such as Voice."""
     if not isinstance(payload, dict):
@@ -382,26 +431,12 @@ def parse_status_summary(payload: dict[str, Any]) -> dict[str, Any]:
         records = payload.get(name) or []
         if not isinstance(records, list):
             return []
-        compacted: list[dict[str, Any]] = []
-        for record in records:
-            if not isinstance(record, dict):
-                continue
-            compacted.append(
-                {
-                    "id": str(record.get("id") or ""),
-                    "name": str(record.get("name") or "Untitled"),
-                    "status": str(record.get("status") or "unknown"),
-                    "impact": str(record.get("impact") or "none"),
-                    "created_at": record.get("created_at"),
-                    "updated_at": record.get("updated_at"),
-                    "resolved_at": record.get("resolved_at"),
-                    "shortlink": record.get("shortlink"),
-                    "scheduled_for": record.get("scheduled_for"),
-                    "scheduled_until": record.get("scheduled_until"),
-                    "updates_count": len(record.get("incident_updates") or []),
-                }
-            )
-        return compacted
+        return [
+            _compact_status_record(record)
+            for record in records
+            if isinstance(record, dict) and record.get("id")
+        ]
+
 
     counts: dict[str, int] = {}
     for component in components:
