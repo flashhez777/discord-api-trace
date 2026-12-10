@@ -2,56 +2,97 @@
 
 ## Execution model
 
-- trace collects one sample and exits.
-- watch repeats the same live sample at a configurable interval (default 30 seconds; minimum 15 seconds).
-- status renders the last sample and computes rolling local availability/latency statistics.
-- history renders persisted incident, component and probe state transitions.
-- scan is independent and continues to track the official changelog, developer documentation history and stable/preview OpenAPI definitions.
+- `trace` collects one live sample and exits.
+- `watch` repeats live samples (default 30 seconds; minimum 15 seconds), using a start-to-start cadence.
+- `status` renders the last sample and computes sample-based local availability and p50/p95 latency.
+- `history` renders persisted incident, component, service-probe and publication events.
+- `metrics` exports the latest state and rolling local metrics in Prometheus text format.
+- `doctor` inspects the local runtime, state directory, DNS resolver and proxy configuration without displaying credentials.
+- `scan` remains independent and tracks the official changelog, developer documentation history and stable/preview OpenAPI definitions.
 
-The live sampler probes targets concurrently, then performs one short Gateway handshake using the URL returned by the REST API. Results are saved in the same versioned state file as the publication scanner. State schema v3 migrates schema v1 and v2 without discarding existing scan baselines, validators or events.
+The live sampler probes the public web, REST, developer docs, CDN, media and invite edges concurrently. It then performs a short Gateway WebSocket handshake. The public Statuspage summary is sampled each cycle; deeper resolved-incident and completed-maintenance feeds refresh every five minutes. State schema v4 migrates v1/v2/v3 without discarding previous baselines.
 
 ## Probe sequence
 
-1. Resolve each target hostname with the operating-system DNS resolver and record the A/AAAA answers and elapsed time.
-2. Perform a bounded HTTPS request to Discord Web, REST Gateway discovery, developer docs, CDN, media proxy, invite edge and the official Statuspage summary endpoint.
-3. On the first sample, call GET /api/v10/gateway and validate that the WSS hostname is discord.gg or a subdomain of it. Cache that URL in local state; do not re-fetch it during routine successful samples.
-4. Open the cached public WebSocket, receive a JSON Gateway Hello event (opcode 10), validate d.heartbeat_interval, then close normally. If the cached connection fails, call Get Gateway once and retry with the refreshed URL. Do not send Identify or authenticate.
-5. Normalize the Statuspage summary dynamically. Preserve page rollup, leaf components, group relationships, Voice-region children, incidents and scheduled maintenance.
-6. Compare the sample with the previous sample and emit events for probe-state transitions, status rollup/component transitions, new or updated incidents, and maintenance changes.
-7. Save the latest sample and rolling sample history atomically.
+1. Resolve each target hostname through the operating-system DNS resolver and record returned A/AAAA addresses and resolver duration.
+2. Perform bounded HTTPS requests to Discord Web, developer docs, CDN, media proxy, invite edge and the official Statuspage summary. Each target has a body-size limit; JSON endpoints are rejected when their body is truncated or malformed.
+3. On first use, call the documented `GET /api/v10/gateway`, validate that the returned WSS URL uses the official `discord.gg` domain, and cache it in local state. Reuse it for routine samples.
+4. Open the cached Gateway WebSocket, validate the JSON Hello event (opcode 10) and positive `d.heartbeat_interval`. Then issue one RFC 6455 Ping and wait up to three seconds for Pong. Record Hello latency and Ping/Pong RTT separately, then close normally.
+5. If the cached Gateway WebSocket cannot be established or does not yield a valid Hello, request Get Gateway once, validate/cache the new URL and make one retry. Do not send Identify or authenticate.
+6. Normalize the Statuspage summary. Discover service groups and Voice-region children from the returned `group_id` relationships rather than a hard-coded region list.
+7. Every five minutes, fetch the documented recent incident and scheduled-maintenance endpoints. Preserve resolved incidents, completed maintenance and the latest five public updates per record. If either history feed fails, retain the previous snapshot and retry no sooner than 60 seconds.
+8. Compare current and previous snapshots. Emit events for probe-state transitions, component/group add/remove/state changes, rollup transitions, incident updates/resolution and maintenance changes.
+9. Save only caller-owned state sections using a cross-process file lock and merge-safe atomic replacement. Scanner and telemetry events/state are merged instead of overwriting one another.
 
 ## Metric semantics
 
 | Metric | Measurement origin | Meaning |
 |---|---|---|
-| HTTP response and latency | Local machine | Reachability of the selected public URL through this machine's configured network |
-| DNS addresses and duration | Local OS resolver | Addresses returned by this machine's configured DNS path |
-| TLS protocol, cipher and certificate expiry | Local HTTPS connection | TLS session details when available from the HTTP transport |
+| HTTP response and latency | Local machine | Reachability of the public URL through this machine's configured HTTP client |
+| HTTP status class | Local machine | Success, client error, server error, rate-limited, invalid JSON or transport error |
+| HTTP body size | Local machine | Bytes actually read before completion or the target's configured body cap |
+| Redirect chain | Local machine | HTTP status and destination host for each redirect; no query or credential values are copied |
+| Retry-After and rate-limit remaining | Discord HTTP response | Safe rate-limit metadata returned by the endpoint |
+| DNS addresses and duration | Local OS resolver | Addresses returned by this machine's resolver; not necessarily the resolver used by a configured proxy |
+| TLS protocol, cipher and certificate expiry | Local HTTPS connection | TLS session details when exposed by the HTTP transport |
 | Gateway Hello latency | Local machine | Time to establish WSS and receive Discord's first Gateway Hello |
-| Gateway URL | Local state cache | Reused between samples; refreshed only after a failed WebSocket connection, following Discord's documented Get Gateway guidance |
+| Gateway Ping/Pong RTT | Local machine | Time for one WebSocket Ping control frame and its matching Pong response |
+| Gateway URL | Local state cache | Reused between samples; refreshed only after a failed Gateway connection |
 | Voice-region state | Discord Statuspage | State Discord publishes for each component under its Voice group |
-| Incident and maintenance records | Discord Statuspage | Public incident/maintenance announcements |
+| Incident and maintenance history | Discord Statuspage | Recent public incidents, resolved states, maintenance records and recent public updates |
 | 24-hour availability / p50 / p95 | Local stored samples | Sample-based values for each local probe; not a provider SLA |
 
-**Worldwide-status distinction:** the monitor reports all regions exposed by Discord's live Statuspage, but it does not pretend a local machine can ping each region. Regional states are Discord-reported. Direct multi-region RTT needs separate remote agents, which are outside this release.
+**Worldwide-status distinction:** the monitor reports every region and service component exposed by Discord's live Statuspage, but it does not pretend a local machine can ping each region. Regional states are Discord-reported. Direct multi-region RTT needs separate remote agents and an aggregation service.
+
+## HTTP response and rate-limit handling
+
+- JSON responses are fully parsed only when the response stays within that target's byte limit.
+- Non-JSON reachability probes read only a bounded prefix. The response is closed after the cap is reached.
+- HTTP 429 responses are labelled `rate_limited`, and `Retry-After` is parsed as either seconds or an HTTP date.
+- Only a small safe header allowlist is retained: server, Cloudflare Ray ID, request ID, rate-limit remaining and Retry-After. Authorization, cookies, proxy credentials and arbitrary response headers are not recorded.
+- Redirect history stores status codes and hostnames, not full URLs with query strings.
+- History-feed failures do not change the overall service rollup. They are reported separately and retried with bounded backoff.
 
 ## State model and retention
 
-- Latest telemetry sample: telemetry_latest.
-- Local sample history: telemetry_history, capped at 2,880 samples (48 hours at a one-minute interval; fewer hours at the default 30-second interval).
-- Statuspage baseline: status_page_snapshot.
-- Source health: source_health, per probe and per publication source.
-- Event stream: events, capped at 10,000 entries.
-- Publication scanner data (heads, etags, last_modified, known_updates, spec_snapshots) is preserved unchanged by the schema migration.
+State schema v4 includes:
 
-A first sample establishes a baseline and does not create false historical outage events. A later change is logged with the detected timestamp and the source record/link when available.
+- `telemetry_latest`: last complete telemetry sample.
+- `telemetry_history`: up to 2,880 local samples.
+- `status_page_snapshot`: prior rollup, groups, components, active incidents and scheduled maintenance.
+- `status_incident_history` and `status_maintenance_history`: recent deep-history response snapshots.
+- `status_history_last_fetched_at`, `status_history_last_attempt_at` and `status_history_last_error`: refresh/backoff metadata.
+- `gateway_url` and `gateway_url_fetched_at`: cached public Gateway endpoint.
+- `source_health`: scanner and telemetry namespaces stored separately.
+- `events`: bounded combined timeline (10,000 entries).
+
+The publication scanner retains its existing heads, ETags, Last-Modified values, known changelog entries and stable/preview OpenAPI fingerprints.
+
+### Concurrent writer safety
+
+The scanner and telemetry watcher can run in separate processes. Writes use a cross-process lock and atomic file replacement. Each workflow reloads the latest document and updates only the top-level sections it owns; scanner and telemetry health namespaces are merged by prefix, and event history is deduplicated and sorted. This avoids a stale scan write erasing newer telemetry state or vice versa.
+
+## Diagnostics and Prometheus
+
+`doctor` reports Python/runtime details, state-file read/write access, schema version, telemetry sample count, Gateway cache presence, local DNS results and which proxy schemes are configured. It reports proxy bypass decisions for Discord hosts but never prints proxy URLs, usernames or passwords.
+
+`metrics` prints Prometheus text exposition for:
+
+- Current overall status and Statuspage indicator.
+- Per-probe state, reachability and latency.
+- Gateway Ping/Pong RTT when available.
+- Per-component published status.
+- 24-hour sample availability, p50 latency and p95 latency.
+
+The command writes metrics to stdout so it can be redirected to a Prometheus textfile collector. This release does not run an HTTP metrics server.
 
 ## Limits and failure interpretation
 
-- Discord Statuspage can lag an incident or omit metrics it does not publish.
+- Discord Statuspage can lag incidents and does not expose Discord's private internal metrics.
 - A successful HTTP response proves only that the requested URL responded; it does not prove every authenticated Discord operation works.
-- CDN/media roots may reject empty-root requests; client errors can still mean the edge is reachable, so these checks use transport response as reachability rather than content validation.
-- A Gateway Hello proves the public handshake path is reachable. It does not prove a specific bot can Identify, that privileged intents are enabled, or that guild events are being delivered.
-- DNS answers depend on local resolver configuration. IPv4/IPv6 reachability is ultimately reflected by the HTTP connection, not guaranteed by the presence of DNS records.
-- Certificate metadata is omitted when the transport does not expose the TLS socket.
-- The monitor does not access undocumented/private endpoints, authenticate as a user or bot, send intents, inspect client state, or generate user-level traffic.
+- CDN/media roots may reject empty-root requests; a client error can still indicate that the edge responded, so those checks treat HTTP client errors below 500 as reachable.
+- A successful Gateway Hello confirms the public handshake path. It does not prove any particular bot can Identify, that privileged intents are enabled, or that guild events are being delivered.
+- A successful Ping/Pong is an additional local RTT sample, not a regional or Discord-internal metric.
+- DNS answers depend on local resolver configuration. If an HTTP proxy is used, the actual connection may resolve the destination remotely; the DNS measurement is still labelled as the local OS resolver.
+- Certificate metadata is omitted when the HTTP transport does not expose the TLS socket.
+- The monitor does not access undocumented/private endpoints, authenticate as a user or bot, send intents, inspect client state or generate user-level traffic.
