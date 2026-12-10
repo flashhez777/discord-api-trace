@@ -75,6 +75,10 @@ def make_http_client(*, outage=False, status=None):
             return httpx.Response(200, json={"url": "wss://gateway.discord.gg/"}, request=request)
         if request.url.path == "/api/v2/summary.json":
             return httpx.Response(200, json=status, request=request)
+        if request.url.path == "/api/v2/incidents.json":
+            return httpx.Response(200, json={"page": status["page"], "incidents": []}, request=request)
+        if request.url.path == "/api/v2/scheduled-maintenances.json":
+            return httpx.Response(200, json={"page": status["page"], "scheduled_maintenances": []}, request=request)
         if outage and request.url.host == "discord.com" and request.url.path == "/":
             return httpx.Response(503, text="unavailable", request=request)
         return httpx.Response(200, text="ok", request=request)
@@ -112,7 +116,7 @@ def test_trace_saves_live_baseline_and_gateway_hello_without_identifying(tmp_pat
     assert result["initial_baseline"] is True
     assert result["overall"] == "operational"
     assert result["status_page"]["component_counts"]["regions"] == 2
-    assert len(result["probes"]) == 8
+    assert len(result["probes"]) == 10
     gateway_result = next(item for item in result["probes"] if item["id"] == "discord-gateway")
     assert gateway_result["status"] == "up"
     assert gateway_result["hello_received"] is True
@@ -203,6 +207,10 @@ def test_api_probe_does_not_send_a_discord_token(tmp_path):
             return httpx.Response(200, json={"url": "wss://gateway.discord.gg/"}, request=request)
         if request.url.path == "/api/v2/summary.json":
             return httpx.Response(200, json=status_payload(), request=request)
+        if request.url.path == "/api/v2/incidents.json":
+            return httpx.Response(200, json={"page": status_payload()["page"], "incidents": []}, request=request)
+        if request.url.path == "/api/v2/scheduled-maintenances.json":
+            return httpx.Response(200, json={"page": status_payload()["page"], "scheduled_maintenances": []}, request=request)
         return httpx.Response(200, text="ok", request=request)
 
     http = httpx.Client(transport=httpx.MockTransport(handler))
@@ -495,3 +503,26 @@ def test_status_history_is_throttled_between_deep_refreshes(tmp_path):
 
     assert calls == {"incidents": 1, "maintenances": 1}
     assert second["status_history"]["cached"] is True
+
+
+
+def test_history_feed_failure_does_not_change_live_service_rollup(tmp_path):
+    def handler(request):
+        if request.url.path == "/api/v10/gateway":
+            return httpx.Response(200, json={"url": "wss://gateway.discord.gg/"}, request=request)
+        if request.url.path == "/api/v2/summary.json":
+            return httpx.Response(200, json=status_payload(), request=request)
+        if request.url.path in ("/api/v2/incidents.json", "/api/v2/scheduled-maintenances.json"):
+            return httpx.Response(503, text="history temporarily unavailable", request=request)
+        return httpx.Response(200, text="ok", request=request)
+
+    result = collect_telemetry(
+        str(tmp_path),
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+
+    assert result["overall"] == "operational"
+    assert result["status_history"]["error"] is not None
+    assert any(item["category"] == "status-history" for item in result["errors"])
