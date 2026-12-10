@@ -18,7 +18,7 @@ def _number(value: Any) -> str:
     numeric = float(value)
     if not math.isfinite(numeric):
         return "0"
-    return f"{numeric:.6f}".rstrip("0").rstrip(".")
+    return f"{numeric:.6f}".rstrip("0").rstrip(".") or "0"
 
 
 def render_prometheus(state: dict[str, Any]) -> str:
