@@ -1190,6 +1190,7 @@ def collect_telemetry(
                 {
                     "id": item["id"],
                     "label": item["label"],
+                    "category": item.get("category"),
                     "error": item.get("error") or item.get("dns", {}).get("error"),
                 }
                 for item in probes
