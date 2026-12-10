@@ -284,10 +284,10 @@ def normalize_upload(
     host = _validate_target_host(target, host)
 
     transport = sample.get("transport")
-    if transport not in {"icmp_echo", "direct_tcp_connect"}:
+    if not isinstance(transport, str) or transport not in {"icmp_echo", "direct_tcp_connect"}:
         raise ValueError("sample transport must be ICMP Echo or direct TCP connect")
     status = sample.get("status")
-    if status not in {"up", "down", "unknown"}:
+    if not isinstance(status, str) or status not in {"up", "down", "unknown"}:
         raise ValueError("sample status is invalid")
 
     timestamp = _parse_aware_timestamp(sample.get("timestamp"))
@@ -300,9 +300,13 @@ def normalize_upload(
     if rtt is not None:
         if isinstance(rtt, bool) or not isinstance(rtt, (int, float)):
             raise ValueError("sample RTT must be a finite number or null")
-        if not math.isfinite(float(rtt)) or not 0 <= float(rtt) <= 120_000:
+        try:
+            numeric_rtt = float(rtt)
+        except (OverflowError, ValueError) as exc:
+            raise ValueError("sample RTT must be a finite number or null") from exc
+        if not math.isfinite(numeric_rtt) or not 0 <= numeric_rtt <= 120_000:
             raise ValueError("sample RTT must be between 0 and 120000 ms")
-        rtt = round(float(rtt), 3)
+        rtt = round(numeric_rtt, 3)
     if status == "up" and rtt is None:
         raise ValueError("an up sample must include a measured RTT")
 
@@ -319,9 +323,13 @@ def normalize_upload(
     if packet_loss is not None:
         if isinstance(packet_loss, bool) or not isinstance(packet_loss, (int, float)):
             raise ValueError("packet loss must be a finite percentage or null")
-        if not math.isfinite(float(packet_loss)) or not 0 <= float(packet_loss) <= 100:
+        try:
+            numeric_loss = float(packet_loss)
+        except (OverflowError, ValueError) as exc:
+            raise ValueError("packet loss must be a finite percentage or null") from exc
+        if not math.isfinite(numeric_loss) or not 0 <= numeric_loss <= 100:
             raise ValueError("packet loss must be between 0 and 100 percent")
-        packet_loss = round(float(packet_loss), 3)
+        packet_loss = round(numeric_loss, 3)
 
     sequence = sample.get("sequence")
     if sequence is not None:
@@ -330,7 +338,10 @@ def normalize_upload(
 
     region = _validate_region(envelope.get("region"))
     requested_mode = sample.get("requested_mode")
-    if requested_mode is not None and requested_mode not in {"auto", "icmp", "tcp"}:
+    if requested_mode is not None and (
+        not isinstance(requested_mode, str)
+        or requested_mode not in {"auto", "icmp", "tcp"}
+    ):
         raise ValueError("requested_mode must be auto, icmp or tcp")
 
     fallback_reason = sample.get("icmp_fallback_reason")
@@ -852,7 +863,7 @@ def build_collector_handler(
             except AuthenticationError as exc:
                 self._respond(401, {"error": str(exc)[:160]})
                 return
-            except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
                 self._respond(400, {"error": str(exc)[:160]})
                 return
             except (OSError, sqlite3.Error):
