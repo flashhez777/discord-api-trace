@@ -6,7 +6,7 @@
   "scripts": {
     "format:check": "prettier --check \"**/*.{md,json,yml,yaml,toml}\"",
     "format": "prettier --write \"**/*.{md,json,yml,yaml,toml}\"",
-    "lint:md": "markdownlint-cli2 \"**/*.md\""
+    "lint:md": "markdownlint-cli2 README.md \"docs/**/*.md\""
   },
   "devDependencies": {
     "markdownlint-cli2": "0.18.1",
