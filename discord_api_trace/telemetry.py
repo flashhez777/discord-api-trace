@@ -536,6 +536,18 @@ def _probe_gateway(
     resolver: Callable[[str], tuple[list[str], float, str | None]],
     websocket_connect: Callable[..., Any],
 ) -> dict[str, Any]:
+    empty_tcp = {
+        "status": "unknown",
+        "transport": "direct_tcp_connect",
+        "host": None,
+        "port": 443,
+        "attempts": 0,
+        "successes": 0,
+        "packet_loss_pct": None,
+        "samples_ms": [],
+        "avg_ms": None,
+        "error": "Gateway host was not resolved",
+    }
     if not gateway_url:
         return {
             "id": "discord-gateway",
@@ -544,6 +556,10 @@ def _probe_gateway(
             "status": "unknown",
             "host": None,
             "latency_ms": None,
+            "connect_ms": None,
+            "hello_wait_ms": None,
+            "probe_duration_ms": 0.0,
+            "tcp_connect": empty_tcp,
             "dns": {"addresses": [], "latency_ms": None, "error": "Get Gateway URL unavailable"},
             "hello_received": False,
             "heartbeat_interval_ms": None,
@@ -552,24 +568,49 @@ def _probe_gateway(
             "error": "Gateway probe skipped because the REST API did not return a URL",
         }
 
-    started = time.perf_counter()
+    probe_started = time.perf_counter()
     connection: Any = None
     host: str | None = None
     addresses: list[str] = []
     dns_ms: float | None = None
     dns_error: str | None = None
+    tcp_connect = empty_tcp
+    connect_ms: float | None = None
+    hello_wait_ms: float | None = None
     try:
         uri = _gateway_uri(gateway_url)
         host = urlsplit(uri).hostname or ""
         addresses, dns_ms, dns_error = resolver(host)
-        connection = websocket_connect(
-            uri,
-            open_timeout=10,
-            close_timeout=2,
-            max_size=1_048_576,
-            compression=None,
-        )
+        if addresses:
+            tcp_connect = probe_tcp_connect(
+                host,
+                addresses=addresses,
+                port=443,
+                samples=3,
+                timeout=1.5,
+            )
+        else:
+            tcp_connect = {
+                **empty_tcp,
+                "host": host,
+                "error": dns_error or "No Gateway address was resolved",
+            }
+
+        connect_started = time.perf_counter()
+        try:
+            connection = websocket_connect(
+                uri,
+                open_timeout=10,
+                close_timeout=2,
+                max_size=1_048_576,
+                compression=None,
+            )
+        finally:
+            connect_ms = round((time.perf_counter() - connect_started) * 1000, 2)
+
+        hello_started = time.perf_counter()
         raw_message = connection.recv(timeout=10)
+        hello_wait_ms = round((time.perf_counter() - hello_started) * 1000, 2)
         if isinstance(raw_message, bytes):
             raw_message = raw_message.decode("utf-8")
         message = json.loads(raw_message)
@@ -580,9 +621,8 @@ def _probe_gateway(
         if not isinstance(heartbeat, (int, float)) or heartbeat <= 0:
             raise ValueError("Gateway Hello event did not contain a valid heartbeat_interval")
 
-        # An RFC 6455 Ping/Pong gives a separate live round-trip sample after
-        # the initial Hello. It is optional and must not turn a valid Hello into
-        # a failed Gateway check if the peer or library cannot provide it.
+        # Keep the application-level control-frame RTT independent from the
+        # transport handshake and the time needed to receive the Hello frame.
         ping_rtt_ms: float | None = None
         ping_error: str | None = None
         try:
@@ -596,14 +636,19 @@ def _probe_gateway(
         except Exception as exc:
             ping_error = str(exc)[:300]
 
-        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        hello_latency_ms = round((connect_ms or 0.0) + (hello_wait_ms or 0.0), 2)
+        probe_duration_ms = round((time.perf_counter() - probe_started) * 1000, 2)
         result = {
             "id": "discord-gateway",
             "label": "Discord Gateway WebSocket",
             "category": "gateway",
             "status": "up",
             "host": host,
-            "latency_ms": elapsed_ms,
+            "latency_ms": hello_latency_ms,
+            "connect_ms": connect_ms,
+            "hello_wait_ms": hello_wait_ms,
+            "probe_duration_ms": probe_duration_ms,
+            "tcp_connect": tcp_connect,
             "dns": {"addresses": addresses, "latency_ms": dns_ms, "error": dns_error},
             "hello_received": True,
             "heartbeat_interval_ms": int(heartbeat),
@@ -612,15 +657,24 @@ def _probe_gateway(
             "error": None,
         }
         logger.info(
-            "Gateway WebSocket: up; Hello received in %.2f ms (heartbeat %.0f ms)",
-            elapsed_ms,
-            heartbeat,
+            "Gateway WebSocket: up; connect %.2f ms + Hello wait %.2f ms = %.2f ms; Ping/Pong %.2f ms",
+            connect_ms,
+            hello_wait_ms,
+            hello_latency_ms,
+            ping_rtt_ms if ping_rtt_ms is not None else -1.0,
         )
         return result
     except Exception as exc:
-        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        probe_duration_ms = round((time.perf_counter() - probe_started) * 1000, 2)
         message = str(exc)[:800]
-        logger.warning("Gateway WebSocket probe failed after %.2f ms: %s", elapsed_ms, message)
+        if connect_ms is None and host:
+            connect_ms = probe_duration_ms
+        hello_latency_ms = (
+            round((connect_ms or 0.0) + (hello_wait_ms or 0.0), 2)
+            if connect_ms is not None or hello_wait_ms is not None
+            else probe_duration_ms
+        )
+        logger.warning("Gateway WebSocket probe failed after %.2f ms: %s", probe_duration_ms, message)
         # Only resolve a host after _gateway_uri has validated the official domain.
         return {
             "id": "discord-gateway",
@@ -628,7 +682,11 @@ def _probe_gateway(
             "category": "gateway",
             "status": "down",
             "host": host,
-            "latency_ms": elapsed_ms,
+            "latency_ms": hello_latency_ms,
+            "connect_ms": connect_ms,
+            "hello_wait_ms": hello_wait_ms,
+            "probe_duration_ms": probe_duration_ms,
+            "tcp_connect": tcp_connect,
             "dns": {"addresses": addresses, "latency_ms": dns_ms, "error": dns_error},
             "hello_received": False,
             "heartbeat_interval_ms": None,
@@ -642,6 +700,7 @@ def _probe_gateway(
                 connection.close(code=1000, reason="Discord API Trace health check complete")
             except Exception:
                 logger.debug("Gateway probe connection close raised an exception", exc_info=True)
+
 
 
 def _status_snapshot(status_page: dict[str, Any] | None) -> dict[str, Any]:
