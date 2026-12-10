@@ -480,11 +480,18 @@ def send_measurement(
 class VantageStore:
     """SQLite-backed bounded storage for remote measurements from independent agents."""
 
-    def __init__(self, path: Path | str, *, max_samples: int = DEFAULT_MAX_SAMPLES) -> None:
+    def __init__(
+        self,
+        path: Path | str,
+        *,
+        max_samples: int = DEFAULT_MAX_SAMPLES,
+        manage_retention: bool = True,
+    ) -> None:
         if not isinstance(max_samples, int) or isinstance(max_samples, bool) or not 1 <= max_samples <= 1_000_000:
             raise ValueError("max_samples must be between 1 and 1000000")
         self.path = Path(path).expanduser()
         self.max_samples = max_samples
+        self.manage_retention = bool(manage_retention)
         self._nonce_cleanup_lock = threading.Lock()
         self._last_nonce_cleanup = 0.0
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -540,27 +547,28 @@ class VantageStore:
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_auth_nonces_expiry ON auth_nonces(expires_at)"
             )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS store_meta (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
-                )
-                """
-            )
-            retained_limit = connection.execute(
-                "SELECT value FROM store_meta WHERE key = 'max_samples'"
-            ).fetchone()
-            if retained_limit is None or retained_limit["value"] != str(self.max_samples):
-                # One startup reconciliation when the database is new or the
-                # configured cap changes. Normal appends use the integer PK.
+            if self.manage_retention:
                 connection.execute(
                     """
-                    DELETE FROM samples
-                    WHERE id NOT IN (
-                        SELECT id FROM samples ORDER BY id DESC LIMIT ?
+                    CREATE TABLE IF NOT EXISTS store_meta (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
                     )
-                    """,
+                    """
+                )
+                retained_limit = connection.execute(
+                    "SELECT value FROM store_meta WHERE key = 'max_samples'"
+                ).fetchone()
+                if retained_limit is None or retained_limit["value"] != str(self.max_samples):
+                    # One startup reconciliation when the database is new or the
+                    # configured cap changes. Normal appends use the integer PK.
+                    connection.execute(
+                        """
+                        DELETE FROM samples
+                        WHERE id NOT IN (
+                            SELECT id FROM samples ORDER BY id DESC LIMIT ?
+                        )
+                        """,
                     (self.max_samples,),
                 )
                 connection.execute(
@@ -598,12 +606,13 @@ class VantageStore:
                     ),
                 )
                 row_id = int(cursor.lastrowid)
-                # INTEGER PRIMARY KEY makes this a bounded indexed delete,
-                # not a full retained-table scan. Keep the configured cap exact.
-                connection.execute(
-                    "DELETE FROM samples WHERE id <= ?",
-                    (row_id - self.max_samples,),
-                )
+                # Report-only stores never mutate retention. Collector stores
+                # enforce their configured cap with an indexed primary-key delete.
+                if self.manage_retention:
+                    connection.execute(
+                        "DELETE FROM samples WHERE id <= ?",
+                        (row_id - self.max_samples,),
+                    )
                 connection.commit()
                 return row_id
             except Exception:
