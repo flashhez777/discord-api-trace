@@ -75,7 +75,7 @@ def render_vantage_prometheus(summaries: list[dict[str, Any]]) -> str:
 
         last_seen = summary.get("last_seen")
         if isinstance(last_seen, str):
-            from datetime import datetime
+            from datetime import datetime, timezone
 
             try:
                 parsed = datetime.fromisoformat(last_seen.replace("Z", "+00:00"))
