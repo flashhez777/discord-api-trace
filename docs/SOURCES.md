@@ -5,11 +5,11 @@ Discord API Trace v0.0.0 starts with a small first-party source set. It prefers 
 ## Primary sources
 
 1. **Discord Developer Changelog** — <https://docs.discord.com/developers/change-log> and its source file at <https://raw.githubusercontent.com/discord/discord-api-docs/main/developers/change-log.mdx>. This is the human-readable record for announced platform and API changes.
-2. **Discord Developer Documentation repository** — <https://github.com/discord/discord-api-docs>. This repository describes the public Developer Platform intended for third-party developers. Its commit history is broader than API behavior alone, so a repository commit is surfaced as a documentation change, not automatically labeled as a breaking API change.
+1. **Discord Developer Documentation repository** — <https://github.com/discord/discord-api-docs>. This repository describes the public Developer Platform intended for third-party developers. Its commit history is broader than API behavior alone, so a repository commit is surfaced as a documentation change, not automatically labeled as a breaking API change.
 
 ## Secondary source
 
-3. **Discord API OpenAPI specification** — <https://github.com/discord/discord-api-spec>. This helps detect structural changes in documented REST operations and schemas. Discord calls it a public preview and says that the docs take precedence when the two disagree. A spec update by itself is not proof that an endpoint is live or supported in production.
+1. **Discord API OpenAPI specification** — <https://github.com/discord/discord-api-spec>. This helps detect structural changes in documented REST operations and schemas. Discord calls it a public preview and says that the docs take precedence when the two disagree. A spec update by itself is not proof that an endpoint is live or supported in production.
 
 ## Additional sources for manual investigation
 
