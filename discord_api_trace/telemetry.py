@@ -844,15 +844,26 @@ def _detect_probe_events(
         old = previous.get(probe["id"])
         if old and old.get("status") != "cached" and old.get("status") != probe.get("status"):
             status = probe.get("status")
+            is_history_source = probe.get("category") == "status-history"
             _add_event(
                 state,
                 events,
-                event_type="service_probe_change",
+                event_type=(
+                    "status_history_source_change"
+                    if is_history_source else "service_probe_change"
+                ),
                 event_id=probe["id"],
                 title=f"{probe['label']} changed: {old.get('status')} → {status}",
-                source_label="Discord Live Network Telemetry",
+                source_label=(
+                    "Discord Statuspage History API"
+                    if is_history_source else "Discord Live Network Telemetry"
+                ),
                 timestamp=timestamp,
-                impact="outage" if status == "down" else "recovered",
+                impact=(
+                    "review" if is_history_source and status in ("down", "degraded")
+                    else "outage" if status == "down"
+                    else "recovered"
+                ),
                 probe_id=probe["id"],
                 previous=old.get("status"),
                 current=status,
@@ -1232,6 +1243,7 @@ def collect_telemetry(
                     "latency_ms": item.get("latency_ms"),
                 }
                 for item in probes
+                if item.get("category") != "status-history"
             ],
             "status_page": {
                 "indicator": status_page["status"]["indicator"],
