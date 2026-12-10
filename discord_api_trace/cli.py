@@ -369,7 +369,9 @@ def cmd_ping(args: argparse.Namespace) -> int:
     targets = _ping_target_hosts(args.target, args.data_dir)
     histories: dict[str, deque[float | None]] = defaultdict(lambda: deque(maxlen=60))
     sequence = 0
+    observed_samples = 0
     successful_samples = 0
+    failed_samples = 0
     if not args.json:
         stderr_console.print(
             f"Live TCP-connect RTT · {args.target} · every {args.interval:g}s · "
@@ -402,9 +404,15 @@ def cmd_ping(args: argparse.Namespace) -> int:
                 results = list(pool.map(sample_one, entries))
 
             for label, host, result, rtt, addresses, dns_ms, dns_error in results:
-                histories[label].append(float(rtt) if rtt is not None else None)
-                rolling = _rolling_ping_stats(histories[label])
+                observed_samples += 1
                 successful_samples += 1 if rtt is not None else 0
+                failed_samples += 1 if rtt is None else 0
+                # A DNS miss is not a TCP packet-loss sample. Only append when
+                # a socket attempt was actually made; a failed connection is
+                # represented by None and counts toward the rolling loss.
+                if result.get("attempts", 0) > 0:
+                    histories[label].append(float(rtt) if rtt is not None else None)
+                rolling = _rolling_ping_stats(histories[label])
                 record = {
                     "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                     "sequence": sequence,
@@ -435,7 +443,7 @@ def cmd_ping(args: argparse.Namespace) -> int:
                         f"min {_latency(rolling['min_ms'])} · "
                         f"max {_latency(rolling['max_ms'])} · "
                         f"jitter {_latency(rolling['jitter_ms'])} · "
-                        f"loss {rolling['packet_loss_pct']:.1f}% · "
+                        f"loss {f'{rolling[\'packet_loss_pct\']:.1f}%' if rolling['packet_loss_pct'] is not None else 'n/a'} · "
                         f"{record['address'] or 'no address'}"
                     )
 
@@ -450,7 +458,7 @@ def cmd_ping(args: argparse.Namespace) -> int:
         logger.info("Live TCP ping stopped by user")
         return 0
 
-    return 0 if successful_samples else 1
+    return 0 if observed_samples and failed_samples == 0 and successful_samples == observed_samples else 1
 
 
 def cmd_status(args: argparse.Namespace) -> int:
