@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml)
 
-- **Version:** `0.5.0`
+- **Version:** `0.6.0`
 - **Runtime:** Python 3.11+
 - **Windows installer:** PowerShell 5.1+
 - **Platforms:** Windows, Linux, and macOS
@@ -67,8 +67,14 @@ discord-api-trace status --json
 discord-api-trace doctor
 discord-api-trace doctor --json
 
-# Prometheus text exposition for a scraper or textfile collector
+# Prometheus text exposition for local and remote-vantage metrics
 discord-api-trace metrics
+
+# Remote multi-vantage measurements (agents run on separate hosts)
+discord-api-trace collect --key-file agent-keys.json
+discord-api-trace agent --collector-url https://monitor.example.net --node-id eu-frankfurt-1 --region Frankfurt --target all --interval 5
+discord-api-trace vantages --hours 24
+
 
 # Detected outages, recoveries, incidents and maintenance changes
 discord-api-trace history
@@ -96,7 +102,13 @@ The Gateway check is intentionally read-only. It records direct TCP/443 connect 
 
 Discord's official Statuspage publishes service components and grouped Voice-region components such as Atlanta, Brazil, Frankfurt, Hong Kong, India, Japan, Rotterdam, Singapore, South Africa, South Korea, Sydney and US regions. Discord API Trace discovers these components dynamically from the official response; it does not hard-code a frozen region list.
 
-Those regional states are **Discord-reported status**, not direct measurements from each region. DNS answers, direct TCP connect RTT, TLS details, HTTP response codes and WebSocket Ping/Pong RTT are measured from the machine where Discord API Trace runs. The `ping` command defaults to one real ICMP Echo sample per second. Windows IPv4 uses the native IP Helper API; Windows IPv6 and Linux/macOS use the platform `ping` utility without a shell. In `auto` mode, unavailable or blocked ICMP falls back to a clearly labelled direct TCP/443 handshake. ICMP and TCP measurements remain separate, and each ICMP sample can fail over through resolver-returned IPv4/IPv6 addresses. `--mode icmp` requires ICMP with no fallback; `--mode tcp` forces TCP. Choose `--target gateway|api|web|cdn|media|invites|status|docs|all`, `--count N`, and `--json` for JSON-lines output. TCP fallback RTT is explicitly labelled and is not an ICMP Echo measurement. A single PC cannot independently measure RTT from every Discord point of presence. To obtain genuine multi-vantage latency, run separate agents on remote machines in those regions and aggregate their samples.
+Those regional states are **Discord-reported status**, not direct measurements from each region. DNS answers, direct TCP connect RTT, TLS details, HTTP response codes and WebSocket Ping/Pong RTT are measured from the machine where the monitor runs. The `ping` command defaults to one real ICMP Echo sample per second. Windows IPv4 uses the native IP Helper API; Windows IPv6 and Linux/macOS use the platform `ping` utility without a shell. In `auto` mode, unavailable or blocked ICMP falls back to a clearly labelled direct TCP/443 handshake. ICMP and TCP measurements remain separate, and each ICMP sample can fail over through resolver-returned IPv4/IPv6 addresses. `--mode icmp` requires ICMP with no fallback; `--mode tcp` forces TCP. Choose `--target gateway|api|web|cdn|media|invites|status|docs|all`, `--count N`, and `--json` for JSON-lines output. TCP fallback RTT is explicitly labelled and is not an ICMP Echo measurement. A single PC cannot measure RTT from every Discord point of presence.
+
+### Multi-vantage live RTT
+
+Version 0.6.0 adds remote agents and a central collector. Each agent measures the same public Discord edges from its own network path and sends signed samples to the collector. You can compare RTT, p50/p95, availability and packet loss across independently hosted nodes with `discord-api-trace vantages`; `discord-api-trace metrics` also exports remote rollups for Prometheus. See [Multi-vantage deployment](docs/MULTI_VANTAGE.md) for the collector, HTTPS reverse proxy and per-agent key setup.
+
+The collector binds to `127.0.0.1` only. Put an HTTPS reverse proxy in front before accepting remote agents. Each node uses its own HMAC secret, supplied to the agent through an environment variable and configured on the collector in a protected key file. Uploads are time-bounded, nonce-protected and stored in bounded SQLite retention. Region names are **agent-reported labels**, not independently verified geolocation; remote RTT is measured to the public Discord target host from the agent, not necessarily to a specific Discord datacenter. Voice-region health remains Discord-reported Statuspage data, not a direct voice-server ping.
 
 ### Results and history
 
@@ -112,7 +124,7 @@ Each sample records:
 - HTTP status classification, response-size truncation, redirect chain, safe request metadata and parsed Retry-After/rate-limit remaining values.
 - State transitions, outage/recovery events and a bounded rolling history.
 
-`ping` produces continuous ICMP Echo RTT samples across Windows, Linux and macOS when the platform ping facility is available, with explicit TCP-connect fallback. Ping rolling statistics are in-memory for that command session, independently of `watch`. `status` calculates sample availability and p50/p95 for request latency, direct TCP-connect RTT, packet loss and Gateway Ping/Pong RTT over retained telemetry samples. `metrics` exports the latest state and those rollups in Prometheus text format. `doctor` checks the local Python runtime, state read/write access, DNS and proxy configuration; it reports proxy schemes/bypass decisions only and never prints proxy URLs or credentials. These are sample-based measurements from the monitor's own network path, not Discord's internal metrics.
+`ping` produces continuous ICMP Echo RTT samples across Windows, Linux and macOS when the platform ping facility is available, with explicit TCP-connect fallback. Ping rolling statistics are in-memory for that command session, independently of `watch`. `status` calculates sample availability and p50/p95 for request latency, direct TCP-connect RTT, packet loss and Gateway Ping/Pong RTT over retained telemetry samples. `metrics` exports local telemetry and stored multi-vantage node rollups in Prometheus text format. `doctor` checks the local Python runtime, state read/write access, DNS and proxy configuration; it reports proxy schemes/bypass decisions only and never prints proxy URLs or credentials. These are sample-based measurements from the monitor's own network path, not Discord's internal metrics.
 
 ## Public API change tracking
 
@@ -135,7 +147,7 @@ Use `scan` for published API changes. Use `trace` or `watch` for full service te
 
 ## State, safety and diagnostics
 
-The v0.5.0 state schema remains version 4. Older v1/v2/v3 state files migrate additively. A cross-process lock plus merge-safe atomic writes protect the shared state when `scan` and `watch` run at the same time; scanner baselines, telemetry samples and event history are retained independently.
+The v0.6.0 local state schema remains version 4. Older v1/v2/v3 state files migrate additively. Multi-vantage measurements are stored separately in `vantages.sqlite3` with bounded retention. A cross-process lock plus merge-safe atomic writes protect the shared state when `scan` and `watch` run at the same time; scanner baselines, telemetry samples and event history are retained independently.
 
 HTTP bodies have per-target size caps, and JSON endpoints reject truncated or malformed payloads instead of parsing partial data. HTTP 429 responses are labelled as rate-limited with Retry-After details. Optional incident-history feeds refresh every five minutes; failed refreshes back off for at least 60 seconds and do not mark Discord's live service health as degraded.
 
@@ -166,7 +178,7 @@ File logs use JSON records and rotate at 5 MB with four backups. Console logs go
 
 Live telemetry uses a small set of unauthenticated public GET requests and a short unauthenticated Gateway handshake. The default watch interval is 30 seconds; the minimum is 15 seconds. Use a sensible interval and avoid running many redundant monitors against the same network.
 
-The monitor does not need a Discord account, bot token or OAuth token. It does not call authenticated Discord endpoints, send Gateway Identify, read local Discord client files, inspect account content, join servers, or change settings. No Discord credential is collected or written to telemetry.
+The monitor does not need a Discord account, bot token or OAuth token. It does not call authenticated Discord endpoints, send Gateway Identify, read local Discord client files, inspect account content, join servers, or change settings. No Discord credential is collected or written to telemetry. Remote agents use a separate per-node HMAC secret only to authenticate uploads to your collector; these are not Discord credentials and are never included in telemetry or logs. Keep the collector key file private and use HTTPS for remote uploads.
 
 The optional `GITHUB_TOKEN` is used only by the separate publication scanner and is attached only to `api.github.com` requests. It is never sent to Discord or raw-content hosts and is never written to logs.
 
