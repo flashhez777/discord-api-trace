@@ -17,6 +17,8 @@ DEFAULT_STATE: dict[str, Any] = {
     "last_attempt_at": None,
     "last_scan_at": None,
     "last_telemetry_at": None,
+    "gateway_url": None,
+    "gateway_url_fetched_at": None,
     "heads": {},
     "initialized_sources": {},
     "etags": {},
