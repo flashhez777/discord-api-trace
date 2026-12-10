@@ -15,7 +15,6 @@ import time
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from http.server import ThreadingHTTPServer
 from statistics import mean, median
 from urllib.parse import urlsplit
 from urllib.request import getproxies, proxy_bypass
@@ -35,6 +34,7 @@ from .state import StateStore
 from .telemetry import _gateway_uri, collect_telemetry, resolve_host, summarize_history
 from .tracker import scan
 from .vantage import (
+    VantageHTTPServer,
     VantageStore,
     VantageUploadError,
     build_collector_handler,
@@ -604,7 +604,7 @@ def cmd_collect(args: argparse.Namespace) -> int:
             args.data_dir / "vantages.sqlite3",
             max_samples=args.max_samples,
         )
-        server = ThreadingHTTPServer(
+        server = VantageHTTPServer(
             ("127.0.0.1", args.port),
             build_collector_handler(keys, store),
         )
