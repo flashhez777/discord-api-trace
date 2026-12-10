@@ -101,3 +101,37 @@ def test_metrics_command_emits_prometheus_text(monkeypatch, capsys, tmp_path):
 def test_cli_exposes_metrics_command():
     args = build_parser().parse_args(["metrics"])
     assert args.command == "metrics"
+
+
+def test_doctor_json_reports_safe_runtime_proxy_dns_and_state_details(
+    monkeypatch, capsys, tmp_path
+):
+    import discord_api_trace.cli as cli
+
+    monkeypatch.setattr(cli, "resolve_host", lambda _host: (["203.0.113.8"], 1.25, None))
+    monkeypatch.setattr(
+        cli,
+        "getproxies",
+        lambda: {"https": "http://secret-user:secret-password@proxy.example:8080"},
+    )
+    monkeypatch.setattr(cli, "proxy_bypass", lambda host: host == "discord.com")
+    args = argparse.Namespace(data_dir=tmp_path, json=True)
+
+    assert cli.cmd_doctor(args) == 0
+    output = capsys.readouterr().out
+    report = json.loads(output)
+
+    assert report["state"]["writable"] is True
+    assert report["state"]["schema_version"] >= 4
+    assert report["network"]["proxy_schemes"] == ["https"]
+    assert report["network"]["discord_proxy_bypass"] is True
+    assert report["network"]["dns"]["addresses"] == ["203.0.113.8"]
+    assert "secret-user" not in output
+    assert "secret-password" not in output
+    assert "proxy.example" not in output
+
+
+def test_cli_exposes_doctor_json_command():
+    args = build_parser().parse_args(["doctor", "--json"])
+    assert args.command == "doctor"
+    assert args.json is True
