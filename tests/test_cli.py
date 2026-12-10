@@ -151,3 +151,134 @@ def test_macos_uses_application_support_for_default_state(monkeypatch):
     assert cli.default_data_dir() == Path(
         "/Users/test-user/Library/Application Support/discord-api-trace"
     )
+
+
+def test_ping_command_exposes_realtime_tcp_targets_and_sampling_options():
+    args = build_parser().parse_args(
+        ["ping", "--target", "gateway", "--interval", "0.5", "--count", "4", "--json"]
+    )
+
+    assert args.command == "ping"
+    assert args.target == "gateway"
+    assert args.interval == 0.5
+    assert args.count == 4
+    assert args.mode == "auto"
+    assert args.json is True
+
+
+def test_ping_json_emits_one_measured_record_per_sample(monkeypatch, capsys, tmp_path):
+    samples = iter(
+        [
+            {
+                "host": "gateway.discord.gg",
+                "port": 443,
+                "status": "up",
+                "address": "203.0.113.5",
+                "attempts": 1,
+                "successes": 1,
+                "packet_loss_pct": 0.0,
+                "samples_ms": [21.5],
+                "avg_ms": 21.5,
+                "min_ms": 21.5,
+                "max_ms": 21.5,
+                "jitter_ms": 0.0,
+                "errors": [],
+            },
+            {
+                "host": "gateway.discord.gg",
+                "port": 443,
+                "status": "up",
+                "address": "203.0.113.5",
+                "attempts": 1,
+                "successes": 1,
+                "packet_loss_pct": 0.0,
+                "samples_ms": [23.5],
+                "avg_ms": 23.5,
+                "min_ms": 23.5,
+                "max_ms": 23.5,
+                "jitter_ms": 0.0,
+                "errors": [],
+            },
+        ]
+    )
+    monkeypatch.setattr(
+        cli,
+        "probe_icmp_echo",
+        lambda *_args, **_kwargs: {
+            "status": "down",
+            "transport": "icmp_echo",
+            "attempts": 1,
+            "successes": 0,
+            "packet_loss_pct": 100.0,
+            "avg_ms": None,
+            "errors": [{"error": "ICMP blocked"}],
+            "error": "ICMP blocked",
+        },
+    )
+    monkeypatch.setattr(cli, "probe_tcp_connect", lambda *_args, **_kwargs: next(samples))
+    monkeypatch.setattr(cli, "resolve_host", lambda _host: (["203.0.113.5"], 0.5, None))
+    monkeypatch.setattr(cli.time, "sleep", lambda _seconds: None)
+    args = build_parser().parse_args(
+        ["ping", "--target", "gateway", "--interval", "0.25", "--count", "2", "--json"]
+    )
+    args.data_dir = tmp_path
+
+    assert cli.cmd_ping(args) == 0
+    records = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+
+    assert len(records) == 2
+    assert records[0]["transport"] == "direct_tcp_connect"
+    assert records[0]["requested_mode"] == "auto"
+    assert records[0]["icmp_fallback_reason"] == "ICMP blocked"
+    assert records[0]["icmp"]["packet_loss_pct"] == 100.0
+    assert records[0]["host"] == "gateway.discord.gg"
+    assert records[0]["rtt_ms"] == 21.5
+    assert records[1]["sequence"] == 2
+    assert records[1]["rolling"]["samples"] == 2
+    assert records[1]["rolling"]["avg_ms"] == 22.5
+
+
+def test_ping_cli_can_require_true_icmp_echo():
+    args = build_parser().parse_args(["ping", "--mode", "icmp", "--target", "gateway"])
+
+    assert args.mode == "icmp"
+    assert args.target == "gateway"
+
+
+def test_ping_auto_mode_uses_icmp_reply_without_tcp_fallback(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(cli, "resolve_host", lambda _host: (["203.0.113.5"], 0.2, None))
+    monkeypatch.setattr(
+        cli,
+        "probe_icmp_echo",
+        lambda *_args, **_kwargs: {
+            "status": "up",
+            "transport": "icmp_echo",
+            "address": "203.0.113.5",
+            "attempts": 1,
+            "successes": 1,
+            "packet_loss_pct": 0.0,
+            "samples_ms": [13.0],
+            "avg_ms": 13.0,
+            "min_ms": 13.0,
+            "max_ms": 13.0,
+            "jitter_ms": 0.0,
+            "errors": [],
+            "error": None,
+        },
+    )
+    monkeypatch.setattr(
+        cli,
+        "probe_tcp_connect",
+        lambda *_args, **_kwargs: pytest.fail("TCP fallback must not run after an ICMP reply"),
+    )
+    args = build_parser().parse_args(
+        ["ping", "--target", "gateway", "--count", "1", "--json"]
+    )
+    args.data_dir = tmp_path
+
+    assert cli.cmd_ping(args) == 0
+    record = json.loads(capsys.readouterr().out.strip())
+
+    assert record["transport"] == "icmp_echo"
+    assert record["rtt_ms"] == 13.0
+    assert record["icmp"] is None

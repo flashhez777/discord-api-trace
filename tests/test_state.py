@@ -123,3 +123,55 @@ def test_merged_save_rejects_unknown_owned_sections(tmp_path):
 
     with pytest.raises(ValueError, match="Unknown state section"):
         store.save_merged(store.load(), sections=("not-a-state-section",))
+
+
+def test_merged_save_keeps_newest_revision_for_same_event_identity(tmp_path):
+    store = StateStore(tmp_path / "state.json")
+    old_event = {
+        "id": "status-component:voice-fra",
+        "type": "status_component_change",
+        "source_id": "discord-live-telemetry",
+        "title": "Frankfurt: operational → degraded",
+        "detected_at": "2026-12-10T00:00:01+00:00",
+    }
+    new_event = {
+        **old_event,
+        "title": "Frankfurt: degraded → operational",
+        "detected_at": "2026-12-10T00:00:02+00:00",
+    }
+    store.save({**store.load(), "events": [old_event]})
+    stale_view_with_new_event = store.load()
+    stale_view_with_new_event["events"] = [new_event]
+
+    store.save_merged(stale_view_with_new_event, sections=())
+
+    saved = store.load()
+    assert len(saved["events"]) == 1
+    assert saved["events"][0]["title"] == "Frankfurt: degraded → operational"
+    assert saved["events"][0]["detected_at"] == "2026-12-10T00:00:02+00:00"
+
+
+def test_merged_save_keeps_same_event_id_from_different_sources(tmp_path):
+    store = StateStore(tmp_path / "state.json")
+    scanner_event = {
+        "id": "shared-id",
+        "type": "changelog_update",
+        "source_id": "discord-changelog",
+        "detected_at": "2026-12-10T00:00:01+00:00",
+    }
+    telemetry_event = {
+        "id": "shared-id",
+        "type": "status_component_change",
+        "source_id": "discord-live-telemetry",
+        "detected_at": "2026-12-10T00:00:02+00:00",
+    }
+    store.save({**store.load(), "events": [scanner_event]})
+    incoming = store.load()
+    incoming["events"] = [telemetry_event]
+
+    store.save_merged(incoming, sections=())
+
+    assert {event["source_id"] for event in store.load()["events"]} == {
+        "discord-changelog",
+        "discord-live-telemetry",
+    }

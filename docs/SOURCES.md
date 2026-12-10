@@ -34,10 +34,16 @@ Discord API Trace separates **live service telemetry** from **published API-chan
 | <https://cdn.discordapp.com/> | CDN edge HTTP/DNS/TLS availability |
 | <https://media.discordapp.net/> | Media proxy HTTP/DNS/TLS availability |
 | <https://discord.gg/> | Invite edge HTTP/redirect availability |
+| Resolved Discord service host on TCP/443 | Direct TCP connection-handshake RTT, independent of HTTP proxy configuration |
+| Gateway WSS host returned by Discord | Direct TCP/443 connect RTT plus separate WebSocket connect/Hello/Ping timings |
 
-DNS A/AAAA answers and resolver duration are queried using the local operating system resolver. HTTP latency is measured by the local HTTP client. TLS protocol/cipher and certificate expiry are included only when exposed by the HTTP transport. HTTP bodies are bounded by per-target byte caps; truncated JSON is not parsed. HTTP 429 responses retain parsed Retry-After and rate-limit remaining metadata.
+DNS A/AAAA answers and resolver duration are queried using the local operating system resolver. Direct TCP connect latency is measured by making a real socket connection to a resolved IP address on port 443 and immediately closing it. The probe tries addresses in resolver order and falls back to the next returned address if the preferred one fails. It records handshake duration, jitter and failed sample percentage. This is **TCP connect RTT, not ICMP Echo**; it does not measure application processing time or HTTP download time.
 
-These metrics describe the network path from the machine that runs Discord API Trace. They are **not global probe results**. A single PC cannot calculate RTT from all Discord regions. Real multi-vantage latency requires agents running on remote machines in those regions and a separate aggregation layer.
+HTTP latency is measured by the local HTTP client and may use a configured HTTP proxy. Direct TCP connect probes use a direct socket, so they intentionally measure a different path when a proxy is configured. HTTP time-to-first-byte and response-body download duration are also kept separate. TLS protocol/cipher and certificate expiry are included only when exposed by the HTTP transport. HTTP bodies are bounded by per-target byte caps; truncated JSON is not parsed. HTTP 429 responses retain parsed Retry-After and rate-limit remaining metadata.
+
+The `ping` command continuously samples the selected Discord service edge once per second by default. On Windows, auto mode measures true IPv4 ICMP Echo RTT through Windows IP Helper, falling back to direct TCP/443 if ICMP is unavailable; Linux/macOS use the labelled TCP fallback in this release. Forced ICMP mode does not fall back, and forced TCP mode bypasses ICMP. It supports the Gateway, REST host, Web, CDN, media proxy, invite edge, Statuspage and developer docs host, as well as an all-target mode. JSON mode emits one record per sample with the actual transport, fallback reason and rolling statistics.
+
+These metrics describe the network path from the machine that runs Discord API Trace. They are **not global probe results**. A single PC cannot calculate RTT from all Discord regions. Voice-region states are Discord-published Statuspage components. A live voice server endpoint is only disclosed as part of an actual voice session and requires the session's temporary credentials; this monitor does not claim per-region voice-server RTT. Real multi-vantage latency requires agents running on remote machines in those regions and a separate aggregation layer.
 
 ## Public API-change sources
 
@@ -55,7 +61,7 @@ Discord describes the OpenAPI repository as a public preview and directs develop
 | Label | Meaning |
 |---|---|
 | discord-statuspage | State Discord publishes for its page, service components and Voice-region components |
-| local-network-probe | DNS, HTTP, TLS and latency observed from this monitor's own machine |
+| local-network-probe | DNS, HTTP, TLS, direct TCP connect RTT and WebSocket Ping/Pong latency observed from this monitor's own machine |
 | gateway-handshake | A WebSocket connection to the public Gateway endpoint received a valid Hello without authentication |
 | primary-announcement | An entry in Discord's official Developer Changelog |
 | official-docs-history | A commit or changed file in Discord's official developer-docs repository; inspect the diff for behavior |
@@ -64,7 +70,7 @@ Discord describes the OpenAPI repository as a public preview and directs develop
 
 ## Request behavior, credentials and data handling
 
-- Live checks use public unauthenticated GET requests and a short public Gateway WebSocket handshake. The optional incident/maintenance history feeds are polled every five minutes; failed attempts are retried no sooner than 60 seconds.
+- Live checks use public unauthenticated GET requests and a short public Gateway WebSocket handshake. Direct TCP connect probes open and close a small number of new TCP/443 connections to public Discord hosts; the `ping` command defaults to one new connection per second for its selected target. The optional incident/maintenance history feeds are polled every five minutes; failed attempts are retried no sooner than 60 seconds.
 - The minimum live watch interval is 15 seconds; the default is 30 seconds. Use reasonable intervals and avoid excessive duplicate polling.
 - GITHUB_TOKEN applies only to the publication scanner and is attached only to api.github.com. It is never sent to Discord, raw-content hosts or the Gateway.
 - The monitor does not call authenticated Discord REST routes, send Gateway Identify, read local Discord client files, collect bot tokens/OAuth credentials, join servers, or mutate Discord data.

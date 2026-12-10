@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -48,7 +49,14 @@ def _fresh_defaults() -> dict[str, Any]:
 def _event_key(event: dict[str, Any]) -> str:
     event_id = event.get("id")
     if event_id:
-        return str(event_id)
+        # IDs are not globally unique across unrelated source systems.
+        return "|".join(
+            (
+                str(event.get("source_id") or ""),
+                str(event.get("type") or ""),
+                str(event_id),
+            )
+        )
     return json.dumps(event, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -59,6 +67,19 @@ def _event_timestamp(event: dict[str, Any]) -> str:
         or event.get("timestamp")
         or ""
     )
+
+
+def _event_order_key(event: dict[str, Any]) -> tuple[int, float, str]:
+    raw = _event_timestamp(event)
+    if not raw:
+        return (0, 0.0, "")
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return (1, parsed.timestamp(), raw)
+    except (TypeError, ValueError, OverflowError):
+        return (0, 0.0, raw)
 
 
 class StateStore:
@@ -216,12 +237,19 @@ class StateStore:
 
             if merge_events:
                 combined: dict[str, dict[str, Any]] = {}
-                for event in list(data.get("events", [])) + list(latest.get("events", [])):
-                    if isinstance(event, dict):
-                        combined[_event_key(event)] = event
+                # Start with the concurrently persisted view, then merge the
+                # caller's possibly newer events. Newer revisions win; ties
+                # prefer the caller's current event payload.
+                for event in list(latest.get("events", [])) + list(data.get("events", [])):
+                    if not isinstance(event, dict):
+                        continue
+                    key = _event_key(event)
+                    previous = combined.get(key)
+                    if previous is None or _event_order_key(event) >= _event_order_key(previous):
+                        combined[key] = event
                 latest["events"] = sorted(
                     combined.values(),
-                    key=_event_timestamp,
+                    key=_event_order_key,
                     reverse=True,
                 )[:EVENT_HISTORY_LIMIT]
 

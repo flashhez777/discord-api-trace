@@ -24,6 +24,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import httpx
 
 from . import __version__
+from .network import probe_tcp_connect
 from .state import StateStore
 
 logger = logging.getLogger("discord_api_trace.telemetry")
@@ -125,7 +126,7 @@ def resolve_host(host: str) -> tuple[list[str], float, str | None]:
     started = time.perf_counter()
     try:
         answers = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-        addresses = sorted({str(item[4][0]) for item in answers if item and item[4]})
+        addresses = list(dict.fromkeys(str(item[4][0]) for item in answers if item and item[4]))
         if not addresses:
             return [], round((time.perf_counter() - started) * 1000, 2), "No A/AAAA addresses returned"
         return addresses, round((time.perf_counter() - started) * 1000, 2), None
@@ -182,14 +183,45 @@ def _probe_http(
     parts = urlsplit(target.url)
     host = parts.hostname or ""
     addresses, dns_ms, dns_error = resolver(host)
-    started = time.perf_counter()
+
+    # Direct TCP connect probes are intentionally kept separate from the
+    # configured HTTP client's path (which may use a proxy). The history API
+    # shares the Statuspage host and is not sampled again on every watch tick.
+    if target.category == "status-history":
+        tcp_connect = {
+            "status": "skipped",
+            "transport": "direct_tcp_connect",
+            "host": host,
+            "port": parts.port or 443,
+            "attempts": 0,
+            "successes": 0,
+            "packet_loss_pct": None,
+            "samples_ms": [],
+            "avg_ms": None,
+            "error": "Shared Statuspage host was measured by the summary probe",
+        }
+    else:
+        tcp_connect = probe_tcp_connect(
+            host,
+            addresses=addresses,
+            port=parts.port or 443,
+            samples=3,
+            timeout=1.5,
+        )
+
+    request_started = time.perf_counter()
     payload: dict[str, Any] | None = None
     body = bytearray()
     body_truncated = False
+    ttfb_ms: float | None = None
+    download_ms: float | None = None
     headers = {"Range": f"bytes=0-{target.max_body_bytes - 1}"} if not target.parse_json else {}
 
     try:
         with client.stream("GET", target.url, headers=headers) as response:
+            # TTFB ends when response headers are available; it excludes body download.
+            ttfb_ms = round((time.perf_counter() - request_started) * 1000, 2)
+            download_started = time.perf_counter()
             for chunk in response.iter_bytes():
                 remaining = target.max_body_bytes + 1 - len(body)
                 if remaining <= 0:
@@ -203,8 +235,9 @@ def _probe_http(
                 if len(body) > target.max_body_bytes:
                     body_truncated = True
                     break
+            download_ms = round((time.perf_counter() - download_started) * 1000, 2)
 
-            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+            elapsed_ms = round((time.perf_counter() - request_started) * 1000, 2)
             code = response.status_code
             if code == 429:
                 state = "degraded"
@@ -267,6 +300,10 @@ def _probe_http(
                 "http_classification": classification,
                 "http_status": code,
                 "latency_ms": elapsed_ms,
+                "request_latency_ms": elapsed_ms,
+                "ttfb_ms": ttfb_ms,
+                "download_ms": download_ms,
+                "tcp_connect": tcp_connect,
                 "dns": {
                     "addresses": addresses,
                     "latency_ms": dns_ms,
@@ -288,18 +325,19 @@ def _probe_http(
             }
 
         logger.info(
-            "Probe %s: %s HTTP %s in %.2f ms (%d DNS address(es), %d bytes%s)",
+            "Probe %s: %s HTTP %s in %.2f ms (TTFB %.2f ms, TCP %.2f ms, %d bytes%s)",
             target.id,
             state,
             code,
             elapsed_ms,
-            len(addresses),
+            ttfb_ms or 0.0,
+            tcp_connect.get("avg_ms") or 0.0,
             len(body),
             ", body truncated" if body_truncated else "",
         )
         return probe, payload
     except (httpx.HTTPError, OSError, ValueError) as exc:
-        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        elapsed_ms = round((time.perf_counter() - request_started) * 1000, 2)
         message = str(exc)[:800]
         probe = {
             "id": target.id,
@@ -311,6 +349,10 @@ def _probe_http(
             "http_classification": "transport_error",
             "http_status": None,
             "latency_ms": elapsed_ms,
+            "request_latency_ms": elapsed_ms,
+            "ttfb_ms": ttfb_ms,
+            "download_ms": download_ms,
+            "tcp_connect": tcp_connect,
             "dns": {
                 "addresses": addresses,
                 "latency_ms": dns_ms,
@@ -322,6 +364,7 @@ def _probe_http(
             "content_type": None,
             "headers": {},
             "retry_after_seconds": None,
+            "rate_limit_remaining": None,
             "bytes_received": len(body),
             "body_truncated": body_truncated,
             "error": message,
@@ -493,6 +536,18 @@ def _probe_gateway(
     resolver: Callable[[str], tuple[list[str], float, str | None]],
     websocket_connect: Callable[..., Any],
 ) -> dict[str, Any]:
+    empty_tcp = {
+        "status": "unknown",
+        "transport": "direct_tcp_connect",
+        "host": None,
+        "port": 443,
+        "attempts": 0,
+        "successes": 0,
+        "packet_loss_pct": None,
+        "samples_ms": [],
+        "avg_ms": None,
+        "error": "Gateway host was not resolved",
+    }
     if not gateway_url:
         return {
             "id": "discord-gateway",
@@ -501,6 +556,10 @@ def _probe_gateway(
             "status": "unknown",
             "host": None,
             "latency_ms": None,
+            "connect_ms": None,
+            "hello_wait_ms": None,
+            "probe_duration_ms": 0.0,
+            "tcp_connect": empty_tcp,
             "dns": {"addresses": [], "latency_ms": None, "error": "Get Gateway URL unavailable"},
             "hello_received": False,
             "heartbeat_interval_ms": None,
@@ -509,24 +568,51 @@ def _probe_gateway(
             "error": "Gateway probe skipped because the REST API did not return a URL",
         }
 
-    started = time.perf_counter()
+    probe_started = time.perf_counter()
     connection: Any = None
     host: str | None = None
     addresses: list[str] = []
     dns_ms: float | None = None
     dns_error: str | None = None
+    tcp_connect = empty_tcp
+    connect_ms: float | None = None
+    hello_wait_ms: float | None = None
     try:
         uri = _gateway_uri(gateway_url)
         host = urlsplit(uri).hostname or ""
         addresses, dns_ms, dns_error = resolver(host)
-        connection = websocket_connect(
-            uri,
-            open_timeout=10,
-            close_timeout=2,
-            max_size=1_048_576,
-            compression=None,
-        )
-        raw_message = connection.recv(timeout=10)
+        if addresses:
+            tcp_connect = probe_tcp_connect(
+                host,
+                addresses=addresses,
+                port=443,
+                samples=3,
+                timeout=1.5,
+            )
+        else:
+            tcp_connect = {
+                **empty_tcp,
+                "host": host,
+                "error": dns_error or "No Gateway address was resolved",
+            }
+
+        connect_started = time.perf_counter()
+        try:
+            connection = websocket_connect(
+                uri,
+                open_timeout=10,
+                close_timeout=2,
+                max_size=1_048_576,
+                compression=None,
+            )
+        finally:
+            connect_ms = round((time.perf_counter() - connect_started) * 1000, 2)
+
+        hello_started = time.perf_counter()
+        try:
+            raw_message = connection.recv(timeout=10)
+        finally:
+            hello_wait_ms = round((time.perf_counter() - hello_started) * 1000, 2)
         if isinstance(raw_message, bytes):
             raw_message = raw_message.decode("utf-8")
         message = json.loads(raw_message)
@@ -537,9 +623,8 @@ def _probe_gateway(
         if not isinstance(heartbeat, (int, float)) or heartbeat <= 0:
             raise ValueError("Gateway Hello event did not contain a valid heartbeat_interval")
 
-        # An RFC 6455 Ping/Pong gives a separate live round-trip sample after
-        # the initial Hello. It is optional and must not turn a valid Hello into
-        # a failed Gateway check if the peer or library cannot provide it.
+        # Keep the application-level control-frame RTT independent from the
+        # transport handshake and the time needed to receive the Hello frame.
         ping_rtt_ms: float | None = None
         ping_error: str | None = None
         try:
@@ -553,14 +638,19 @@ def _probe_gateway(
         except Exception as exc:
             ping_error = str(exc)[:300]
 
-        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        hello_latency_ms = round((connect_ms or 0.0) + (hello_wait_ms or 0.0), 2)
+        probe_duration_ms = round((time.perf_counter() - probe_started) * 1000, 2)
         result = {
             "id": "discord-gateway",
             "label": "Discord Gateway WebSocket",
             "category": "gateway",
             "status": "up",
             "host": host,
-            "latency_ms": elapsed_ms,
+            "latency_ms": hello_latency_ms,
+            "connect_ms": connect_ms,
+            "hello_wait_ms": hello_wait_ms,
+            "probe_duration_ms": probe_duration_ms,
+            "tcp_connect": tcp_connect,
             "dns": {"addresses": addresses, "latency_ms": dns_ms, "error": dns_error},
             "hello_received": True,
             "heartbeat_interval_ms": int(heartbeat),
@@ -569,15 +659,22 @@ def _probe_gateway(
             "error": None,
         }
         logger.info(
-            "Gateway WebSocket: up; Hello received in %.2f ms (heartbeat %.0f ms)",
-            elapsed_ms,
-            heartbeat,
+            "Gateway WebSocket: up; connect %.2f ms + Hello wait %.2f ms = %.2f ms; Ping/Pong %.2f ms",
+            connect_ms,
+            hello_wait_ms,
+            hello_latency_ms,
+            ping_rtt_ms if ping_rtt_ms is not None else -1.0,
         )
         return result
     except Exception as exc:
-        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        probe_duration_ms = round((time.perf_counter() - probe_started) * 1000, 2)
         message = str(exc)[:800]
-        logger.warning("Gateway WebSocket probe failed after %.2f ms: %s", elapsed_ms, message)
+        hello_latency_ms = (
+            round((connect_ms or 0.0) + (hello_wait_ms or 0.0), 2)
+            if connect_ms is not None
+            else None
+        )
+        logger.warning("Gateway WebSocket probe failed after %.2f ms: %s", probe_duration_ms, message)
         # Only resolve a host after _gateway_uri has validated the official domain.
         return {
             "id": "discord-gateway",
@@ -585,7 +682,11 @@ def _probe_gateway(
             "category": "gateway",
             "status": "down",
             "host": host,
-            "latency_ms": elapsed_ms,
+            "latency_ms": hello_latency_ms,
+            "connect_ms": connect_ms,
+            "hello_wait_ms": hello_wait_ms,
+            "probe_duration_ms": probe_duration_ms,
+            "tcp_connect": tcp_connect,
             "dns": {"addresses": addresses, "latency_ms": dns_ms, "error": dns_error},
             "hello_received": False,
             "heartbeat_interval_ms": None,
@@ -599,6 +700,7 @@ def _probe_gateway(
                 connection.close(code=1000, reason="Discord API Trace health check complete")
             except Exception:
                 logger.debug("Gateway probe connection close raised an exception", exc_info=True)
+
 
 
 def _status_snapshot(status_page: dict[str, Any] | None) -> dict[str, Any]:
@@ -1241,6 +1343,8 @@ def collect_telemetry(
                     "id": item["id"],
                     "status": item["status"],
                     "latency_ms": item.get("latency_ms"),
+                    "tcp_connect": item.get("tcp_connect"),
+                    "ping_rtt_ms": item.get("ping_rtt_ms"),
                 }
                 for item in probes
                 if item.get("category") != "status-history"
@@ -1348,6 +1452,22 @@ def summarize_history(history: list[dict[str, Any]], hours: int = 24) -> dict[st
             for item in successful
             if isinstance(item.get("latency_ms"), (int, float))
         ]
+        tcp_latencies = [
+            float((item.get("tcp_connect") or {})["avg_ms"])
+            for item in samples
+            if (item.get("tcp_connect") or {}).get("status") != "down"
+            and isinstance((item.get("tcp_connect") or {}).get("avg_ms"), (int, float))
+        ]
+        gateway_pings = [
+            float(item["ping_rtt_ms"])
+            for item in samples
+            if isinstance(item.get("ping_rtt_ms"), (int, float))
+        ]
+        tcp_loss = [
+            float((item.get("tcp_connect") or {})["packet_loss_pct"])
+            for item in samples
+            if isinstance((item.get("tcp_connect") or {}).get("packet_loss_pct"), (int, float))
+        ]
         result[probe_id] = {
             "samples": len(samples),
             "up_samples": len(successful),
@@ -1355,5 +1475,12 @@ def summarize_history(history: list[dict[str, Any]], hours: int = 24) -> dict[st
             "latency_ms_p50": _percentile(latencies, 0.50),
             "latency_ms_p95": _percentile(latencies, 0.95),
             "latency_ms_median": round(median(latencies), 2) if latencies else None,
+            "tcp_connect_ms_p50": _percentile(tcp_latencies, 0.50),
+            "tcp_connect_ms_p95": _percentile(tcp_latencies, 0.95),
+            "tcp_connect_ms_avg": round(sum(tcp_latencies) / len(tcp_latencies), 2) if tcp_latencies else None,
+            "tcp_packet_loss_pct_avg": round(sum(tcp_loss) / len(tcp_loss), 2) if tcp_loss else None,
+            "ping_rtt_ms_p50": _percentile(gateway_pings, 0.50),
+            "ping_rtt_ms_p95": _percentile(gateway_pings, 0.95),
+            "ping_rtt_ms_avg": round(sum(gateway_pings) / len(gateway_pings), 2) if gateway_pings else None,
         }
     return result

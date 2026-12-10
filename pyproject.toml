@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "discord-api-trace"
-version = "0.3.0"
-description = "Advanced live telemetry, Statuspage history, diagnostics and API change tracking for Discord."
+version = "0.4.0"
+description = "Real-time Discord edge TCP latency, Gateway telemetry, diagnostics and API change tracking."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

@@ -59,9 +59,13 @@ def render_prometheus(state: dict[str, Any]) -> str:
             "# TYPE discord_api_trace_probe_state gauge",
             "# HELP discord_api_trace_probe_up Probe reachability (1 up, 0 down, 0.5 degraded).",
             "# TYPE discord_api_trace_probe_up gauge",
-            "# HELP discord_api_trace_probe_latency_ms Last local probe latency in milliseconds.",
+            "# HELP discord_api_trace_probe_latency_ms HTTP request or Gateway connect-to-Hello duration in milliseconds.",
             "# TYPE discord_api_trace_probe_latency_ms gauge",
-            "# HELP discord_api_trace_gateway_ping_rtt_ms Last Gateway WebSocket Ping/Pong round-trip in milliseconds.",
+            "# HELP discord_api_trace_probe_tcp_connect_ms Direct local TCP connect handshake duration to the resolved service edge on port 443.",
+            "# TYPE discord_api_trace_probe_tcp_connect_ms gauge",
+            "# HELP discord_api_trace_probe_tcp_packet_loss_percent Failed direct TCP connect samples as a percentage.",
+            "# TYPE discord_api_trace_probe_tcp_packet_loss_percent gauge",
+            "# HELP discord_api_trace_gateway_ping_rtt_ms Gateway WebSocket Ping/Pong round-trip in milliseconds.",
             "# TYPE discord_api_trace_gateway_ping_rtt_ms gauge",
         ]
     )
@@ -81,6 +85,17 @@ def render_prometheus(state: dict[str, Any]) -> str:
         if isinstance(latency, (int, float)) and math.isfinite(float(latency)):
             lines.append(
                 f'discord_api_trace_probe_latency_ms{{probe="{probe_id}"}} {_number(latency)}'
+            )
+        tcp = probe.get("tcp_connect") or {}
+        tcp_avg = tcp.get("avg_ms")
+        if isinstance(tcp_avg, (int, float)) and math.isfinite(float(tcp_avg)):
+            lines.append(
+                f'discord_api_trace_probe_tcp_connect_ms{{probe="{probe_id}"}} {_number(tcp_avg)}'
+            )
+        packet_loss = tcp.get("packet_loss_pct")
+        if isinstance(packet_loss, (int, float)) and math.isfinite(float(packet_loss)):
+            lines.append(
+                f'discord_api_trace_probe_tcp_packet_loss_percent{{probe="{probe_id}"}} {_number(packet_loss)}'
             )
         ping_rtt = probe.get("ping_rtt_ms")
         if isinstance(ping_rtt, (int, float)) and math.isfinite(float(ping_rtt)):
@@ -129,6 +144,16 @@ def render_prometheus(state: dict[str, Any]) -> str:
             "# TYPE discord_api_trace_probe_latency_p50_ms_24h gauge",
             "# HELP discord_api_trace_probe_latency_p95_ms_24h Sample-based local probe p95 latency over the previous 24 hours.",
             "# TYPE discord_api_trace_probe_latency_p95_ms_24h gauge",
+            "# HELP discord_api_trace_probe_tcp_connect_p50_ms_24h Sample-based direct TCP connect RTT p50 over the previous 24 hours.",
+            "# TYPE discord_api_trace_probe_tcp_connect_p50_ms_24h gauge",
+            "# HELP discord_api_trace_probe_tcp_connect_p95_ms_24h Sample-based direct TCP connect RTT p95 over the previous 24 hours.",
+            "# TYPE discord_api_trace_probe_tcp_connect_p95_ms_24h gauge",
+            "# HELP discord_api_trace_probe_tcp_packet_loss_percent_24h Average direct TCP connect sample loss over the previous 24 hours.",
+            "# TYPE discord_api_trace_probe_tcp_packet_loss_percent_24h gauge",
+            "# HELP discord_api_trace_gateway_ping_rtt_p50_ms_24h Gateway WebSocket Ping/Pong RTT p50 over the previous 24 hours.",
+            "# TYPE discord_api_trace_gateway_ping_rtt_p50_ms_24h gauge",
+            "# HELP discord_api_trace_gateway_ping_rtt_p95_ms_24h Gateway WebSocket Ping/Pong RTT p95 over the previous 24 hours.",
+            "# TYPE discord_api_trace_gateway_ping_rtt_p95_ms_24h gauge",
         ]
     )
     for probe_id, values in sorted(rollups.items()):
@@ -140,6 +165,11 @@ def render_prometheus(state: dict[str, Any]) -> str:
         for metric, field in (
             ("discord_api_trace_probe_latency_p50_ms_24h", "latency_ms_p50"),
             ("discord_api_trace_probe_latency_p95_ms_24h", "latency_ms_p95"),
+            ("discord_api_trace_probe_tcp_connect_p50_ms_24h", "tcp_connect_ms_p50"),
+            ("discord_api_trace_probe_tcp_connect_p95_ms_24h", "tcp_connect_ms_p95"),
+            ("discord_api_trace_probe_tcp_packet_loss_percent_24h", "tcp_packet_loss_pct_avg"),
+            ("discord_api_trace_gateway_ping_rtt_p50_ms_24h", "ping_rtt_ms_p50"),
+            ("discord_api_trace_gateway_ping_rtt_p95_ms_24h", "ping_rtt_ms_p95"),
         ):
             value = values.get(field)
             if isinstance(value, (int, float)):
