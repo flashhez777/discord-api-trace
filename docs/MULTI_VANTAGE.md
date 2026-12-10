@@ -108,7 +108,7 @@ Remote results are stored at vantages.sqlite3 under the collector's data directo
 
 ## Authentication and ingestion limits
 
-Each upload is signed with HMAC-SHA256 over the exact request timestamp, a random nonce and the exact JSON body. The collector checks that the signed request is fresh (90-second window), verifies the per-node signature with a constant-time comparison, and stores the nonce in SQLite. Reusing the same signed request is rejected, including after a collector restart. The sender and collector clocks must remain synchronized; use normal operating-system time synchronization/NTP on both.
+Each upload is signed with HMAC-SHA256 over the authenticated node ID, exact request timestamp, random nonce and exact JSON body. Every agent must have a unique secret; the collector rejects reused keys. The collector checks that the signed request is fresh (90-second window), verifies the per-node signature with a constant-time comparison, and stores the nonce in SQLite. Reusing the same signed request is rejected, including after a collector restart. The sender and collector clocks must remain synchronized; use normal operating-system time synchronization/NTP on both.
 
 The collector also enforces:
 
