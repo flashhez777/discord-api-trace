@@ -465,7 +465,6 @@ class VantageStore:
             raise ValueError("max_samples must be between 1 and 1000000")
         self.path = Path(path).expanduser()
         self.max_samples = max_samples
-        self._last_prune_id = 0
         self._nonce_cleanup_lock = threading.Lock()
         self._last_nonce_cleanup = 0.0
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -523,16 +522,34 @@ class VantageStore:
             )
             connection.execute(
                 """
-                DELETE FROM samples
-                WHERE id NOT IN (
-                    SELECT id FROM samples ORDER BY id DESC LIMIT ?
+                CREATE TABLE IF NOT EXISTS store_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
                 )
-                """,
-                (self.max_samples,),
+                """
             )
-            self._last_prune_id = int(
-                connection.execute("SELECT COALESCE(MAX(id), 0) FROM samples").fetchone()[0]
-            ) - 999
+            retained_limit = connection.execute(
+                "SELECT value FROM store_meta WHERE key = 'max_samples'"
+            ).fetchone()
+            if retained_limit is None or retained_limit["value"] != str(self.max_samples):
+                # One startup reconciliation when the database is new or the
+                # configured cap changes. Normal appends use the integer PK.
+                connection.execute(
+                    """
+                    DELETE FROM samples
+                    WHERE id NOT IN (
+                        SELECT id FROM samples ORDER BY id DESC LIMIT ?
+                    )
+                    """,
+                    (self.max_samples,),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO store_meta (key, value) VALUES ('max_samples', ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    (str(self.max_samples),),
+                )
 
     def append_sample(self, sample: Mapping[str, Any]) -> int:
         required = (
@@ -561,17 +578,12 @@ class VantageStore:
                     ),
                 )
                 row_id = int(cursor.lastrowid)
-                # Prune the oldest rows at the cap boundary and then every
-                # thousand inserts; avoid a full retained-table scan per sample.
-                if (
-                    row_id == self.max_samples + 1
-                    or row_id - self._last_prune_id >= 1_000
-                ):
-                    connection.execute(
-                        "DELETE FROM samples WHERE id <= ?",
-                        (row_id - self.max_samples,),
-                    )
-                    self._last_prune_id = row_id
+                # INTEGER PRIMARY KEY makes this a bounded indexed delete,
+                # not a full retained-table scan. Keep the configured cap exact.
+                connection.execute(
+                    "DELETE FROM samples WHERE id <= ?",
+                    (row_id - self.max_samples,),
+                )
                 connection.commit()
                 return row_id
             except Exception:
