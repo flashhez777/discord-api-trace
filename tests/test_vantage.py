@@ -9,6 +9,7 @@ import pytest
 from discord_api_trace.vantage import (
     AuthenticationError,
     ReplayGuard,
+    VantageHTTPServer,
     VantageStore,
     build_collector_handler,
     load_agent_keys,
@@ -529,3 +530,45 @@ def test_read_only_vantage_store_does_not_change_configured_retention(tmp_path):
     # A later collector open with its configured cap still owns retention.
     reopened_collector = VantageStore(path, max_samples=5)
     assert len(reopened_collector.list_samples(hours=24)) == 5
+
+
+
+def test_authentication_rejects_duplicate_signature_headers():
+    from email.message import Message
+
+    now = 1_798_890_000.0
+    body = b'{"value":1}'
+    headers = Message()
+    for name, value in make_auth_headers("node-a", SECRET, body, now=now).items():
+        headers.add_header(name, value)
+    headers.add_header("X-DAT-Node", "node-a")
+
+    with pytest.raises(AuthenticationError, match="duplicate"):
+        verify_auth(
+            {"node-a": SECRET},
+            headers,
+            body,
+            ReplayGuard(clock=lambda: now),
+            now=now,
+        )
+
+
+def test_collector_server_sets_connection_timeout_before_header_parsing(monkeypatch):
+    class FakeSocket:
+        timeout = None
+
+        def settimeout(self, value):
+            self.timeout = value
+
+    fake_socket = FakeSocket()
+    monkeypatch.setattr(
+        "http.server.ThreadingHTTPServer.get_request",
+        lambda _server: (fake_socket, ("127.0.0.1", 12345)),
+    )
+
+    server = object.__new__(VantageHTTPServer)
+    request, address = server.get_request()
+
+    assert request is fake_socket
+    assert address == ("127.0.0.1", 12345)
+    assert fake_socket.timeout == 10.0
