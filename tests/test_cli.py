@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 
 import pytest
 
@@ -137,6 +138,7 @@ def test_cli_exposes_doctor_json_command():
     assert args.json is True
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows pathlib cannot construct a native POSIX Path; macOS CI checks the real default")
 def test_macos_uses_application_support_for_default_state(monkeypatch):
     import discord_api_trace.cli as cli
     from pathlib import Path
