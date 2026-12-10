@@ -46,11 +46,11 @@ discord-api-trace collect --key-file C:/secure/discord-api-trace/agent-keys.json
 
 The collector binds exclusively to 127.0.0.1:8787. It does not expose a public listener and should not be changed to bind to 0.0.0.0.
 
-Its health endpoint is http://127.0.0.1:8787/healthz. The upload endpoint is POST /api/v1/samples.
+Its health endpoint is <http://127.0.0.1:8787/healthz>. The upload endpoint is POST /api/v1/samples.
 
 ### Put an HTTPS reverse proxy in front
 
-Configure your HTTPS reverse proxy to forward the upload path to http://127.0.0.1:8787. For example, with Caddy and a DNS name that points to the collector host:
+Configure your HTTPS reverse proxy to forward the upload path to <http://127.0.0.1:8787>. For example, with Caddy and a DNS name that points to the collector host:
 
 ~~~text
 monitor.example.net {
@@ -111,6 +111,7 @@ Remote results are stored at vantages.sqlite3 under the collector's data directo
 Each upload is signed with HMAC-SHA256 over the exact request timestamp, a random nonce and the exact JSON body. The collector checks that the signed request is fresh (90-second window), verifies the per-node signature with a constant-time comparison, and stores the nonce in SQLite. Reusing the same signed request is rejected, including after a collector restart. The sender and collector clocks must remain synchronized; use normal operating-system time synchronization/NTP on both.
 
 The collector also enforces:
+
 - A maximum 64 KiB JSON request body.
 - A fixed target-to-host allowlist; arbitrary hosts and IP destinations are rejected.
 - Timezone-aware measurement timestamps, limited to 15 minutes old and 2 minutes in the future.
