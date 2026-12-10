@@ -41,8 +41,8 @@ discord-api-trace watch
 # Explicit interval; minimum 15 seconds
 discord-api-trace watch --interval 30
 
-# Continuous 1-second TCP-connect RTT to the public Discord Gateway edge
-# TCP handshake RTT (not ICMP); runs until Ctrl+C
+# Continuous 1-second live ping to the public Discord Gateway edge
+# Windows: true ICMP Echo first, with labelled TCP/443 fallback; other platforms use TCP fallback
 discord-api-trace ping
 
 # Select a service edge, run ten samples, or stream JSON lines
@@ -92,7 +92,7 @@ The Gateway check is intentionally read-only. It records direct TCP/443 connect 
 
 Discord's official Statuspage publishes service components and grouped Voice-region components such as Atlanta, Brazil, Frankfurt, Hong Kong, India, Japan, Rotterdam, Singapore, South Africa, South Korea, Sydney and US regions. Discord API Trace discovers these components dynamically from the official response; it does not hard-code a frozen region list.
 
-Those regional states are **Discord-reported status**, not direct measurements from each region. DNS answers, direct TCP connect RTT, TLS details, HTTP response codes and WebSocket Ping/Pong RTT are measured from the machine where Discord API Trace runs. The `ping` command defaults to one direct TCP/443 connect sample per second; choose `--target gateway|api|web|cdn|media|invites|status|docs|all`, `--count N`, and `--json` for JSON-lines output. TCP connect RTT is not an ICMP Echo measurement. A single PC cannot independently measure RTT from every Discord point of presence. To obtain genuine multi-vantage latency, run separate agents on remote machines in those regions and aggregate their samples.
+Those regional states are **Discord-reported status**, not direct measurements from each region. DNS answers, direct TCP connect RTT, TLS details, HTTP response codes and WebSocket Ping/Pong RTT are measured from the machine where Discord API Trace runs. The `ping` command defaults to one real ICMP Echo sample per second on Windows, falling back transparently to a clearly labelled direct TCP/443 handshake when ICMP is unavailable. On Linux/macOS, this release uses direct TCP/443 because native ICMP support is not implemented there. Choose `--target gateway|api|web|cdn|media|invites|status|docs|all`, `--count N`, and `--json` for JSON-lines output. TCP fallback RTT is explicitly labelled and is not an ICMP Echo measurement. A single PC cannot independently measure RTT from every Discord point of presence. To obtain genuine multi-vantage latency, run separate agents on remote machines in those regions and aggregate their samples.
 
 ### Results and history
 
@@ -108,7 +108,7 @@ Each sample records:
 - HTTP status classification, response-size truncation, redirect chain, safe request metadata and parsed Retry-After/rate-limit remaining values.
 - State transitions, outage/recovery events and a bounded rolling history.
 
-`ping` produces continuous live TCP-connect RTT samples independently of `watch`. `status` calculates sample availability and p50/p95 for request latency, direct TCP-connect RTT, packet loss and Gateway Ping/Pong RTT over retained telemetry samples. `metrics` exports the latest state and those rollups in Prometheus text format. `doctor` checks the local Python runtime, state read/write access, DNS and proxy configuration; it reports proxy schemes/bypass decisions only and never prints proxy URLs or credentials. These are sample-based measurements from the monitor's own network path, not Discord's internal metrics.
+`ping` produces continuous live ICMP Echo RTT samples on Windows when available, with explicit TCP-connect fallback; Linux/macOS use the labelled TCP path. Ping rolling statistics are in-memory for that command session, independently of `watch`. `status` calculates sample availability and p50/p95 for request latency, direct TCP-connect RTT, packet loss and Gateway Ping/Pong RTT over retained telemetry samples. `metrics` exports the latest state and those rollups in Prometheus text format. `doctor` checks the local Python runtime, state read/write access, DNS and proxy configuration; it reports proxy schemes/bypass decisions only and never prints proxy URLs or credentials. These are sample-based measurements from the monitor's own network path, not Discord's internal metrics.
 
 ## Public API change tracking
 
@@ -127,11 +127,11 @@ It monitors:
 | [Stable OpenAPI document](https://github.com/discord/discord-api-spec/blob/main/specs/openapi.json) | Fingerprints stable HTTP operations and reusable schema components |
 | [Preview OpenAPI document](https://github.com/discord/discord-api-spec/blob/main/specs/openapi_preview.json) | Independently tracks preview operations and components |
 
-Use `scan` for published API changes. Use `trace` or `watch` for live service telemetry. They share the same local event history but have separate baselines and schedules.
+Use `scan` for published API changes. Use `trace` or `watch` for full service telemetry. Use `ping` for continuous, one-second edge latency samples. They share the same local event history but have separate baselines and schedules.
 
 ## State, safety and diagnostics
 
-The v0.3.0 state schema is version 4. Older v1/v2/v3 state files migrate additively. A cross-process lock plus merge-safe atomic writes protect the shared state when `scan` and `watch` run at the same time; scanner baselines, telemetry samples and event history are retained independently.
+The v0.4.0 state schema is version 4. Older v1/v2/v3 state files migrate additively. A cross-process lock plus merge-safe atomic writes protect the shared state when `scan` and `watch` run at the same time; scanner baselines, telemetry samples and event history are retained independently.
 
 HTTP bodies have per-target size caps, and JSON endpoints reject truncated or malformed payloads instead of parsing partial data. HTTP 429 responses are labelled as rate-limited with Retry-After details. Optional incident-history feeds refresh every five minutes; failed refreshes back off for at least 60 seconds and do not mark Discord's live service health as degraded.
 
