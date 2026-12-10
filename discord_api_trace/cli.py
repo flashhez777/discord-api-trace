@@ -22,6 +22,8 @@ from urllib.request import getproxies, proxy_bypass
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from rich.console import Console
 from rich.table import Table
 
@@ -501,6 +503,7 @@ def cmd_ping(args: argparse.Namespace) -> int:
                             region=agent_config.get("region"),
                             secret=agent_config["secret"],
                             timeout=agent_config.get("timeout", 5.0),
+                            client=agent_config.get("client"),
                         )
                         record["collector"] = {
                             "status": "accepted",
@@ -582,7 +585,11 @@ def cmd_agent(args: argparse.Namespace) -> int:
         "secret": secret,
         "timeout": args.upload_timeout,
     }
-    return cmd_ping(args)
+    # Keep one HTTP client alive for the agent process so repeated uploads
+    # reuse HTTPS/TCP connections instead of handshaking on every sample.
+    with httpx.Client(timeout=args.upload_timeout, follow_redirects=False) as client:
+        args.agent_config["client"] = client
+        return cmd_ping(args)
 
 
 def cmd_collect(args: argparse.Namespace) -> int:
