@@ -54,13 +54,24 @@ def status_payload(*, indicator="none", api_status="operational", incident=False
     }
 
 
+class FakePingWaiter:
+    def wait(self, timeout=None):
+        assert timeout == 3
+        return True
+
+
 class FakeGateway:
     def __init__(self):
         self.closed = False
+        self.ping_calls = 0
 
     def recv(self, timeout=None):
         assert timeout == 10
         return json.dumps({"op": 10, "d": {"heartbeat_interval": 45000}})
+
+    def ping(self):
+        self.ping_calls += 1
+        return FakePingWaiter()
 
     def close(self, code=1000, reason=""):
         self.closed = True
@@ -124,6 +135,8 @@ def test_trace_saves_live_baseline_and_gateway_hello_without_identifying(tmp_pat
     assert gateway_result["status"] == "up"
     assert gateway_result["hello_received"] is True
     assert gateway_result["heartbeat_interval_ms"] == 45000
+    assert gateway_result["ping_rtt_ms"] is not None
+    assert gateway.ping_calls == 1
     assert "v=10" in observed["uri"]
     assert "encoding=json" in observed["uri"]
     assert observed["kwargs"]["compression"] is None
@@ -604,3 +617,23 @@ def test_resolved_incident_is_logged_once_with_final_state(tmp_path):
     assert incident_events[0]["type"] == "status_incident_history"
     assert incident_events[0]["record"]["status"] == "resolved"
     assert "no longer listed" not in incident_events[0]["title"]
+
+
+def test_gateway_ping_failure_does_not_erase_a_successful_hello():
+    class PingTimeoutGateway(FakeGateway):
+        def ping(self):
+            class TimedOut:
+                def wait(self, timeout=None):
+                    return False
+            return TimedOut()
+
+    result = __import__("discord_api_trace.telemetry", fromlist=["_probe_gateway"])._probe_gateway(
+        "wss://gateway.discord.gg/",
+        fake_resolver,
+        lambda *_args, **_kwargs: PingTimeoutGateway(),
+    )
+
+    assert result["status"] == "up"
+    assert result["hello_received"] is True
+    assert result["ping_rtt_ms"] is None
+    assert result["ping_error"] == "Gateway Ping/Pong did not complete within 3 seconds"
