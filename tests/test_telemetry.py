@@ -260,3 +260,10 @@ def test_trace_records_incident_and_component_removal_transitions(tmp_path):
     ]
     assert any("no longer listed" in item["title"] for item in transitions)
     assert any(item["type"] == "status_component_removed" for item in transitions)
+
+
+def test_unknown_official_status_is_not_reported_as_operational():
+    status = parse_status_summary(status_payload())
+    status["status"]["indicator"] = "unknown"
+
+    assert _overall_status([], status) == "unknown"
