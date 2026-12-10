@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import platform
+import sqlite3
 import sys
 import tempfile
 import time
@@ -601,7 +602,7 @@ def cmd_collect(args: argparse.Namespace) -> int:
             build_collector_handler(keys, store),
         )
         server.daemon_threads = True
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, sqlite3.Error) as exc:
         stderr_console.print(f"[red]Cannot start vantage collector:[/red] {exc}")
         return 2
 
@@ -1016,7 +1017,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     collect_parser.add_argument("--key-file", type=Path, required=True, help="JSON file mapping node IDs to unique HMAC secrets")
     collect_parser.add_argument("--port", type=int, default=8787, help="Local collector port (default: 8787)")
-    collect_parser.add_argument("--max-samples", type=int, default=50000, help="Maximum retained remote samples (default: 50000)")
+    collect_parser.add_argument("--max-samples", type=int, default=500000, help="Maximum retained remote samples (default: 500000)")
     collect_parser.set_defaults(func=cmd_collect)
 
     vantages_parser = subparsers.add_parser(
@@ -1084,7 +1085,7 @@ def main(argv: list[str] | None = None) -> int:
         logger.debug("Persistent log file: %s", log_file or "disabled")
         logger.debug("GitHub token configured for publication scanner: %s", bool(os.environ.get("GITHUB_TOKEN")))
         return int(args.func(args))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, sqlite3.Error) as exc:
         console.print(f"[red]Fatal error:[/red] {exc}")
         logger.exception("Fatal CLI error")
         return 1
