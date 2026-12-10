@@ -569,8 +569,8 @@ class VantageStore:
                             SELECT id FROM samples ORDER BY id DESC LIMIT ?
                         )
                         """,
-                    (self.max_samples,),
-                )
+                        (self.max_samples,),
+                    )
                 connection.execute(
                     """
                     INSERT INTO store_meta (key, value) VALUES ('max_samples', ?)
