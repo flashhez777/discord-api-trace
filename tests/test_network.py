@@ -159,6 +159,7 @@ def test_icmp_probe_supports_ipv6_when_sender_is_available():
     result = probe_icmp_echo(
         "gateway.discord.gg",
         addresses=["2001:db8::5"],
+        samples=1,
         sender=lambda address, _timeout: 10.0 if address == "2001:db8::5" else 0.0,
     )
 
@@ -215,7 +216,7 @@ def test_ping_command_arguments_are_platform_and_address_family_aware():
         "ping", "-n", "1", "-w", "1500", "203.0.113.5"
     ]
     assert _ping_command_args("2001:db8::5", 1.5, platform_name="linux") == [
-        "ping", "-6", "-n", "-c", "1", "-W", "2", "2001:db8::5"
+        "ping", "-6", "-n", "-c", "1", "-W", "2", "-w", "3", "2001:db8::5"
     ]
     assert _ping_command_args("2001:db8::5", 1.5, platform_name="darwin") == [
         "ping6", "-n", "-c", "1", "-W", "1500", "2001:db8::5"
@@ -243,3 +244,11 @@ def test_system_ping_echo_uses_measured_time_from_command_output():
     assert calls[0][0][0] == "ping"
     assert calls[0][1]["capture_output"] is True
     assert calls[0][1]["text"] is True
+
+
+
+def test_adjacent_jitter_does_not_span_a_lost_icmp_sample():
+    from discord_api_trace.network import _adjacent_jitter
+
+    assert _adjacent_jitter([10.0, None, 40.0, 42.0]) == 2.0
+    assert _adjacent_jitter([None, None]) is None
