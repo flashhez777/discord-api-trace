@@ -267,3 +267,89 @@ def test_unknown_official_status_is_not_reported_as_operational():
     status["status"]["indicator"] = "unknown"
 
     assert _overall_status([], status) == "unknown"
+
+
+def test_gateway_url_is_cached_between_live_samples(tmp_path):
+    gateway_calls = 0
+
+    def handler(request):
+        nonlocal gateway_calls
+        if request.url.path == "/api/v10/gateway":
+            gateway_calls += 1
+            return httpx.Response(200, json={"url": "wss://gateway.discord.gg/"}, request=request)
+        if request.url.path == "/api/v2/summary.json":
+            return httpx.Response(200, json=status_payload(), request=request)
+        return httpx.Response(200, text="ok", request=request)
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    first = collect_telemetry(
+        str(tmp_path),
+        http_client=http,
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+    second = collect_telemetry(
+        str(tmp_path),
+        http_client=http,
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+
+    api_probe = next(item for item in second["probes"] if item["id"] == "discord-api")
+    assert gateway_calls == 1
+    assert api_probe["status"] == "cached"
+    assert api_probe["cached"] is True
+    assert second["overall"] == "operational"
+    assert first["probes"]
+    assert second["new_events"] == []
+
+
+def test_failed_cached_gateway_connection_refreshes_url_once(tmp_path):
+    gateway_calls = 0
+    websocket_calls = 0
+
+    def handler(request):
+        nonlocal gateway_calls
+        if request.url.path == "/api/v10/gateway":
+            gateway_calls += 1
+            path = "/gateway-v2/" if gateway_calls > 1 else "/"
+            return httpx.Response(
+                200,
+                json={"url": f"wss://gateway.discord.gg{path}"},
+                request=request,
+            )
+        if request.url.path == "/api/v2/summary.json":
+            return httpx.Response(200, json=status_payload(), request=request)
+        return httpx.Response(200, text="ok", request=request)
+
+    def connect(uri, **_kwargs):
+        nonlocal websocket_calls
+        websocket_calls += 1
+        if websocket_calls == 2:
+            raise OSError("cached Gateway URL connection failed")
+        return FakeGateway()
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    collect_telemetry(
+        str(tmp_path),
+        http_client=http,
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+    result = collect_telemetry(
+        str(tmp_path),
+        http_client=http,
+        websocket_connect=connect,
+        resolver=fake_resolver,
+    )
+
+    api_probe = next(item for item in result["probes"] if item["id"] == "discord-api")
+    gateway_probe = next(item for item in result["probes"] if item["id"] == "discord-gateway")
+    state = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+
+    assert gateway_calls == 2
+    assert websocket_calls == 3  # failed cached URL, then successful refreshed URL
+    assert api_probe["status"] == "up"
+    assert gateway_probe["status"] == "up"
+    assert state["gateway_url"] == "wss://gateway.discord.gg/gateway-v2/"
+    assert state["gateway_url_fetched_at"] == result["timestamp"]
