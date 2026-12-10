@@ -428,3 +428,29 @@ def test_send_measurement_reuses_a_supplied_httpx_client():
     assert len(client.calls) == 1
     assert client.calls[0][0] == "https://monitor.example.net/api/v1/samples"
     assert client.calls[0][1]["follow_redirects"] is False
+
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("transport", ["icmp_echo"], "transport"),
+        ("status", {"state": "up"}, "status"),
+        ("requested_mode", ["auto"], "requested_mode"),
+        ("rtt_ms", 10 ** 400, "RTT"),
+        ("sample_packet_loss_pct", 10 ** 400, "packet loss"),
+    ],
+)
+def test_upload_validation_rejects_malformed_types_and_numeric_overflow(field, value, message):
+    from discord_api_trace.vantage import normalize_upload
+
+    sample = sample_payload()
+    sample[field] = value
+    envelope = {
+        "node_id": "node-a",
+        "region": "Frankfurt",
+        "sample": sample,
+    }
+
+    with pytest.raises(ValueError, match=message):
+        normalize_upload(envelope, authenticated_node_id="node-a")
