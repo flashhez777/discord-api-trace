@@ -9,7 +9,7 @@ def test_prometheus_export_contains_probe_health_latency_and_availability():
             "probes": [
                 {"id": "discord-web", "status": "up", "latency_ms": 125.5},
                 {"id": "discord-api", "status": "cached", "latency_ms": None},
-                {"id": "discord-gateway", "status": "down", "latency_ms": 3000.0},
+                {"id": "discord-gateway", "status": "down", "latency_ms": 3000.0, "ping_rtt_ms": 42.5},
             ],
             "status_page": {
                 "status": {"indicator": "minor"},
@@ -39,6 +39,7 @@ def test_prometheus_export_contains_probe_health_latency_and_availability():
 
     assert 'discord_api_trace_probe_state{probe="discord-web",state="up"} 1' in output
     assert 'discord_api_trace_probe_latency_ms{probe="discord-web"} 125.5' in output
+    assert "discord_api_trace_gateway_ping_rtt_ms 42.5" in output
     assert 'discord_api_trace_probe_state{probe="discord-api",state="cached"} 1' in output
     assert 'discord_api_trace_statuspage_indicator{indicator="minor"} 1' in output
     assert 'discord_api_trace_statuspage_component_status{component_id="voice-fra",component_name="Frankfurt \\"Voice\\"",group="Voice",scope="region",status="partial_outage"} 0.25' in output
