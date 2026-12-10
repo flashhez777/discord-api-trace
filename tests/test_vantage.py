@@ -1,0 +1,289 @@
+import json
+import threading
+import time
+from datetime import datetime, timezone
+from http.server import ThreadingHTTPServer
+
+import httpx
+import pytest
+
+from discord_api_trace.vantage import (
+    AuthenticationError,
+    ReplayGuard,
+    VantageStore,
+    build_collector_handler,
+    load_agent_keys,
+    make_auth_headers,
+    send_measurement,
+    verify_auth,
+)
+
+
+SECRET = "a" * 64
+
+
+def sample_payload(*, timestamp=None, host="gateway.discord.gg", target="gateway"):
+    return {
+        "timestamp": timestamp or datetime.now(timezone.utc).isoformat(),
+        "sequence": 7,
+        "target": target,
+        "host": host,
+        "transport": "icmp_echo",
+        "status": "up",
+        "rtt_ms": 18.75,
+        "address": "203.0.113.5",
+        "sample_packet_loss_pct": 0.0,
+        "rolling": {"samples": 7, "avg_ms": 18.75, "jitter_ms": 1.5},
+    }
+
+
+def test_hmac_authentication_verifies_and_rejects_replayed_nonce():
+    now = 1_798_890_000.0
+    body = json.dumps(
+        {"node_id": "eu-frankfurt-1", "region": "Frankfurt", "sample": sample_payload()},
+        separators=(",", ":"),
+    ).encode()
+    headers = make_auth_headers(
+        "eu-frankfurt-1",
+        SECRET,
+        body,
+        now=now,
+        nonce="0123456789abcdef0123456789abcdef",
+    )
+    guard = ReplayGuard(clock=lambda: now)
+
+    assert verify_auth({"eu-frankfurt-1": SECRET}, headers, body, guard, now=now) == "eu-frankfurt-1"
+    with pytest.raises(AuthenticationError, match="replay"):
+        verify_auth({"eu-frankfurt-1": SECRET}, headers, body, guard, now=now)
+
+
+def test_hmac_authentication_rejects_stale_signatures():
+    now = 1_798_890_000.0
+    body = b'{"ok":true}'
+    headers = make_auth_headers("node-a", SECRET, body, now=now - 600)
+
+    with pytest.raises(AuthenticationError, match="timestamp"):
+        verify_auth(
+            {"node-a": SECRET},
+            headers,
+            body,
+            ReplayGuard(clock=lambda: now),
+            now=now,
+        )
+
+
+def test_authentication_rejects_unknown_nodes_and_tampered_bodies():
+    now = 1_798_890_000.0
+    body = b'{"value":1}'
+    headers = make_auth_headers("node-a", SECRET, body, now=now)
+
+    with pytest.raises(AuthenticationError, match="unknown"):
+        verify_auth({}, headers, body, ReplayGuard(clock=lambda: now), now=now)
+
+    with pytest.raises(AuthenticationError, match="signature"):
+        verify_auth(
+            {"node-a": SECRET},
+            headers,
+            b'{"value":2}',
+            ReplayGuard(clock=lambda: now),
+            now=now,
+        )
+
+
+@pytest.mark.parametrize(
+    ("target", "host"),
+    [
+        ("gateway", "gateway.discord.gg"),
+        ("api", "discord.com"),
+        ("web", "discord.com"),
+        ("cdn", "cdn.discordapp.com"),
+        ("media", "media.discordapp.net"),
+        ("invites", "discord.gg"),
+        ("status", "discordstatus.com"),
+        ("docs", "docs.discord.com"),
+    ],
+)
+def test_upload_validation_allows_only_expected_discord_edges(target, host):
+    from discord_api_trace.vantage import normalize_upload
+
+    envelope = {
+        "node_id": "node-a",
+        "region": "Frankfurt",
+        "sample": sample_payload(host=host, target=target),
+    }
+
+    result = normalize_upload(envelope, authenticated_node_id="node-a")
+
+    assert result["node_id"] == "node-a"
+    assert result["region"] == "Frankfurt"
+    assert result["target"] == target
+    assert result["host"] == host
+    assert result["transport"] == "icmp_echo"
+    assert result["rtt_ms"] == 18.75
+
+
+def test_upload_validation_rejects_host_mismatch_and_untrusted_destinations():
+    from discord_api_trace.vantage import normalize_upload
+
+    envelope = {
+        "node_id": "node-a",
+        "region": "Frankfurt",
+        "sample": sample_payload(host="169.254.169.254"),
+    }
+
+    with pytest.raises(ValueError, match="host"):
+        normalize_upload(envelope, authenticated_node_id="node-a")
+
+
+def test_upload_validation_rejects_invalid_rtt_and_naive_timestamps():
+    from discord_api_trace.vantage import normalize_upload
+
+    payload = {
+        "node_id": "node-a",
+        "region": "Frankfurt",
+        "sample": sample_payload(),
+    }
+    payload["sample"]["rtt_ms"] = float("nan")
+    with pytest.raises(ValueError, match="RTT"):
+        normalize_upload(payload, authenticated_node_id="node-a")
+
+    payload["sample"] = sample_payload(timestamp="2026-12-10T07:00:00")
+    with pytest.raises(ValueError, match="timezone"):
+        normalize_upload(payload, authenticated_node_id="node-a")
+
+
+def test_sqlite_vantage_store_bounds_retention_and_computes_per_node_rollups(tmp_path):
+    store = VantageStore(tmp_path / "vantages.sqlite3", max_samples=3)
+    now = datetime.now(timezone.utc)
+
+    for index, rtt in enumerate((10.0, 20.0, 30.0, 40.0)):
+        store.append_sample(
+            {
+                "node_id": "eu-1",
+                "region": "Frankfurt",
+                "timestamp": (now.replace(microsecond=0)).isoformat(),
+                "sequence": index + 1,
+                "target": "gateway",
+                "host": "gateway.discord.gg",
+                "transport": "icmp_echo",
+                "status": "up",
+                "rtt_ms": rtt,
+                "address": "203.0.113.5",
+                "packet_loss_pct": 0.0,
+            }
+        )
+
+    rows = store.list_samples(hours=24)
+    assert len(rows) == 3
+    assert {row["node_id"] for row in rows} == {"eu-1"}
+
+    summaries = store.summaries(hours=24)
+    assert len(summaries) == 1
+    summary = summaries[0]
+    assert summary["node_id"] == "eu-1"
+    assert summary["region"] == "Frankfurt"
+    assert summary["target"] == "gateway"
+    assert summary["samples"] == 3
+    assert summary["successful_samples"] == 3
+    assert summary["availability_pct"] == 100.0
+    assert summary["rtt_avg_ms"] == 30.0
+    assert summary["rtt_p50_ms"] == 30.0
+
+
+def test_send_measurement_requires_tls_for_non_loopback_collectors():
+    with pytest.raises(ValueError, match="HTTPS"):
+        send_measurement(
+            sample_payload(),
+            collector_url="http://collector.example.net",
+            node_id="node-a",
+            region="Frankfurt",
+            secret=SECRET,
+        )
+
+
+def test_collector_accepts_signed_agent_sample_and_persists_it(tmp_path):
+    store = VantageStore(tmp_path / "vantages.sqlite3")
+    handler = build_collector_handler({"node-a": SECRET}, store)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        response = send_measurement(
+            sample_payload(),
+            collector_url=f"http://127.0.0.1:{server.server_port}",
+            node_id="node-a",
+            region="Frankfurt",
+            secret=SECRET,
+        )
+        assert response["accepted"] is True
+        assert response["node_id"] == "node-a"
+
+        rows = store.list_samples(hours=24)
+        assert len(rows) == 1
+        assert rows[0]["node_id"] == "node-a"
+        assert rows[0]["region"] == "Frankfurt"
+        assert rows[0]["rtt_ms"] == 18.75
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_collector_rejects_replay_even_when_body_signature_is_valid(tmp_path):
+    store = VantageStore(tmp_path / "vantages.sqlite3")
+    handler = build_collector_handler({"node-a": SECRET}, store)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        envelope = {
+            "node_id": "node-a",
+            "region": "Frankfurt",
+            "sample": sample_payload(),
+        }
+        body = json.dumps(envelope, separators=(",", ":")).encode()
+        headers = make_auth_headers(
+            "node-a",
+            SECRET,
+            body,
+            nonce="abcdef0123456789abcdef0123456789",
+        )
+        headers["Content-Type"] = "application/json"
+
+        first = httpx.post(
+            f"http://127.0.0.1:{server.server_port}/api/v1/samples",
+            content=body,
+            headers=headers,
+        )
+        second = httpx.post(
+            f"http://127.0.0.1:{server.server_port}/api/v1/samples",
+            content=body,
+            headers=headers,
+        )
+
+        assert first.status_code == 201
+        assert second.status_code == 401
+        assert "replay" in second.text.lower()
+        assert len(store.list_samples(hours=24)) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_agent_key_file_requires_strong_per_node_secrets(tmp_path):
+    path = tmp_path / "agent-keys.json"
+    path.write_text(json.dumps({"node-a": "too-short"}), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="32"):
+        load_agent_keys(path)
+
+
+def test_agent_key_file_loads_multiple_nodes(tmp_path):
+    path = tmp_path / "agent-keys.json"
+    path.write_text(
+        json.dumps({"node-a": SECRET, "node-b": "b" * 64}),
+        encoding="utf-8",
+    )
+
+    assert load_agent_keys(path) == {"node-a": SECRET, "node-b": "b" * 64}
