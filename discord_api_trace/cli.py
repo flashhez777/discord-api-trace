@@ -445,7 +445,7 @@ def cmd_ping(args: argparse.Namespace) -> int:
                 # A DNS miss is not a TCP packet-loss sample. Only append when
                 # a socket attempt was actually made; a failed connection is
                 # represented by None and counts toward the rolling loss.
-                transport = str(result.get("transport", "unknown"))
+                transport = str(result.get("transport", "direct_tcp_connect"))
                 history_key = f"{label}:{transport}"
                 if result.get("attempts", 0) > 0:
                     histories[history_key].append(float(rtt) if rtt is not None else None)
@@ -468,7 +468,7 @@ def cmd_ping(args: argparse.Namespace) -> int:
                     "fallback_attempts": result.get("fallback_attempts", 0),
                     "fallback_errors": result.get("fallback_errors", []),
                     "sample_packet_loss_pct": result.get("packet_loss_pct"),
-                    "icmp": icmp_result,
+                    "icmp": icmp_result if transport != "icmp_echo" else None,
                     "icmp_fallback_reason": result.get("icmp_fallback_reason"),
                     "dns": {
                         "addresses": addresses,
