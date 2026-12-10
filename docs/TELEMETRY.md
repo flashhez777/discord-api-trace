@@ -4,7 +4,7 @@
 
 - `trace` collects one live sample and exits.
 - `watch` repeats full service telemetry samples (default 30 seconds; minimum 15 seconds), using a start-to-start cadence.
-- `ping` continuously samples a selected public Discord service edge (default: Gateway, one sample per second). On Windows, `auto` mode uses native IPv4 ICMP Echo first and falls back to direct TCP/443 when ICMP is unavailable; Linux/macOS use the explicitly labelled TCP fallback in this release. `--mode icmp` requires ICMP, while `--mode tcp` forces TCP. `--target all` samples supported hosts in parallel, `--count N` stops after N rounds, and `--json` emits JSON lines.
+- `ping` continuously samples a selected public Discord service edge (default: Gateway, one sample per second). Windows IPv4 uses native IP Helper ICMP; Windows IPv6 and Linux/macOS use the platform `ping` utility. In `auto` mode, unavailable or blocked ICMP falls back to a clearly labelled direct TCP/443 handshake. `--mode icmp` requires ICMP, while `--mode tcp` forces TCP. `--target all` samples supported hosts in parallel, `--count N` stops after N rounds, and `--json` emits JSON lines.
 - `status` renders the last sample and computes sample-based local availability and p50/p95 latency.
 - `history` renders persisted incident, component, service-probe and publication events.
 - `metrics` exports the latest state and rolling local metrics in Prometheus text format.
@@ -44,7 +44,7 @@ The live sampler probes the public web, REST, developer docs, CDN, media and inv
 | Gateway Hello wait | Local machine | Time spent waiting for the initial Hello after the WebSocket connect call completed |
 | Gateway connect-to-Hello duration | Local machine | Connect duration plus Hello wait; excludes DNS, the separately sampled TCP probe and the following Ping/Pong sample |
 | Gateway WebSocket Ping/Pong RTT | Local machine | Time for one WebSocket Ping control frame and its matching Pong response |
-| Continuous `ping` RTT | Local machine / direct TCP socket | Once-per-interval TCP connect handshake to the chosen public Discord edge; rolling min/average/median/max/jitter and failed-sample percentage |
+| Continuous `ping` RTT | Local machine / ICMP Echo or direct TCP socket | Once-per-interval ICMP Echo reply when available, otherwise a distinctly labelled TCP/443 handshake; rolling min/average/median/max/jitter and failed-sample percentage |
 | Gateway URL | Local state cache | Reused between samples; refreshed only after a failed Gateway connection |
 | Voice-region state | Discord Statuspage | State Discord publishes for each component under its Voice group |
 | Incident and maintenance history | Discord Statuspage | Recent public incidents, resolved states, maintenance records and recent public updates |
