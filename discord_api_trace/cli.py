@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import os
 import platform
 import sys
@@ -27,7 +28,7 @@ from .logging_config import configure_logging
 from .metrics import render_prometheus
 from .network import probe_tcp_connect
 from .state import StateStore
-from .telemetry import collect_telemetry, resolve_host, summarize_history
+from .telemetry import _gateway_uri, collect_telemetry, resolve_host, summarize_history
 from .tracker import scan
 
 console = Console()
@@ -336,27 +337,33 @@ def _ping_target_hosts(target: str, data_dir: Path) -> dict[str, str]:
         try:
             state = StateStore(data_dir / "state.json").load()
             cached_url = state.get("gateway_url")
-            host = urlsplit(str(cached_url or "")).hostname
-            if host and (host == "discord.gg" or host.endswith(".discord.gg")):
-                targets["gateway"] = host
+            if isinstance(cached_url, str):
+                try:
+                    validated_url = _gateway_uri(cached_url)
+                    host = urlsplit(validated_url).hostname
+                    if host:
+                        targets["gateway"] = host
+                except ValueError:
+                    logger.warning("Ignoring invalid cached Gateway URL in ping target selection")
         except (OSError, ValueError):
             logger.debug("Could not read cached Gateway URL; using the documented public host")
 
     if target == "all":
-        return targets
+        # The REST API and Web probes share discord.com; sample that edge once.
+        return {label: host for label, host in targets.items() if label != "api"}
     return {target: targets[target]}
 
 
 def cmd_ping(args: argparse.Namespace) -> int:
     """Continuously sample direct TCP-connect RTT to actual Discord edge hosts."""
-    if args.interval < 0.25:
-        stderr_console.print("[red]Ping interval must be at least 0.25 seconds.[/red]")
+    if not math.isfinite(args.interval) or args.interval < 0.25:
+        stderr_console.print("[red]Ping interval must be finite and at least 0.25 seconds.[/red]")
         return 2
     if args.count < 0:
         stderr_console.print("[red]Ping count cannot be negative.[/red]")
         return 2
-    if args.timeout <= 0:
-        stderr_console.print("[red]TCP connect timeout must be positive.[/red]")
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        stderr_console.print("[red]TCP connect timeout must be finite and positive.[/red]")
         return 2
 
     targets = _ping_target_hosts(args.target, args.data_dir)
@@ -511,8 +518,11 @@ def cmd_status(args: argparse.Namespace) -> int:
         table.add_column("Samples", justify="right")
         table.add_column("Up", justify="right")
         table.add_column("Availability", justify="right")
-        table.add_column("p50", justify="right")
-        table.add_column("p95", justify="right")
+        table.add_column("HTTP p50", justify="right")
+        table.add_column("HTTP p95", justify="right")
+        table.add_column("TCP p50", justify="right")
+        table.add_column("TCP loss", justify="right")
+        table.add_column("Gateway WS p50", justify="right")
         for probe_id, values in rollups.items():
             table.add_row(
                 probe_id,
@@ -521,6 +531,13 @@ def cmd_status(args: argparse.Namespace) -> int:
                 f"{values['availability_pct']:.2f}%",
                 _latency(values["latency_ms_p50"]),
                 _latency(values["latency_ms_p95"]),
+                _latency(values.get("tcp_connect_ms_p50")),
+                (
+                    f"{values['tcp_packet_loss_pct_avg']:.2f}%"
+                    if isinstance(values.get("tcp_packet_loss_pct_avg"), (int, float))
+                    else "—"
+                ),
+                _latency(values.get("ping_rtt_ms_p50")),
             )
         console.print(table)
 
