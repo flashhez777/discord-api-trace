@@ -457,7 +457,7 @@ def cmd_ping(args: argparse.Namespace) -> int:
                     "sequence": sequence,
                     "target": label,
                     "host": host,
-                    "port": 443,
+                    "port": 443 if transport == "direct_tcp_connect" else None,
                     "requested_mode": args.mode,
                     "transport": transport,
                     "measurement_scope": "local_vantage",
