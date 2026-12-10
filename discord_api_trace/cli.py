@@ -447,7 +447,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         },
         "network": {
             "proxy_schemes_configured": proxy_schemes,
-            "discord_proxy_bypass": bypass,
+            "discord_proxy_bypass": bypass.get("discord.com", False),
+            "proxy_bypass_by_host": bypass,
             "proxy_note": (
                 "Only proxy schemes and bypass decisions are shown. Proxy URLs and "
                 "credentials are deliberately omitted."
