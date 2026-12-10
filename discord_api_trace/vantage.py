@@ -20,6 +20,7 @@ import sqlite3
 import threading
 import time
 from collections import defaultdict
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -457,7 +458,7 @@ class VantageStore:
         return connection
 
     def _initialize(self) -> None:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             connection.execute("PRAGMA journal_mode=WAL")
             connection.execute("PRAGMA synchronous=NORMAL")
             connection.execute(
@@ -495,7 +496,7 @@ class VantageStore:
             raise ValueError("normalized sample is missing required fields")
         rtt = sample.get("rtt_ms")
         packet_loss = sample.get("packet_loss_pct")
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 cursor = connection.execute(
@@ -559,7 +560,7 @@ class VantageStore:
             "FROM samples WHERE " + " AND ".join(clauses) +
             " ORDER BY timestamp DESC, id DESC LIMIT ?"
         )
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             rows = connection.execute(query, parameters).fetchall()
         return [dict(row) for row in rows]
 
