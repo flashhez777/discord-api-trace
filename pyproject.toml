@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "discord-api-trace"
-version = "0.0.1"
-description = "Track public Discord API changelog, developer documentation, and OpenAPI specification changes."
+version = "0.1.0"
+description = "Monitor Discord's public changelog, documentation, and OpenAPI changes."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }

@@ -14,6 +14,7 @@ class ChangelogUpdate:
     description: str
     tags: tuple[str, ...]
     url: str
+    published_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)

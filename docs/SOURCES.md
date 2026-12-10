@@ -1,42 +1,63 @@
 # Source policy
 
-Discord API Trace v0.0.0 starts with a small first-party source set. It prefers upstream-maintained sources over third-party mirrors and treats source types according to their documented authority.
+Discord API Trace is a public-source monitor. It prefers upstream-maintained Discord sources and keeps each source's authority and stability level explicit.
 
-## Primary sources
+## Primary Discord sources
 
-1. **Discord Developer Changelog** — <https://docs.discord.com/developers/change-log> and its source file at <https://raw.githubusercontent.com/discord/discord-api-docs/main/developers/change-log.mdx>. This is the human-readable record for announced platform and API changes.
-1. **Discord Developer Documentation repository** — <https://github.com/discord/discord-api-docs>. This repository describes the public Developer Platform intended for third-party developers. Its commit history is broader than API behavior alone, so a repository commit is surfaced as a documentation change, not automatically labeled as a breaking API change.
+1. **Discord Developer Changelog** — <https://docs.discord.com/developers/change-log> and its published MDX source at <https://raw.githubusercontent.com/discord/discord-api-docs/main/developers/change-log.mdx>. The parser extracts Discord's structured \`<Update>\` entries and treats them as official announcements.
+2. **Discord Developer Documentation repository** — <https://github.com/discord/discord-api-docs>. The monitor reads the 100 newest commits and uses GitHub's compare endpoint to enumerate changed file paths when the previous head is still within the returned history window. This is official documentation history, but individual changes can be editorial, example-only, or behavioral.
 
-## Secondary source
+## Structural API signals
 
-1. **Discord API OpenAPI specification** — <https://github.com/discord/discord-api-spec>. This helps detect structural changes in documented REST operations and schemas. Discord calls it a public preview and says that the docs take precedence when the two disagree. A spec update by itself is not proof that an endpoint is live or supported in production.
+The official <https://github.com/discord/discord-api-spec> repository contains two OpenAPI 3.1 documents:
 
-## Additional sources for manual investigation
+| File | Project source ID | Interpretation |
+|---|---|---|
+| <https://raw.githubusercontent.com/discord/discord-api-spec/main/specs/openapi.json> | \`discord-api-spec-stable\` | Standard specification describing the stable, public API surface |
+| <https://raw.githubusercontent.com/discord/discord-api-spec/main/specs/openapi_preview.json> | \`discord-api-spec-preview\` | Preview specification containing unstable and/or experimental API features |
 
-- Official API reference: <https://docs.discord.com/developers/reference>
-- REST rate limits: <https://docs.discord.com/developers/topics/rate-limits>
-- Gateway: <https://docs.discord.com/developers/events/gateway>
-- Gateway events: <https://docs.discord.com/developers/events/gateway-events>
-- OAuth2: <https://docs.discord.com/developers/topics/oauth2>
-- Interactions: <https://docs.discord.com/developers/interactions/receiving-and-responding>
-- Permissions: <https://docs.discord.com/developers/topics/permissions>
-- Discord developer docs repository: <https://github.com/discord/discord-api-docs>
-- Discord OpenAPI spec repository: <https://github.com/discord/discord-api-spec>
+Discord describes the OpenAPI repository as a public preview, says it can change without notice, and explicitly directs developers to follow the official docs when the spec disagrees. Therefore:
+
+- Stable and preview documents have separate baselines and event source IDs.
+- The monitor fingerprints operations and component definitions; it does not treat the preview document as a stable production contract.
+- A structural diff is evidence that the published spec changed, not proof that the endpoint has shipped or that every client experiences the change.
+- Removal-based \`potentially-breaking\` classifications are heuristics that prioritize human review. They are not a full OpenAPI semantic compatibility check.
 
 ## Source confidence labels
 
 | Label | Meaning |
 |---|---|
-| `primary` | A statement or change published in Discord's official changelog or docs. |
-| `documentation-history` | A commit to Discord's docs repository; the diff still needs review to determine behavioral impact. |
-| `spec-preview` | A commit to Discord's preview OpenAPI specification; it may be incomplete or inconsistent with the docs. |
-| `community` | Third-party commentary, wrapper libraries, issue discussions, or examples. Not currently polled automatically. |
+| \`primary-announcement\` | An entry in Discord's official Developer Changelog. |
+| \`official-docs-history\` | A commit or changed file in Discord's official developer-docs repository. Inspect the diff to determine behavioral impact. |
+| \`stable-spec-structure\` | An operation or component change in the standard OpenAPI document. Treat as a structural signal and verify against the docs. |
+| \`preview-spec-structure\` | An operation or component change in the preview OpenAPI document. Experimental; do not assume production availability. |
+| \`community\` | Third-party commentary, wrapper libraries, issue discussions, and examples. These are not automatically polled or treated as authority. |
 
-## What the tracker does not collect
+## API request behavior
 
-- No user tokens, bot tokens, cookies, browser profiles, or local Discord client files.
-- No private or internal Discord endpoints.
-- No automated probing of endpoints or permissions.
-- No third-party pages as authoritative descriptions of Discord behavior.
+- Requests are unauthenticated by default and only read public changelog, repository, and specification resources.
+- An optional \`GITHUB_TOKEN\` environment variable is sent only to \`api.github.com\`. It is not sent to Discord or raw-content hosts and is not included in application logs.
+- Conditional GETs use upstream ETags and \`Last-Modified\` values when available.
+- GitHub commit feeds request up to 100 commits. A compare request is made only when the documentation repository head changes and the previous head remains in the returned commit window.
+- Explicit short \`Retry-After\` delays are honored within a configured bound. Long delays and primary rate-limit exhaustion are reported rather than silently retried.
+- The monitor does not call Discord's authenticated REST API or Gateway, and does not probe private or undocumented endpoints.
 
-The tool performs unauthenticated GET requests to public documentation and public GitHub APIs. It does not call Discord's authenticated REST or Gateway APIs.
+## Data handling
+
+The local state file stores scan timestamps, per-source validators and repository heads, parsed OpenAPI fingerprints, source health, and a bounded event history. It does not store raw bot tokens, OAuth credentials, Discord user data, or full OpenAPI response documents.
+
+Default state and log locations on Windows:
+
+- State: \`%LOCALAPPDATA%\\discord-api-trace\\state.json\`
+- Monitor logs: \`%LOCALAPPDATA%\\discord-api-trace\\logs\\monitor.log\`
+- Installer logs: \`%LOCALAPPDATA%\\discord-api-trace\\logs\\installer-*.log\`
+
+The state directory can be changed with \`DISCORD_API_TRACE_DATA\`. The monitor log location can be overridden with \`--log-file\`, or disabled with \`--no-log-file\`.
+
+## Primary references
+
+- [Discord API Reference](https://docs.discord.com/developers/reference)
+- [Discord Developer Changelog](https://docs.discord.com/developers/change-log)
+- [Discord official developer docs source](https://github.com/discord/discord-api-docs)
+- [Discord OpenAPI specification and caveats](https://github.com/discord/discord-api-spec#readme)
+- [GitHub REST API rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)

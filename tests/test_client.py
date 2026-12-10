@@ -20,6 +20,21 @@ def test_client_sends_conditional_headers_and_returns_304():
     assert seen["if-none-match"] == '"old-etag"'
 
 
+def test_github_token_is_only_sent_to_api_github_com():
+    seen = {}
+
+    def handler(request):
+        seen[request.url.host] = request.headers.get("Authorization")
+        return httpx.Response(200, json={"ok": True})
+
+    with ApiClient(github_token="test-secret", transport=httpx.MockTransport(handler)) as client:
+        client.get_json("https://api.github.com/repos/discord/discord-api-docs")
+        client.get_json("https://raw.githubusercontent.com/discord/discord-api-docs/main/file.json")
+
+    assert seen["api.github.com"] == "Bearer test-secret"
+    assert seen["raw.githubusercontent.com"] is None
+
+
 def test_client_surfaces_github_rate_limit_without_retrying():
     calls = 0
 
@@ -30,7 +45,7 @@ def test_client_surfaces_github_rate_limit_without_retrying():
 
     with ApiClient(transport=httpx.MockTransport(handler)) as client:
         with pytest.raises(SourceError, match="rate limit reached"):
-            client.get("https://api.github.com/repos/example/example/commits")
+            client.get("https://api.github.com/repos/example/example")
 
     assert calls == 1
 
@@ -50,3 +65,31 @@ def test_client_retries_transient_server_error():
 
     assert result == "ok"
     assert calls == 2
+
+
+def test_client_respects_short_retry_after_on_429():
+    calls = 0
+
+    def handler(_request):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(429, headers={"Retry-After": "0.001"})
+        return httpx.Response(200, json={"ok": True})
+
+    with ApiClient(retries=1, transport=httpx.MockTransport(handler)) as client:
+        payload = client.get_json("https://example.test/api")[0]
+
+    assert payload == {"ok": True}
+    assert calls == 2
+
+
+def test_client_rejects_invalid_json():
+    with ApiClient(transport=httpx.MockTransport(lambda _request: httpx.Response(200, text="not json"))) as client:
+        with pytest.raises(SourceError, match="not valid JSON"):
+            client.get_json("https://example.test/api")
+
+
+def test_client_validates_retry_configuration():
+    with pytest.raises(ValueError, match="retries"):
+        ApiClient(retries=-1)
