@@ -5,6 +5,7 @@ import pytest
 
 from discord_api_trace.telemetry import (
     _gateway_uri,
+    _overall_status,
     collect_telemetry,
     parse_status_summary,
     summarize_history,
@@ -210,3 +211,12 @@ def test_api_probe_does_not_send_a_discord_token(tmp_path):
 
     assert auth_headers
     assert all(value is None for value in auth_headers)
+
+
+
+def test_official_voice_region_outage_affects_overall_health():
+    status = parse_status_summary(status_payload())
+    status["regions"][0]["status"] = "partial_outage"
+    status["components"][1]["status"] = "partial_outage"
+
+    assert _overall_status([], status) == "degraded"
