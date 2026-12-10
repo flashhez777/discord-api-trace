@@ -143,7 +143,7 @@ def test_trace_saves_live_baseline_and_gateway_hello_without_identifying(tmp_pat
     assert gateway.closed is True
 
     state = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
-    assert state["schema_version"] == 3
+    assert state["schema_version"] == 4
     assert len(state["telemetry_history"]) == 1
     assert state["status_page_snapshot"]["indicator"] == "none"
 
