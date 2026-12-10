@@ -36,6 +36,8 @@ def default_data_dir() -> Path:
     if os.name == "nt":
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         return Path(base) / "discord-api-trace"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "discord-api-trace"
     base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
     return Path(base) / "discord-api-trace"
 
