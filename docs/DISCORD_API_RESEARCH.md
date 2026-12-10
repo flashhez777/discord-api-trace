@@ -12,7 +12,7 @@ This document is a technical research index, not a promise that Discord's API be
 3. Discord's `discord-api-spec` repository contains a standard OpenAPI file and a separate preview file. The repository warns that the public preview may change without notice and directs developers to follow the docs when they disagree.
 4. Wrapper libraries, community posts, and issue threads can help find edge cases but are not authoritative statements of platform behavior.
 
-## Publication scanner behavior retained in version 0.3.0
+## Publication scanner behavior retained in version 0.4.0
 
 Discord API Trace performs read-only GET requests to public source material and stores compact local state.
 
@@ -31,16 +31,17 @@ The changelog/docs/OpenAPI scanner monitors public artifacts, not a complete Dis
 
 A history-gap warning is emitted when a saved documentation/spec commit head is outside the 100-commit fetch window. A source's validators and baseline advance only after that source fetch and parse succeeds.
 
-## Live telemetry behavior in version 0.3.0
+## Live telemetry behavior in version 0.4.0
 
 Live telemetry is separate from the publication scanner:
 
 - **Web/API:** Checks Discord Web and the documented unauthenticated Get Gateway REST endpoint.
-- **Gateway:** Opens the returned WSS URL, validates the Hello event (opcode 10) and heartbeat interval, measures one optional Ping/Pong RTT, and closes without sending Identify.
-- **Documentation/CDN/media/invites:** Measures local HTTPS/DNS/TLS reachability for the public Discord sites.
+- **Gateway:** Measures direct TCP/443 connection RTT to the returned Gateway host, times the WebSocket connect call separately from the Hello wait (opcode 10), validates the advertised heartbeat interval, measures one WebSocket Ping/Pong RTT, and closes without sending Identify.
+- **Documentation/CDN/media/invites:** Measures local HTTPS/DNS/TLS reachability for the public Discord sites and direct TCP/443 handshake RTT to the resolved service edge.
+- **Continuous ping:** Adds a `ping` command with a one-second default cadence, target selection (Gateway, REST host, Web, CDN, media proxy, invite edge, Statuspage, docs or all), optional finite count, JSON-lines output and rolling min/average/median/max/jitter/failed-sample statistics. The measurement is direct TCP connect RTT, not ICMP.
 - **Statuspage:** Reads the public Statuspage summary endpoint and dynamically enumerates status components, groups, Voice-region children, active incidents and upcoming maintenance. It also polls the documented incidents and scheduled-maintenance history endpoints every five minutes to retain resolved incidents and completed maintenance.
 - **Change detection:** Detects local probe transitions, Statuspage rollup/component transitions, and new or updated incident/maintenance entries.
-- **Metrics:** Stores the latest sample and a bounded rolling history; status reports local sample availability and p50/p95 latency for each probe. The metrics command exports Prometheus text-format metrics for the overall status, probes, component states and local historical statistics.
+- **Metrics:** Stores HTTP request latency, TTFB, body-download duration, direct TCP connect RTT and Gateway Ping/Pong RTT independently in rolling samples. Status reports p50/p95, packet-loss percentage and historical RTT. Prometheus exports the new network metrics.
 - **State:** Schema v4 stores telemetry, history-feed baselines, Gateway cache and scanner state. Cross-process locking and merge-safe atomic writes prevent concurrent scanner/telemetry processes from clobbering each other's changes.
 
 ### Reliability and diagnostics
@@ -51,7 +52,9 @@ The optional `doctor` command checks the local Python runtime, state read/write 
 
 ### Worldwide telemetry boundary
 
-Voice-region states come from Discord's own public Statuspage. DNS, HTTP, TLS and Gateway latency are measured from the machine running the monitor. A single PC cannot directly measure the latency of every Discord point of presence. Independent worldwide RTT measurement requires separate remote agents and a telemetry aggregation service; this release does not claim to provide that.
+Voice-region states come from Discord's own public Statuspage. DNS, direct TCP/443 connect RTT, HTTP timings, TLS and Gateway WebSocket Ping/Pong RTT are measured from the machine running the monitor. TCP connect RTT is not an ICMP Echo measurement and does not include application/server processing time.
+
+A single PC cannot directly measure the latency of every Discord point of presence. The public Statuspage component list does not expose a probeable host per voice region. A live voice endpoint is returned only after a voice-state update and is tied to a voice session identifier and temporary server token; connecting to it requires the voice protocol's Identify handshake. This monitor does not claim per-region voice-server RTT. Independent multi-vantage edge RTT requires agents in remote locations; genuine voice-region RTT would require a separately designed authenticated voice-session probe and explicit session lifecycle handling.
 
 The official Statuspage may lag an event and does not expose Discord's private internal metrics. A successful Gateway Hello confirms that the public handshake path is reachable, not that any particular bot can Identify, that privileged intents are enabled, or that guild event delivery works.
 
