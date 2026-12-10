@@ -111,6 +111,19 @@ def _parse_aware_timestamp(value: Any) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
+def _auth_message(node_id: str, timestamp: str, nonce: str, body: bytes) -> bytes:
+    """Bind the exact payload to the authenticated agent identity."""
+    return (
+        node_id.encode("ascii")
+        + b"\n"
+        + timestamp.encode("ascii")
+        + b"\n"
+        + nonce.encode("ascii")
+        + b"\n"
+        + body
+    )
+
+
 def make_auth_headers(
     node_id: str,
     secret: str,
@@ -128,7 +141,7 @@ def make_auth_headers(
     request_nonce = nonce or secrets.token_hex(16)
     if not _NONCE_RE.fullmatch(request_nonce):
         raise ValueError("nonce must contain 16-96 URL-safe characters")
-    signed = timestamp.encode("ascii") + b"\n" + request_nonce.encode("ascii") + b"\n" + body
+    signed = _auth_message(node, timestamp, request_nonce, body)
     signature = hmac.new(key, signed, hashlib.sha256).hexdigest()
     return {
         "Content-Type": "application/json",
@@ -220,7 +233,7 @@ def verify_auth(
         secret = _validate_secret(keys[node]).encode("utf-8")
     except ValueError as exc:
         raise AuthenticationError("agent key configuration is invalid") from exc
-    signed = timestamp_raw.encode("ascii") + b"\n" + nonce.encode("ascii") + b"\n" + body
+    signed = _auth_message(node, timestamp_raw, nonce, body)
     expected = hmac.new(secret, signed, hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected, signature.casefold()):
         raise AuthenticationError("HMAC signature did not match the request body")
@@ -257,6 +270,8 @@ def load_agent_keys(path: Path | str) -> dict[str, str]:
                 logger.warning("Agent key file permissions are broader than owner-only; use chmod 600")
         except OSError:
             pass
+    if len(set(keys.values())) != len(keys):
+        raise ValueError("Each agent must have a unique HMAC secret")
     return keys
 
 
@@ -832,6 +847,8 @@ def build_collector_handler(
         _validate_agent_id(node): _validate_secret(secret)
         for node, secret in keys.items()
     }
+    if len(set(normalized_keys.values())) != len(normalized_keys):
+        raise ValueError("Each agent must have a unique HMAC secret")
     replay_guard = SQLiteReplayGuard(store, clock=clock)
 
     class CollectorHandler(BaseHTTPRequestHandler):
