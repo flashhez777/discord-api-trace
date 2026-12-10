@@ -24,6 +24,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import httpx
 
 from . import __version__
+from .network import probe_tcp_connect
 from .state import StateStore
 
 logger = logging.getLogger("discord_api_trace.telemetry")
@@ -125,7 +126,7 @@ def resolve_host(host: str) -> tuple[list[str], float, str | None]:
     started = time.perf_counter()
     try:
         answers = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-        addresses = sorted({str(item[4][0]) for item in answers if item and item[4]})
+        addresses = list(dict.fromkeys(str(item[4][0]) for item in answers if item and item[4]))
         if not addresses:
             return [], round((time.perf_counter() - started) * 1000, 2), "No A/AAAA addresses returned"
         return addresses, round((time.perf_counter() - started) * 1000, 2), None
@@ -182,14 +183,45 @@ def _probe_http(
     parts = urlsplit(target.url)
     host = parts.hostname or ""
     addresses, dns_ms, dns_error = resolver(host)
-    started = time.perf_counter()
+
+    # Direct TCP connect probes are intentionally kept separate from the
+    # configured HTTP client's path (which may use a proxy). The history API
+    # shares the Statuspage host and is not sampled again on every watch tick.
+    if target.category == "status-history":
+        tcp_connect = {
+            "status": "skipped",
+            "transport": "direct_tcp_connect",
+            "host": host,
+            "port": parts.port or 443,
+            "attempts": 0,
+            "successes": 0,
+            "packet_loss_pct": None,
+            "samples_ms": [],
+            "avg_ms": None,
+            "error": "Shared Statuspage host was measured by the summary probe",
+        }
+    else:
+        tcp_connect = probe_tcp_connect(
+            host,
+            addresses=addresses,
+            port=parts.port or 443,
+            samples=3,
+            timeout=1.5,
+        )
+
+    request_started = time.perf_counter()
     payload: dict[str, Any] | None = None
     body = bytearray()
     body_truncated = False
+    ttfb_ms: float | None = None
+    download_ms: float | None = None
     headers = {"Range": f"bytes=0-{target.max_body_bytes - 1}"} if not target.parse_json else {}
 
     try:
         with client.stream("GET", target.url, headers=headers) as response:
+            # TTFB ends when response headers are available; it excludes body download.
+            ttfb_ms = round((time.perf_counter() - request_started) * 1000, 2)
+            download_started = time.perf_counter()
             for chunk in response.iter_bytes():
                 remaining = target.max_body_bytes + 1 - len(body)
                 if remaining <= 0:
@@ -203,8 +235,9 @@ def _probe_http(
                 if len(body) > target.max_body_bytes:
                     body_truncated = True
                     break
+            download_ms = round((time.perf_counter() - download_started) * 1000, 2)
 
-            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+            elapsed_ms = round((time.perf_counter() - request_started) * 1000, 2)
             code = response.status_code
             if code == 429:
                 state = "degraded"
@@ -267,6 +300,10 @@ def _probe_http(
                 "http_classification": classification,
                 "http_status": code,
                 "latency_ms": elapsed_ms,
+                "request_latency_ms": elapsed_ms,
+                "ttfb_ms": ttfb_ms,
+                "download_ms": download_ms,
+                "tcp_connect": tcp_connect,
                 "dns": {
                     "addresses": addresses,
                     "latency_ms": dns_ms,
@@ -288,18 +325,19 @@ def _probe_http(
             }
 
         logger.info(
-            "Probe %s: %s HTTP %s in %.2f ms (%d DNS address(es), %d bytes%s)",
+            "Probe %s: %s HTTP %s in %.2f ms (TTFB %.2f ms, TCP %.2f ms, %d bytes%s)",
             target.id,
             state,
             code,
             elapsed_ms,
-            len(addresses),
+            ttfb_ms or 0.0,
+            tcp_connect.get("avg_ms") or 0.0,
             len(body),
             ", body truncated" if body_truncated else "",
         )
         return probe, payload
     except (httpx.HTTPError, OSError, ValueError) as exc:
-        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        elapsed_ms = round((time.perf_counter() - request_started) * 1000, 2)
         message = str(exc)[:800]
         probe = {
             "id": target.id,
@@ -311,6 +349,10 @@ def _probe_http(
             "http_classification": "transport_error",
             "http_status": None,
             "latency_ms": elapsed_ms,
+            "request_latency_ms": elapsed_ms,
+            "ttfb_ms": ttfb_ms,
+            "download_ms": download_ms,
+            "tcp_connect": tcp_connect,
             "dns": {
                 "addresses": addresses,
                 "latency_ms": dns_ms,
@@ -322,6 +364,7 @@ def _probe_http(
             "content_type": None,
             "headers": {},
             "retry_after_seconds": None,
+            "rate_limit_remaining": None,
             "bytes_received": len(body),
             "body_truncated": body_truncated,
             "error": message,
