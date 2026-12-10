@@ -280,6 +280,7 @@ def _probe_http(
                 "content_type": response.headers.get("content-type"),
                 "headers": {key: value for key, value in safe_headers.items() if value is not None},
                 "retry_after_seconds": retry_after,
+                "rate_limit_remaining": response.headers.get("x-ratelimit-remaining"),
                 "bytes_received": len(body),
                 "body_truncated": body_truncated,
                 "error": error,
@@ -1107,6 +1108,7 @@ def collect_telemetry(
                 logger.warning("Discord Statuspage parsing failed: %s", exc)
 
         status_history_error: str | None = None
+        status_history_refreshed = False
         if status_history_due:
             incident_payload = payloads.get("discord-status-incidents")
             maintenance_payload = payloads.get("discord-status-maintenances")
@@ -1129,12 +1131,14 @@ def collect_telemetry(
                 state["status_incident_history"] = incidents
                 state["status_maintenance_history"] = maintenances
                 state["status_history_last_fetched_at"] = timestamp
+                status_history_refreshed = True
             except ValueError as exc:
                 status_history_error = str(exc)
                 logger.warning("Discord Statuspage history refresh failed: %s", exc)
 
         status_history = {
-            "cached": not status_history_due,
+            "cached": not status_history_refreshed,
+            "refresh_due": status_history_due,
             "last_fetched_at": state.get("status_history_last_fetched_at"),
             "incidents": state.get("status_incident_history", []),
             "maintenances": state.get("status_maintenance_history", []),
