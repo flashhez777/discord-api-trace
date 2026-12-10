@@ -336,7 +336,13 @@ def parse_status_summary(payload: dict[str, Any]) -> dict[str, Any]:
 def _gateway_uri(gateway_url: str) -> str:
     parts = urlsplit(gateway_url)
     host = (parts.hostname or "").casefold()
-    if parts.scheme != "wss" or not (host == "discord.gg" or host.endswith(".discord.gg")):
+    if (
+        parts.scheme != "wss"
+        or parts.username is not None
+        or parts.password is not None
+        or parts.port not in (None, 443)
+        or not (host == "discord.gg" or host.endswith(".discord.gg"))
+    ):
         raise ValueError("Get Gateway returned a WSS host outside the official discord.gg domain")
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
     query.update({"v": "10", "encoding": "json"})
@@ -632,7 +638,7 @@ def _overall_status(probes: list[dict[str, Any]], status_page: dict[str, Any] | 
 
 
 def collect_telemetry(
-    data_dir: str,
+    data_dir: str | Path,
     *,
     http_client: httpx.Client | None = None,
     websocket_connect: Callable[..., Any] | None = None,
