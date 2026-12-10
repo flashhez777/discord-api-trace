@@ -4,7 +4,7 @@
 
 - `trace` collects one live sample and exits.
 - `watch` repeats full service telemetry samples (default 30 seconds; minimum 15 seconds), using a start-to-start cadence.
-- `ping` continuously samples a selected public Discord service edge (default: Gateway, one sample per second). On Windows, `auto` mode uses native IPv4 ICMP Echo first and falls back to direct TCP/443 when ICMP is unavailable; Linux/macOS use the explicitly labelled TCP fallback in this release. `--mode icmp` requires ICMP, while `--mode tcp` forces TCP. `--target all` samples supported hosts in parallel, `--count N` stops after N rounds, and `--json` emits JSON lines.
+- `ping` continuously samples a selected public Discord service edge (default: Gateway, one sample per second). Windows IPv4 uses native IP Helper ICMP; Windows IPv6 and Linux/macOS use the platform `ping` utility. In `auto` mode, unavailable or blocked ICMP falls back to a clearly labelled direct TCP/443 handshake. `--mode icmp` requires ICMP, while `--mode tcp` forces TCP. `--target all` samples supported hosts in parallel, `--count N` stops after N rounds, and `--json` emits JSON lines.
 - `status` renders the last sample and computes sample-based local availability and p50/p95 latency.
 - `history` renders persisted incident, component, service-probe and publication events.
 - `metrics` exports the latest state and rolling local metrics in Prometheus text format.
@@ -44,7 +44,7 @@ The live sampler probes the public web, REST, developer docs, CDN, media and inv
 | Gateway Hello wait | Local machine | Time spent waiting for the initial Hello after the WebSocket connect call completed |
 | Gateway connect-to-Hello duration | Local machine | Connect duration plus Hello wait; excludes DNS, the separately sampled TCP probe and the following Ping/Pong sample |
 | Gateway WebSocket Ping/Pong RTT | Local machine | Time for one WebSocket Ping control frame and its matching Pong response |
-| Continuous `ping` RTT | Local machine / direct TCP socket | Once-per-interval TCP connect handshake to the chosen public Discord edge; rolling min/average/median/max/jitter and failed-sample percentage |
+| Continuous `ping` RTT | Local machine / ICMP Echo or direct TCP socket | Once-per-interval ICMP Echo reply when available, otherwise a distinctly labelled TCP/443 handshake; rolling min/average/median/max/jitter and failed-sample percentage |
 | Gateway URL | Local state cache | Reused between samples; refreshed only after a failed Gateway connection |
 | Voice-region state | Discord Statuspage | State Discord publishes for each component under its Voice group |
 | Incident and maintenance history | Discord Statuspage | Recent public incidents, resolved states, maintenance records and recent public updates |
@@ -54,9 +54,9 @@ The live sampler probes the public web, REST, developer docs, CDN, media and inv
 
 ## TCP connect and continuous ping
 
-`ping` defaults to the `gateway` target and one sample per second. In Windows `auto` mode, it sends a genuine IPv4 ICMP Echo using the native Windows IP Helper API. If ICMP is unavailable, blocked, or receives no reply, it records the reason and measures a direct TCP/443 handshake instead. `--mode icmp` disables fallback; `--mode tcp` forces direct TCP. In this release, Linux/macOS use the explicitly labelled TCP fallback because native ICMP support is not implemented there. TCP samples try resolver-returned addresses in order and fall back to another address if the preferred address fails. Successful TCP sockets are immediately closed. Rolling statistics retain the latest 60 samples per target and transport.
+`ping` defaults to the `gateway` target and one sample per second. Windows IPv4 uses the native IP Helper API; Windows IPv6 and Linux/macOS use the platform `ping`/`ping6` executable without a shell, with numeric addresses to avoid a second DNS lookup. If ICMP is unavailable, blocked, or receives no reply, `auto` mode records the reason and measures a direct TCP/443 handshake instead. `--mode icmp` disables fallback; `--mode tcp` forces direct TCP. Each ICMP sample tries resolver-returned IPv4/IPv6 addresses in order and falls back to the next address before counting packet loss. TCP samples use the same address failover policy. Successful TCP sockets are immediately closed. Rolling statistics retain the latest 60 samples per target and transport. If a platform reports only `time<1ms`, the parser records the midpoint estimate (0.5 ms) rather than zero.
 
-ICMP Echo RTT measures the network-layer round trip to the resolved IPv4 endpoint. TCP fallback measures the local machine-to-edge TCP handshake and does not include TLS, HTTP request processing, response download or Gateway application handling. HTTP checks may use a configured proxy, whereas direct TCP probes use a direct socket; the two paths are intentionally reported separately. A server may accept TCP/443 while rejecting a root HTTP request, or vice versa through a proxy.
+ICMP Echo RTT measures the network-layer round trip to the resolved IPv4 or IPv6 endpoint. TCP fallback measures the local machine-to-edge TCP handshake and does not include TLS, HTTP request processing, response download or Gateway application handling. HTTP checks may use a configured proxy, whereas direct TCP probes use a direct socket; the two paths are intentionally reported separately. A server may accept TCP/443 while rejecting a root HTTP request, or vice versa through a proxy.
 
 ## HTTP response and rate-limit handling
 

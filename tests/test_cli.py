@@ -282,3 +282,17 @@ def test_ping_auto_mode_uses_icmp_reply_without_tcp_fallback(monkeypatch, capsys
     assert record["transport"] == "icmp_echo"
     assert record["rtt_ms"] == 13.0
     assert record["icmp"] is None
+
+
+
+def test_rolling_ping_jitter_does_not_bridge_failed_samples():
+    from collections import deque
+
+    result = cli._rolling_ping_stats(deque([10.0, None, 40.0, 42.0], maxlen=60))
+
+    assert result["samples"] == 4
+    assert result["successes"] == 3
+    assert result["failures"] == 1
+    assert result["packet_loss_pct"] == 25.0
+    # Only the adjacent successful pair contributes; the 30 ms jump spans loss.
+    assert result["jitter_ms"] == 2.0
