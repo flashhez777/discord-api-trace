@@ -156,24 +156,27 @@ def _windows_icmp_echo(address: str, timeout: float) -> float:
 
     from ctypes import wintypes
 
-    class IpOptionInformation(ctypes.Structure):
+    # IcmpSendEcho returns ICMP_ECHO_REPLY32 on 64-bit Windows. Its
+    # pointer members are 32-bit ABI fields even when this Python process is
+    # 64-bit; using native c_void_p here would misalign the reply structure.
+    class IpOptionInformation32(ctypes.Structure):
         _fields_ = [
             ("Ttl", ctypes.c_ubyte),
             ("Tos", ctypes.c_ubyte),
             ("Flags", ctypes.c_ubyte),
             ("OptionsSize", ctypes.c_ubyte),
-            ("OptionsData", ctypes.POINTER(ctypes.c_ubyte)),
+            ("OptionsData", ctypes.c_uint32),
         ]
 
-    class IcmpEchoReply(ctypes.Structure):
+    class IcmpEchoReply32(ctypes.Structure):
         _fields_ = [
             ("Address", wintypes.ULONG),
             ("Status", wintypes.ULONG),
             ("RoundTripTime", wintypes.ULONG),
             ("DataSize", wintypes.USHORT),
             ("Reserved", wintypes.USHORT),
-            ("Data", ctypes.c_void_p),
-            ("Options", IpOptionInformation),
+            ("Data", ctypes.c_uint32),
+            ("Options", IpOptionInformation32),
         ]
 
     iphlpapi = ctypes.WinDLL("iphlpapi.dll", use_last_error=True)
@@ -205,7 +208,7 @@ def _windows_icmp_echo(address: str, timeout: float) -> float:
         raise OSError(error_code, f"IcmpCreateFile failed (Windows error {error_code})")
 
     payload = ctypes.create_string_buffer(b"discord-api-trace")
-    reply_buffer = ctypes.create_string_buffer(ctypes.sizeof(IcmpEchoReply) + 128)
+    reply_buffer = ctypes.create_string_buffer(ctypes.sizeof(IcmpEchoReply32) + 128)
     destination = wintypes.ULONG.from_buffer_copy(socket.inet_aton(address)).value
     timeout_ms = max(1, min(30_000, int(math.ceil(timeout * 1000))))
 
@@ -228,7 +231,7 @@ def _windows_icmp_echo(address: str, timeout: float) -> float:
 
         reply = ctypes.cast(
             reply_buffer,
-            ctypes.POINTER(IcmpEchoReply),
+            ctypes.POINTER(IcmpEchoReply32),
         ).contents
         if reply.Status != 0:
             raise OSError(
