@@ -22,11 +22,12 @@ def probe_tcp_connect(
     timeout: float = 1.5,
     connector: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
-    """Measure direct TCP connect RTT to the first resolver-preferred address.
+    """Measure direct TCP-connect RTT using resolver order with address failover.
 
-    Each successful socket.create_connection completion represents a completed
-    TCP connection handshake. The socket is immediately closed. The caller
-    owns DNS resolution so probes can retain the exact selected address.
+    A sample succeeds when any resolved address completes a TCP handshake.
+    If the preferred address fails, the remaining resolver-returned addresses
+    are tried in order. RTT records the successful address's handshake duration;
+    fallback attempts and errors are retained separately.
     """
     if not host or not isinstance(host, str):
         raise ValueError("host must be a non-empty hostname")
@@ -37,7 +38,7 @@ def probe_tcp_connect(
     if timeout <= 0:
         raise ValueError("timeout must be positive")
 
-    candidates = [str(address) for address in (addresses or []) if address]
+    candidates = list(dict.fromkeys(str(address) for address in (addresses or []) if address))
     if not candidates:
         return {
             "status": "unknown",
@@ -45,8 +46,10 @@ def probe_tcp_connect(
             "host": host,
             "port": port,
             "address": None,
+            "addresses_tried": [],
             "attempts": 0,
             "successes": 0,
+            "fallback_attempts": 0,
             "packet_loss_pct": None,
             "samples_ms": [],
             "min_ms": None,
@@ -58,26 +61,47 @@ def probe_tcp_connect(
             "error": "No resolved address available for TCP connect measurement",
         }
 
-    selected_address = candidates[0]
     connect = connector or socket.create_connection
     latencies: list[float] = []
+    successful_addresses: list[str] = []
     errors: list[dict[str, Any]] = []
+    addresses_tried: list[str] = []
+    fallback_attempts = 0
 
     for sample_number in range(1, samples + 1):
-        started = time.perf_counter()
-        connection: Any = None
-        try:
-            connection = connect((selected_address, port), timeout=timeout)
-            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
-            latencies.append(max(0.0, elapsed_ms))
-        except (OSError, TimeoutError) as exc:
-            errors.append({"sample": sample_number, "error": str(exc)[:300]})
-        finally:
-            if connection is not None:
-                try:
-                    connection.close()
-                except OSError:
-                    pass
+        sample_success = False
+        sample_errors: list[str] = []
+        for address_index, address in enumerate(candidates):
+            if address_index:
+                fallback_attempts += 1
+            if address not in addresses_tried:
+                addresses_tried.append(address)
+            started = time.perf_counter()
+            connection: Any = None
+            try:
+                connection = connect((address, port), timeout=timeout)
+                elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+                latencies.append(max(0.0, elapsed_ms))
+                successful_addresses.append(address)
+                sample_success = True
+                break
+            except (OSError, TimeoutError) as exc:
+                message = str(exc)[:300]
+                sample_errors.append(f"{address}: {message}")
+            finally:
+                if connection is not None:
+                    try:
+                        connection.close()
+                    except OSError:
+                        pass
+
+        if not sample_success:
+            errors.append(
+                {
+                    "sample": sample_number,
+                    "error": "; ".join(sample_errors) or "All resolved addresses failed",
+                }
+            )
 
     attempts = samples
     successes = len(latencies)
@@ -87,15 +111,21 @@ def probe_tcp_connect(
         for previous, current in zip(latencies, latencies[1:])
     ]
     error_text = "; ".join(item["error"] for item in errors[:2]) or None
+    most_used_address = (
+        max(dict.fromkeys(successful_addresses), key=successful_addresses.count)
+        if successful_addresses else None
+    )
 
     return {
         "status": "up" if successes else "down",
         "transport": "direct_tcp_connect",
         "host": host,
         "port": port,
-        "address": selected_address,
+        "address": most_used_address,
+        "addresses_tried": addresses_tried,
         "attempts": attempts,
         "successes": successes,
+        "fallback_attempts": fallback_attempts,
         "packet_loss_pct": loss_pct,
         "samples_ms": latencies,
         "min_ms": round(min(latencies), 2) if latencies else None,
