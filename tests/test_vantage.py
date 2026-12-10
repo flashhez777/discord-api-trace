@@ -352,3 +352,33 @@ def test_sqlite_retention_remains_bounded_after_reopening_store(tmp_path):
     rows = reopened.list_samples(hours=24)
     assert len(rows) == 3
     assert {row["rtt_ms"] for row in rows} == {3.0, 4.0, 5.0}
+
+
+
+def test_vantage_retention_cap_is_reconciled_when_configuration_changes(tmp_path):
+    path = tmp_path / "vantages.sqlite3"
+    initial = VantageStore(path, max_samples=5)
+    timestamp = datetime.now(timezone.utc).isoformat()
+
+    for index in range(5):
+        initial.append_sample(
+            {
+                "node_id": "node-a",
+                "region": "Frankfurt",
+                "timestamp": timestamp,
+                "sequence": index,
+                "target": "gateway",
+                "host": "gateway.discord.gg",
+                "transport": "icmp_echo",
+                "status": "up",
+                "rtt_ms": float(index + 1),
+                "address": "203.0.113.5",
+                "packet_loss_pct": 0.0,
+            }
+        )
+
+    reduced = VantageStore(path, max_samples=2)
+    rows = reduced.list_samples(hours=24)
+
+    assert len(rows) == 2
+    assert {row["rtt_ms"] for row in rows} == {4.0, 5.0}
