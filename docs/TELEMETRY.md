@@ -14,8 +14,8 @@ The live sampler probes targets concurrently, then performs one short Gateway ha
 
 1. Resolve each target hostname with the operating-system DNS resolver and record the A/AAAA answers and elapsed time.
 2. Perform a bounded HTTPS request to Discord Web, REST Gateway discovery, developer docs, CDN, media proxy, invite edge and the official Statuspage summary endpoint.
-3. Parse GET /api/v10/gateway and validate that the WSS hostname is discord.gg or a subdomain of it.
-4. Open the public WebSocket, receive a JSON Gateway Hello event (opcode 10), validate d.heartbeat_interval, then close normally. Do not send Identify or authenticate.
+3. On the first sample, call GET /api/v10/gateway and validate that the WSS hostname is discord.gg or a subdomain of it. Cache that URL in local state; do not re-fetch it during routine successful samples.
+4. Open the cached public WebSocket, receive a JSON Gateway Hello event (opcode 10), validate d.heartbeat_interval, then close normally. If the cached connection fails, call Get Gateway once and retry with the refreshed URL. Do not send Identify or authenticate.
 5. Normalize the Statuspage summary dynamically. Preserve page rollup, leaf components, group relationships, Voice-region children, incidents and scheduled maintenance.
 6. Compare the sample with the previous sample and emit events for probe-state transitions, status rollup/component transitions, new or updated incidents, and maintenance changes.
 7. Save the latest sample and rolling sample history atomically.
