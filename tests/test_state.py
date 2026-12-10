@@ -10,8 +10,10 @@ def test_state_store_round_trips_json(tmp_path):
     state = {
         "schema_version": STATE_SCHEMA_VERSION,
         "heads": {"discord-api-docs": "abc"},
-        "known_updates": ["update-1"],
+        "known_updates": ["old-update"],
         "spec_snapshots": {"stable": {"operations": {}}},
+        "telemetry_latest": {"overall": "operational"},
+        "telemetry_history": [{"timestamp": "2026-12-10T00:00:00+00:00"}],
     }
 
     store.save(state)
@@ -20,6 +22,8 @@ def test_state_store_round_trips_json(tmp_path):
     assert loaded["heads"] == state["heads"]
     assert loaded["known_updates"] == state["known_updates"]
     assert loaded["spec_snapshots"] == state["spec_snapshots"]
+    assert loaded["telemetry_latest"] == state["telemetry_latest"]
+    assert loaded["telemetry_history"] == state["telemetry_history"]
     assert loaded["schema_version"] == STATE_SCHEMA_VERSION
     assert not list(tmp_path.glob("*.tmp"))
 
@@ -31,12 +35,15 @@ def test_state_store_returns_default_for_missing_file(tmp_path):
     assert state["heads"] == {}
     assert state["known_updates"] == []
     assert state["spec_snapshots"] == {}
+    assert state["telemetry_latest"] == {}
+    assert state["telemetry_history"] == []
 
 
-def test_state_store_migrates_v1_without_losing_existing_baselines(tmp_path):
+@pytest.mark.parametrize("old_version", [1, 2])
+def test_state_store_migrates_old_versions_without_losing_baselines(tmp_path, old_version):
     path = tmp_path / "state.json"
     old = {
-        "schema_version": 1,
+        "schema_version": old_version,
         "initialized": True,
         "heads": {"discord-api-docs": "old-head"},
         "known_updates": ["old-update"],
@@ -51,11 +58,12 @@ def test_state_store_migrates_v1_without_losing_existing_baselines(tmp_path):
     assert state["known_updates"] == ["old-update"]
     assert state["events"] == [{"id": "old-event"}]
     assert state["spec_snapshots"] == {}
+    assert state["telemetry_latest"] == {}
 
 
 def test_state_store_rejects_corrupt_state_sections(tmp_path):
     path = tmp_path / "state.json"
-    path.write_text(json.dumps({"schema_version": 2, "heads": []}), encoding="utf-8")
+    path.write_text(json.dumps({"schema_version": STATE_SCHEMA_VERSION, "heads": []}), encoding="utf-8")
 
     with pytest.raises(ValueError, match="heads"):
         StateStore(path).load()
