@@ -76,3 +76,31 @@ def test_tcp_probe_does_not_invent_rtt_when_dns_has_no_addresses():
     assert result["samples_ms"] == []
     assert result["avg_ms"] is None
     assert result["packet_loss_pct"] is None
+
+
+def test_tcp_probe_falls_back_to_another_resolved_address():
+    attempted = []
+
+    def connector(address, *, timeout):
+        attempted.append(address[0])
+        if address[0] == "2001:db8::5":
+            raise OSError("IPv6 path unavailable")
+        return FakeSocket(address[0])
+
+    result = probe_tcp_connect(
+        "gateway.discord.gg",
+        addresses=["2001:db8::5", "203.0.113.5"],
+        samples=2,
+        connector=connector,
+    )
+
+    assert result["status"] == "up"
+    assert result["address"] == "203.0.113.5"
+    assert result["attempts"] == 2
+    assert result["successes"] == 2
+    assert result["packet_loss_pct"] == 0
+    assert attempted == [
+        "2001:db8::5", "203.0.113.5",
+        "2001:db8::5", "203.0.113.5",
+    ]
+    assert len(result["errors"]) == 2
