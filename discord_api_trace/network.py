@@ -50,6 +50,7 @@ def probe_tcp_connect(
             "attempts": 0,
             "successes": 0,
             "fallback_attempts": 0,
+            "fallback_errors": [],
             "packet_loss_pct": None,
             "samples_ms": [],
             "min_ms": None,
@@ -65,6 +66,7 @@ def probe_tcp_connect(
     latencies: list[float] = []
     successful_addresses: list[str] = []
     errors: list[dict[str, Any]] = []
+    fallback_errors: list[dict[str, Any]] = []
     addresses_tried: list[str] = []
     fallback_attempts = 0
 
@@ -88,6 +90,9 @@ def probe_tcp_connect(
             except (OSError, TimeoutError) as exc:
                 message = str(exc)[:300]
                 sample_errors.append(f"{address}: {message}")
+                fallback_errors.append(
+                    {"sample": sample_number, "address": address, "error": message}
+                )
             finally:
                 if connection is not None:
                     try:
@@ -126,6 +131,7 @@ def probe_tcp_connect(
         "attempts": attempts,
         "successes": successes,
         "fallback_attempts": fallback_attempts,
+        "fallback_errors": fallback_errors,
         "packet_loss_pct": loss_pct,
         "samples_ms": latencies,
         "min_ms": round(min(latencies), 2) if latencies else None,
