@@ -384,6 +384,23 @@ def validate_collector_url(collector_url: str) -> str:
     return collector_url.strip().rstrip("/") + API_PATH
 
 
+def validate_agent_config(
+    *,
+    collector_url: str,
+    node_id: str,
+    region: str | None,
+    secret: str,
+    timeout: float = 5.0,
+) -> None:
+    """Validate all static agent settings before starting the measurement loop."""
+    validate_collector_url(collector_url)
+    _validate_agent_id(node_id)
+    _validate_region(region)
+    _validate_secret(secret)
+    if not math.isfinite(timeout) or timeout <= 0 or timeout > 60:
+        raise ValueError("upload timeout must be greater than 0 and at most 60 seconds")
+
+
 def send_measurement(
     sample: Mapping[str, Any],
     *,
