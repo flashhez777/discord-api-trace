@@ -632,3 +632,30 @@ def test_upload_validation_sanitizes_unprintable_fallback_diagnostics():
     )
 
     assert normalized["fallback_reason"] == "ICMP blocked by local policy"
+
+
+
+def test_hmac_signature_is_bound_to_the_agent_identity():
+    now = 1_798_890_000.0
+    body = b'{"value":1}'
+    headers = make_auth_headers("node-a", SECRET, body, now=now)
+    headers["X-DAT-Node"] = "node-b"
+
+    with pytest.raises(AuthenticationError, match="signature"):
+        verify_auth(
+            {"node-a": SECRET, "node-b": SECRET},
+            headers,
+            body,
+            ReplayGuard(clock=lambda: now),
+            now=now,
+        )
+
+
+def test_collector_rejects_reused_agent_secrets(tmp_path):
+    store = VantageStore(tmp_path / "vantages.sqlite3")
+
+    with pytest.raises(ValueError, match="unique"):
+        build_collector_handler(
+            {"node-a": SECRET, "node-b": SECRET},
+            store,
+        )
