@@ -52,6 +52,7 @@ def test_installer_has_a_network_free_self_test_mode():
     assert "[switch]$SelfTest" in installer
     assert "Invoke-InstallerSelfTests" in installer
     assert "no downloads or system changes" in installer
+    assert "$global:LASTEXITCODE = 0" in installer
 
 
 def test_installer_uses_a_native_process_exit_code_helper():

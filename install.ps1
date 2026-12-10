@@ -528,6 +528,10 @@ try {
     } else {
         Install-DiscordApiTrace
     }
+
+    # Self-tests intentionally execute a failing native process. Restore a
+    # successful script exit status after all checks and installation steps pass.
+    $global:LASTEXITCODE = 0
 } catch {
     Write-Bad $_.Exception.GetBaseException().Message
     Write-Log -Level ERROR -Message ("Installer failed: " + $_.Exception.ToString())
