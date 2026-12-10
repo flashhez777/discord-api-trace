@@ -103,4 +103,5 @@ def test_tcp_probe_falls_back_to_another_resolved_address():
         "2001:db8::5", "203.0.113.5",
         "2001:db8::5", "203.0.113.5",
     ]
-    assert len(result["errors"]) == 2
+    assert len(result["fallback_errors"]) == 2
+    assert result["errors"] == []
