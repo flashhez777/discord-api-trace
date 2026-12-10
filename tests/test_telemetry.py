@@ -7,6 +7,8 @@ import pytest
 from discord_api_trace.telemetry import (
     _gateway_uri,
     _overall_status,
+    _probe_http,
+    HttpTarget,
     collect_telemetry,
     parse_status_summary,
     summarize_history,
@@ -353,3 +355,143 @@ def test_failed_cached_gateway_connection_refreshes_url_once(tmp_path):
     assert gateway_probe["status"] == "up"
     assert state["gateway_url"] == "wss://gateway.discord.gg/gateway-v2/"
     assert state["gateway_url_fetched_at"] == result["timestamp"]
+
+
+
+def test_http_probe_enforces_a_strict_response_body_limit():
+    target = HttpTarget(
+        "large-page",
+        "Large response",
+        "test",
+        "https://discord.com/",
+        max_body_bytes=64,
+    )
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, content=b"x" * 10_000, request=request)
+        )
+    )
+
+    probe, payload = _probe_http(client, target, fake_resolver)
+
+    assert probe["status"] == "up"
+    assert probe["body_truncated"] is True
+    assert probe["bytes_received"] == 65
+    assert payload is None
+
+
+def test_http_probe_classifies_rate_limit_and_exposes_retry_after():
+    target = HttpTarget(
+        "discord-api",
+        "Discord API",
+        "api",
+        "https://discord.com/api/v10/gateway",
+    )
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                429,
+                headers={"Retry-After": "17", "X-RateLimit-Remaining": "0"},
+                json={"message": "rate limited", "retry_after": 17},
+                request=request,
+            )
+        )
+    )
+
+    probe, _payload = _probe_http(client, target, fake_resolver)
+
+    assert probe["status"] == "degraded"
+    assert probe["http_classification"] == "rate_limited"
+    assert probe["retry_after_seconds"] == 17.0
+    assert probe["rate_limit_remaining"] == "0"
+
+
+def test_status_history_endpoints_capture_resolved_incidents_and_completed_maintenance(tmp_path):
+    incident = {
+        "id": "incident-resolved",
+        "name": "Previous API degradation",
+        "status": "resolved",
+        "impact": "minor",
+        "created_at": "2026-12-09T12:00:00Z",
+        "updated_at": "2026-12-09T12:40:00Z",
+        "resolved_at": "2026-12-09T12:40:00Z",
+        "shortlink": "https://discordstatus.com/incidents/incident-resolved",
+        "incident_updates": [
+            {
+                "id": "update-1",
+                "status": "resolved",
+                "body": "The issue is resolved.",
+                "created_at": "2026-12-09T12:40:00Z",
+            }
+        ],
+    }
+    maintenance = {
+        "id": "maintenance-complete",
+        "name": "Voice infrastructure maintenance",
+        "status": "completed",
+        "impact": "none",
+        "created_at": "2026-12-08T12:00:00Z",
+        "updated_at": "2026-12-08T13:00:00Z",
+        "scheduled_for": "2026-12-08T12:00:00Z",
+        "scheduled_until": "2026-12-08T13:00:00Z",
+        "resolved_at": "2026-12-08T13:00:00Z",
+        "shortlink": "https://discordstatus.com/incidents/maintenance-complete",
+        "incident_updates": [],
+    }
+
+    def handler(request):
+        if request.url.path == "/api/v10/gateway":
+            return httpx.Response(200, json={"url": "wss://gateway.discord.gg/"}, request=request)
+        if request.url.path == "/api/v2/summary.json":
+            return httpx.Response(200, json=status_payload(), request=request)
+        if request.url.path == "/api/v2/incidents.json":
+            return httpx.Response(200, json={"page": status_payload()["page"], "incidents": [incident]}, request=request)
+        if request.url.path == "/api/v2/scheduled-maintenances.json":
+            return httpx.Response(200, json={"page": status_payload()["page"], "scheduled_maintenances": [maintenance]}, request=request)
+        return httpx.Response(200, text="ok", request=request)
+
+    result = collect_telemetry(
+        str(tmp_path),
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+
+    assert result["status_history"]["incidents"][0]["status"] == "resolved"
+    assert result["status_history"]["maintenances"][0]["status"] == "completed"
+    assert result["status_history"]["incidents"][0]["recent_updates"][0]["body"] == "The issue is resolved."
+    assert result["status_history"]["last_fetched_at"] == result["timestamp"]
+
+
+def test_status_history_is_throttled_between_deep_refreshes(tmp_path):
+    calls = {"incidents": 0, "maintenances": 0}
+
+    def handler(request):
+        if request.url.path == "/api/v10/gateway":
+            return httpx.Response(200, json={"url": "wss://gateway.discord.gg/"}, request=request)
+        if request.url.path == "/api/v2/summary.json":
+            return httpx.Response(200, json=status_payload(), request=request)
+        if request.url.path == "/api/v2/incidents.json":
+            calls["incidents"] += 1
+            return httpx.Response(200, json={"page": status_payload()["page"], "incidents": []}, request=request)
+        if request.url.path == "/api/v2/scheduled-maintenances.json":
+            calls["maintenances"] += 1
+            return httpx.Response(200, json={"page": status_payload()["page"], "scheduled_maintenances": []}, request=request)
+        return httpx.Response(200, text="ok", request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    collect_telemetry(
+        str(tmp_path),
+        http_client=client,
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+    second = collect_telemetry(
+        str(tmp_path),
+        http_client=client,
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+
+    assert calls == {"incidents": 1, "maintenances": 1}
+    assert second["status_history"]["cached"] is True
