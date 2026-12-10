@@ -8,6 +8,9 @@ from discord_api_trace.telemetry import (
     _gateway_uri,
     _overall_status,
     _probe_http,
+    _status_history_due,
+    _detect_status_events,
+    _detect_status_history_events,
     HttpTarget,
     collect_telemetry,
     parse_status_summary,
@@ -526,3 +529,78 @@ def test_history_feed_failure_does_not_change_live_service_rollup(tmp_path):
     assert result["overall"] == "operational"
     assert result["status_history"]["error"] is not None
     assert any(item["category"] == "status-history" for item in result["errors"])
+
+
+def test_status_history_failure_uses_retry_backoff():
+    now = datetime.now(timezone.utc)
+    state = {
+        "status_history_last_fetched_at": (now - timedelta(minutes=10)).isoformat(),
+        "status_history_last_attempt_at": (now - timedelta(seconds=30)).isoformat(),
+    }
+
+    assert _status_history_due(state, now) is False
+    state["status_history_last_attempt_at"] = (now - timedelta(seconds=61)).isoformat()
+    assert _status_history_due(state, now) is True
+
+
+def test_resolved_incident_is_logged_once_with_final_state(tmp_path):
+    incident_active = {
+        "id": "incident-1",
+        "name": "Voice connection degradation",
+        "status": "monitoring",
+        "impact": "minor",
+        "created_at": "2026-12-10T00:00:00Z",
+        "updated_at": "2026-12-10T00:10:00Z",
+        "incident_updates": [],
+    }
+    incident_resolved = {
+        **incident_active,
+        "status": "resolved",
+        "updated_at": "2026-12-10T00:30:00Z",
+        "resolved_at": "2026-12-10T00:30:00Z",
+    }
+    summary_first = status_payload(incident=True)
+    summary_first["incidents"][0]["id"] = "incident-1"
+    summary_first["incidents"][0]["status"] = "monitoring"
+    summary_second = status_payload()
+
+    def build_client(summary, history_incident):
+        def handler(request):
+            if request.url.path == "/api/v10/gateway":
+                return httpx.Response(200, json={"url": "wss://gateway.discord.gg/"}, request=request)
+            if request.url.path == "/api/v2/summary.json":
+                return httpx.Response(200, json=summary, request=request)
+            if request.url.path == "/api/v2/incidents.json":
+                return httpx.Response(200, json={"page": summary["page"], "incidents": [history_incident]}, request=request)
+            if request.url.path == "/api/v2/scheduled-maintenances.json":
+                return httpx.Response(200, json={"page": summary["page"], "scheduled_maintenances": []}, request=request)
+            return httpx.Response(200, text="ok", request=request)
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+    collect_telemetry(
+        str(tmp_path),
+        http_client=build_client(summary_first, incident_active),
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+    path = tmp_path / "state.json"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    saved["status_history_last_fetched_at"] = "2026-12-10T00:00:00+00:00"
+    saved["status_history_last_attempt_at"] = "2026-12-10T00:00:00+00:00"
+    path.write_text(json.dumps(saved), encoding="utf-8")
+
+    result = collect_telemetry(
+        str(tmp_path),
+        http_client=build_client(summary_second, incident_resolved),
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+
+    incident_events = [
+        item for item in result["new_events"]
+        if item.get("event_id") == "incident-1" or "incident-1" in item.get("id", "")
+    ]
+    assert len(incident_events) == 1
+    assert incident_events[0]["type"] == "status_incident_history"
+    assert incident_events[0]["record"]["status"] == "resolved"
+    assert "no longer listed" not in incident_events[0]["title"]
