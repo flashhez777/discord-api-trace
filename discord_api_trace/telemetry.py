@@ -504,6 +504,8 @@ def _probe_gateway(
             "dns": {"addresses": [], "latency_ms": None, "error": "Get Gateway URL unavailable"},
             "hello_received": False,
             "heartbeat_interval_ms": None,
+            "ping_rtt_ms": None,
+            "ping_error": None,
             "error": "Gateway probe skipped because the REST API did not return a URL",
         }
 
@@ -534,6 +536,23 @@ def _probe_gateway(
         heartbeat = data.get("heartbeat_interval") if isinstance(data, dict) else None
         if not isinstance(heartbeat, (int, float)) or heartbeat <= 0:
             raise ValueError("Gateway Hello event did not contain a valid heartbeat_interval")
+
+        # An RFC 6455 Ping/Pong gives a separate live round-trip sample after
+        # the initial Hello. It is optional and must not turn a valid Hello into
+        # a failed Gateway check if the peer or library cannot provide it.
+        ping_rtt_ms: float | None = None
+        ping_error: str | None = None
+        try:
+            ping_started = time.perf_counter()
+            ping_waiter = connection.ping()
+            ping_completed = ping_waiter.wait(timeout=3)
+            if ping_completed:
+                ping_rtt_ms = round((time.perf_counter() - ping_started) * 1000, 2)
+            else:
+                ping_error = "Gateway Ping/Pong did not complete within 3 seconds"
+        except (AttributeError, OSError, TimeoutError, TypeError, ValueError) as exc:
+            ping_error = str(exc)[:300]
+
         elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
         result = {
             "id": "discord-gateway",
@@ -545,6 +564,8 @@ def _probe_gateway(
             "dns": {"addresses": addresses, "latency_ms": dns_ms, "error": dns_error},
             "hello_received": True,
             "heartbeat_interval_ms": int(heartbeat),
+            "ping_rtt_ms": ping_rtt_ms,
+            "ping_error": ping_error,
             "error": None,
         }
         logger.info(
@@ -568,6 +589,8 @@ def _probe_gateway(
             "dns": {"addresses": addresses, "latency_ms": dns_ms, "error": dns_error},
             "hello_received": False,
             "heartbeat_interval_ms": None,
+            "ping_rtt_ms": None,
+            "ping_error": None,
             "error": message,
         }
     finally:
