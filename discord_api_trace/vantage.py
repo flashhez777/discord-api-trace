@@ -75,7 +75,13 @@ def _validate_agent_id(value: str) -> str:
 
 
 def _validate_secret(secret: str) -> str:
-    if not isinstance(secret, str) or len(secret.encode("utf-8")) < 32:
+    if not isinstance(secret, str):
+        raise ValueError("Each agent secret must contain at least 32 UTF-8 bytes")
+    try:
+        encoded = secret.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("Agent secrets must be valid UTF-8 text") from exc
+    if len(encoded) < 32:
         raise ValueError("Each agent secret must contain at least 32 UTF-8 bytes")
     return secret
 
@@ -88,8 +94,8 @@ def _validate_region(region: Any) -> str:
     normalized = region.strip()
     if not normalized or len(normalized) > MAX_REGION_LENGTH:
         raise ValueError("region must contain 1-64 printable characters")
-    if any(ord(char) < 32 or ord(char) == 127 for char in normalized):
-        raise ValueError("region must not contain control characters")
+    if any(not char.isprintable() for char in normalized):
+        raise ValueError("region must contain printable Unicode characters only")
     return normalized
 
 
@@ -810,8 +816,14 @@ def build_collector_handler(
     """
     if not keys:
         raise ValueError("at least one per-agent key must be configured")
-    if not 1 <= max_body_bytes <= MAX_UPLOAD_BYTES:
-        raise ValueError("max_body_bytes must be between 1 and 65536")
+    if len(keys) > MAX_KEY_COUNT:
+        raise ValueError(f"at most {MAX_KEY_COUNT} per-agent keys may be configured")
+    if (
+        not isinstance(max_body_bytes, int)
+        or isinstance(max_body_bytes, bool)
+        or not 1 <= max_body_bytes <= MAX_UPLOAD_BYTES
+    ):
+        raise ValueError("max_body_bytes must be an integer between 1 and 65536")
     normalized_keys = {
         _validate_agent_id(node): _validate_secret(secret)
         for node, secret in keys.items()
@@ -855,19 +867,26 @@ def build_collector_handler(
             if len(content_lengths) != 1:
                 self._respond(400, {"error": "duplicate_content_length"})
                 return
-            raw_length = content_lengths[0]
-            try:
-                body_length = int(raw_length)
-            except ValueError:
+            raw_length = content_lengths[0].strip()
+            if not raw_length.isascii() or not raw_length.isdigit():
                 self._respond(400, {"error": "invalid_content_length"})
                 return
+            body_length = int(raw_length)
             if body_length < 1:
                 self._respond(400, {"error": "empty_body"})
                 return
             if body_length > max_body_bytes:
                 self._respond(413, {"error": "payload_too_large"})
                 return
-            content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().casefold()
+            content_types = self.headers.get_all("Content-Type", [])
+            if len(content_types) > 1:
+                self._respond(400, {"error": "duplicate_content_type"})
+                return
+            content_type = (
+                content_types[0].split(";", 1)[0].strip().casefold()
+                if content_types
+                else ""
+            )
             if content_type != "application/json":
                 self._respond(415, {"error": "content_type_must_be_json"})
                 return
