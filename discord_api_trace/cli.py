@@ -413,6 +413,8 @@ def cmd_ping(args: argparse.Namespace) -> int:
                 if result.get("attempts", 0) > 0:
                     histories[label].append(float(rtt) if rtt is not None else None)
                 rolling = _rolling_ping_stats(histories[label])
+                loss_value = rolling["packet_loss_pct"]
+                loss_text = f"{loss_value:.1f}%" if isinstance(loss_value, (int, float)) else "n/a"
                 record = {
                     "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                     "sequence": sequence,
@@ -443,7 +445,7 @@ def cmd_ping(args: argparse.Namespace) -> int:
                         f"min {_latency(rolling['min_ms'])} · "
                         f"max {_latency(rolling['max_ms'])} · "
                         f"jitter {_latency(rolling['jitter_ms'])} · "
-                        f"loss {f'{rolling[\'packet_loss_pct\']:.1f}%' if rolling['packet_loss_pct'] is not None else 'n/a'} · "
+                        f"loss {loss_text} · "
                         f"{record['address'] or 'no address'}"
                     )
 
