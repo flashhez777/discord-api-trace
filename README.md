@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml)
 
-- **Version:** `0.1.0`
+- **Version:** `0.1.1`
 - **Runtime:** Python 3.11+
 - **Windows installer:** PowerShell 5.1+
 - **Platform:** Windows, Linux, and macOS for the Python CLI

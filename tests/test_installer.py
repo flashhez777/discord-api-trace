@@ -5,10 +5,12 @@ def test_installer_runs_pip_from_project_root():
     installer = Path("install.ps1").read_text(encoding="utf-8")
 
     project_root_push = installer.index("Push-Location -LiteralPath $script:InstallDir")
-    pip_arguments = installer.index('"--disable-pip-version-check", "-e", "."')
-    pop_location = installer.index("Pop-Location", pip_arguments)
+    pip_install = installer.index(
+        '"-m", "pip", "install", "--disable-pip-version-check", "--upgrade", "."'
+    )
+    pop_location = installer.index("Pop-Location", pip_install)
 
-    assert project_root_push < pip_arguments < pop_location
+    assert project_root_push < pip_install < pop_location
     assert 'Test-Path -LiteralPath ".\\pyproject.toml" -PathType Leaf' in installer
 
 
@@ -39,5 +41,30 @@ def test_installer_checks_checksum_and_runs_cli_self_test():
     installer = Path("install.ps1").read_text(encoding="utf-8")
 
     assert "Get-FileHash -Algorithm SHA256" in installer
+    assert "Get-ExpectedHash" in installer
     assert "SHA-256 verification failed" in installer
     assert '"-m", "discord_api_trace", "--version"' in installer
+
+
+def test_installer_has_a_network_free_self_test_mode():
+    installer = Path("install.ps1").read_text(encoding="utf-8")
+
+    assert "[switch]$SelfTest" in installer
+    assert "Invoke-InstallerSelfTests" in installer
+    assert "no downloads or system changes" in installer
+
+
+def test_installer_uses_a_native_process_exit_code_helper():
+    installer = Path("install.ps1").read_text(encoding="utf-8")
+
+    assert "function Invoke-NativeProcess" in installer
+    assert "$PSNativeCommandUseErrorActionPreference" in installer
+    assert "if ($exitCode -ne 0 -and -not $AllowFailure)" in installer
+
+
+def test_path_refresh_preserves_process_path_entries():
+    installer = Path("install.ps1").read_text(encoding="utf-8")
+
+    assert "$processPath = $env:Path" in installer
+    assert "foreach ($value in @($machinePath, $userPath, $processPath))" in installer
+    assert "function Add-InstallDirectoryToPath" in installer

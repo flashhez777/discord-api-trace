@@ -49,7 +49,7 @@ jobs:
       - name: Check Markdown
         run: npm run lint:md
 
-      - name: Validate PowerShell installer syntax
+      - name: Validate installer with PowerShell 7
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -64,4 +64,22 @@ jobs:
             $parseErrors | Format-List | Out-String | Write-Error
             exit 1
           }
-          Write-Host "install.ps1 syntax is valid."
+          ./install.ps1 -SelfTest
+
+      - name: Validate installer with Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tokens = $null
+          $parseErrors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $PWD 'install.ps1'),
+            [ref]$tokens,
+            [ref]$parseErrors
+          )
+          if ($parseErrors.Count -gt 0) {
+            $parseErrors | Format-List | Out-String | Write-Error
+            exit 1
+          }
+          .\install.ps1 -SelfTest
