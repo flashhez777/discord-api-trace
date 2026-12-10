@@ -465,6 +465,9 @@ class VantageStore:
             raise ValueError("max_samples must be between 1 and 1000000")
         self.path = Path(path).expanduser()
         self.max_samples = max_samples
+        self._last_prune_id = 0
+        self._nonce_cleanup_lock = threading.Lock()
+        self._last_nonce_cleanup = 0.0
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
@@ -504,6 +507,31 @@ class VantageStore:
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_samples_vantage ON samples(node_id, target, transport, timestamp)"
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS auth_nonces (
+                    node_id TEXT NOT NULL,
+                    nonce TEXT NOT NULL,
+                    expires_at REAL NOT NULL,
+                    PRIMARY KEY (node_id, nonce)
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_auth_nonces_expiry ON auth_nonces(expires_at)"
+            )
+            connection.execute(
+                """
+                DELETE FROM samples
+                WHERE id NOT IN (
+                    SELECT id FROM samples ORDER BY id DESC LIMIT ?
+                )
+                """,
+                (self.max_samples,),
+            )
+            self._last_prune_id = int(
+                connection.execute("SELECT COALESCE(MAX(id), 0) FROM samples").fetchone()[0]
+            )
 
     def append_sample(self, sample: Mapping[str, Any]) -> int:
         required = (
@@ -532,17 +560,54 @@ class VantageStore:
                     ),
                 )
                 row_id = int(cursor.lastrowid)
-                connection.execute(
-                    """
-                    DELETE FROM samples
-                    WHERE id NOT IN (
-                        SELECT id FROM samples ORDER BY id DESC LIMIT ?
+                # Prune the oldest rows at the cap boundary and then every
+                # thousand inserts; avoid a full retained-table scan per sample.
+                if (
+                    row_id == self.max_samples + 1
+                    or row_id - self._last_prune_id >= 1_000
+                ):
+                    connection.execute(
+                        "DELETE FROM samples WHERE id <= ?",
+                        (row_id - self.max_samples,),
                     )
-                    """,
-                    (self.max_samples,),
-                )
+                    self._last_prune_id = row_id
                 connection.commit()
                 return row_id
+            except Exception:
+                connection.rollback()
+                raise
+
+    def consume_nonce(
+        self,
+        node_id: str,
+        nonce: str,
+        *,
+        now: float,
+        ttl_seconds: int = REPLAY_TTL_SECONDS,
+    ) -> bool:
+        """Persist a signed-request nonce so replay protection survives restarts."""
+        if ttl_seconds < 1:
+            raise ValueError("nonce TTL must be positive")
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                current = float(now)
+                with self._nonce_cleanup_lock:
+                    if current - self._last_nonce_cleanup >= 30:
+                        connection.execute(
+                            "DELETE FROM auth_nonces WHERE expires_at <= ?",
+                            (current,),
+                        )
+                        self._last_nonce_cleanup = current
+                connection.execute(
+                    "INSERT INTO auth_nonces (node_id, nonce, expires_at) VALUES (?, ?, ?)",
+                    (_validate_agent_id(node_id), nonce, current + ttl_seconds),
+                )
+                connection.commit()
+                return True
+            except sqlite3.IntegrityError:
+                connection.rollback()
+                return False
             except Exception:
                 connection.rollback()
                 raise
@@ -590,49 +655,84 @@ class VantageStore:
         return round(ordered[rank - 1], 3)
 
     def summaries(self, *, hours: float = 24) -> list[dict[str, Any]]:
-        rows = self.list_samples(hours=hours, limit=100_000)
-        groups: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
-        for row in rows:
-            groups[(row["node_id"], row["region"], row["target"], row["transport"])].append(row)
+        if not math.isfinite(hours) or not 0 < hours <= 24 * 365:
+            raise ValueError("hours must be greater than 0 and at most 8760")
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="milliseconds")
+        query = """
+            SELECT node_id, region, timestamp, target, host, transport,
+                   status, rtt_ms, packet_loss_pct
+            FROM samples
+            WHERE timestamp >= ?
+            ORDER BY timestamp DESC, id DESC
+        """
+        groups: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        with closing(self._connect()) as connection:
+            cursor = connection.execute(query, (cutoff,))
+            for row in cursor:
+                key = (row["node_id"], row["region"], row["target"], row["transport"])
+                item = groups.setdefault(
+                    key,
+                    {
+                        "host": row["host"],
+                        "samples": 0,
+                        "successful_samples": 0,
+                        "rtts": [],
+                        "loss_values": [],
+                        "last_rtt_ms": row["rtt_ms"],
+                        "last_seen": row["timestamp"],
+                    },
+                )
+                item["samples"] += 1
+                if row["status"] == "up" and isinstance(row["rtt_ms"], (int, float)):
+                    item["successful_samples"] += 1
+                    item["rtts"].append(float(row["rtt_ms"]))
+                if isinstance(row["packet_loss_pct"], (int, float)):
+                    item["loss_values"].append(float(row["packet_loss_pct"]))
 
         summaries: list[dict[str, Any]] = []
-        for (node_id, region, target, transport), samples in groups.items():
-            rtts = [
-                float(row["rtt_ms"])
-                for row in samples
-                if row["status"] == "up" and isinstance(row["rtt_ms"], (int, float))
-            ]
-            loss_values = [
-                float(row["packet_loss_pct"])
-                for row in samples
-                if isinstance(row["packet_loss_pct"], (int, float))
-            ]
+        for (node_id, region, target, transport), item in groups.items():
+            rtts = item["rtts"]
+            loss_values = item["loss_values"]
             summaries.append(
                 {
                     "node_id": node_id,
                     "region": region,
                     "region_source": "agent_reported",
                     "target": target,
-                    "host": samples[0]["host"],
+                    "host": item["host"],
                     "transport": transport,
-                    "samples": len(samples),
-                    "successful_samples": len(rtts),
-                    "failed_samples": len(samples) - len(rtts),
-                    "availability_pct": round(len(rtts) / len(samples) * 100, 2),
+                    "samples": item["samples"],
+                    "successful_samples": item["successful_samples"],
+                    "failed_samples": item["samples"] - item["successful_samples"],
+                    "availability_pct": round(
+                        item["successful_samples"] / item["samples"] * 100, 2
+                    ),
                     "rtt_min_ms": round(min(rtts), 3) if rtts else None,
                     "rtt_avg_ms": round(mean(rtts), 3) if rtts else None,
-                    "rtt_p50_ms": self._percentile(rtts, 50),
+                    "rtt_p50_ms": round(median(rtts), 3) if rtts else None,
                     "rtt_p95_ms": self._percentile(rtts, 95),
                     "rtt_max_ms": round(max(rtts), 3) if rtts else None,
                     "packet_loss_pct_avg": round(mean(loss_values), 3) if loss_values else None,
-                    "last_rtt_ms": samples[0]["rtt_ms"],
-                    "last_seen": samples[0]["timestamp"],
+                    "last_rtt_ms": item["last_rtt_ms"],
+                    "last_seen": item["last_seen"],
                 }
             )
         return sorted(
             summaries,
             key=lambda row: (row["node_id"], row["target"], row["transport"]),
         )
+
+
+class SQLiteReplayGuard:
+    """Replay guard backed by the collector database, including across restarts."""
+
+    def __init__(self, store: VantageStore, *, clock: Any = time.time) -> None:
+        self.store = store
+        self.clock = clock
+
+    def consume(self, node_id: str, nonce: str, *, now: float | None = None) -> bool:
+        current = float(self.clock() if now is None else now)
+        return self.store.consume_nonce(node_id, nonce, now=current)
 
 
 def build_collector_handler(
@@ -655,7 +755,7 @@ def build_collector_handler(
         _validate_agent_id(node): _validate_secret(secret)
         for node, secret in keys.items()
     }
-    replay_guard = ReplayGuard(clock=clock)
+    replay_guard = SQLiteReplayGuard(store, clock=clock)
 
     class CollectorHandler(BaseHTTPRequestHandler):
         server_version = "DiscordAPIVantageCollector/1"
