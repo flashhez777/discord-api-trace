@@ -92,6 +92,7 @@ def _render_telemetry(result: dict[str, Any]) -> None:
     table.add_column("State", style="bold")
     table.add_column("HTTP", justify="right")
     table.add_column("Latency", justify="right")
+    table.add_column("Ping RTT", justify="right")
     table.add_column("DNS", justify="right")
     table.add_column("TLS", overflow="fold")
     for probe in result.get("probes", []):
@@ -106,6 +107,7 @@ def _render_telemetry(result: dict[str, Any]) -> None:
             str(probe.get("status", "unknown")),
             str(probe.get("http_status") or "—"),
             _latency(probe.get("latency_ms")),
+            _latency(probe.get("ping_rtt_ms")),
             str(len(addresses)),
             tls_text,
         )
@@ -336,6 +338,13 @@ def cmd_status(args: argparse.Namespace) -> int:
                 console.print(
                     f"  {group} / {component.get('name')}: {component.get('status')}"
                 )
+        status_history = latest.get("status_history") or {}
+        if status_history:
+            console.print(
+                f"Status history: {len(status_history.get('incidents', []))} incidents | "
+                f"{len(status_history.get('maintenances', []))} maintenances | "
+                f"last refresh {status_history.get('last_fetched_at') or 'never'}"
+            )
 
     if rollups:
         table = Table(title="Local probe sample statistics · last 24 hours")
@@ -592,7 +601,12 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "interval", minimum_watch_interval()) < 1:
         parser.error("--interval must be at least 1")
     args.data_dir = args.data_dir.expanduser()
-    log_file = None if args.no_log_file else (args.log_file or args.data_dir / "logs" / "monitor.log")
+    # doctor must remain usable when the selected state/log directory is not writable.
+    log_file = (
+        None
+        if args.no_log_file or (args.command == "doctor" and args.log_file is None)
+        else (args.log_file or args.data_dir / "logs" / "monitor.log")
+    )
     try:
         configure_logging(level=args.log_level, log_file=log_file, json_logs=args.json_logs)
         logger.debug("Using data directory: %s", args.data_dir)
