@@ -668,8 +668,12 @@ def _detect_probe_events(
         if isinstance(item, dict)
     }
     for probe in probes:
+        # A cached Get Gateway URL is not a new REST health sample and must
+        # not generate false transitions from "up" to "cached".
+        if probe.get("status") == "cached":
+            continue
         old = previous.get(probe["id"])
-        if old and old.get("status") != probe.get("status"):
+        if old and old.get("status") != "cached" and old.get("status") != probe.get("status"):
             status = probe.get("status")
             _add_event(
                 state,
@@ -762,18 +766,101 @@ def collect_telemetry(
     timestamp = utc_now()
     events: list[dict[str, Any]] = []
     try:
-        with ThreadPoolExecutor(max_workers=len(HTTP_TARGETS), thread_name_prefix="discord-probe") as pool:
+        # Discord recommends caching the Get Gateway URL and refreshing only
+        # when a WebSocket connection using the cached URL cannot be established.
+        cached_gateway_url = state.get("gateway_url")
+        use_cached_gateway = isinstance(cached_gateway_url, str) and bool(cached_gateway_url)
+        targets = [
+            target for target in HTTP_TARGETS
+            if not (use_cached_gateway and target.id == "discord-api")
+        ]
+        with ThreadPoolExecutor(max_workers=len(targets), thread_name_prefix="discord-probe") as pool:
             futures = [
                 pool.submit(_probe_http, client, target, resolver)
-                for target in HTTP_TARGETS
+                for target in targets
             ]
             completed = [future.result() for future in futures]
 
-        probes = [item[0] for item in completed]
-        payloads = {target.id: item[1] for target, item in zip(HTTP_TARGETS, completed)}
-        api_payload = payloads.get("discord-api")
-        gateway_url = api_payload.get("url") if isinstance(api_payload, dict) else None
+        result_by_id = {
+            target.id: (probe, payload)
+            for target, (probe, payload) in zip(targets, completed)
+        }
+        api_probe: dict[str, Any] | None = None
+        api_payload: dict[str, Any] | None = None
+        if use_cached_gateway:
+            api_probe = {
+                "id": "discord-api",
+                "label": "Discord REST API / Get Gateway",
+                "category": "api",
+                "url": GATEWAY_API_URL,
+                "host": "discord.com",
+                "status": "cached",
+                "cached": True,
+                "http_status": None,
+                "latency_ms": None,
+                "dns": {"addresses": [], "latency_ms": None, "error": None},
+                "tls": {},
+                "final_url": None,
+                "content_type": "application/json",
+                "bytes_received": 0,
+                "last_fetched_at": state.get("gateway_url_fetched_at"),
+                "error": None,
+            }
+        else:
+            api_probe, api_payload = result_by_id.get("discord-api", (None, None))
+            candidate = api_payload.get("url") if isinstance(api_payload, dict) else None
+            if isinstance(candidate, str):
+                try:
+                    _gateway_uri(candidate)
+                    state["gateway_url"] = candidate
+                    state["gateway_url_fetched_at"] = timestamp
+                except ValueError as exc:
+                    logger.warning("Get Gateway returned an invalid URL: %s", exc)
+
+        probes: list[dict[str, Any]] = []
+        payloads: dict[str, Any] = {}
+        for target in HTTP_TARGETS:
+            if target.id == "discord-api":
+                if api_probe is not None:
+                    probes.append(api_probe)
+                if api_payload is not None:
+                    payloads[target.id] = api_payload
+                continue
+            probe, payload = result_by_id[target.id]
+            probes.append(probe)
+            payloads[target.id] = payload
+
+        gateway_url = (
+            cached_gateway_url if use_cached_gateway else
+            (api_payload.get("url") if isinstance(api_payload, dict) else None)
+        )
         gateway_probe = _probe_gateway(gateway_url, resolver, connect_ws)
+
+        # A failed connection using a cached URL is the one condition in which
+        # Discord's Get Gateway endpoint should be queried again.
+        if use_cached_gateway and gateway_probe.get("status") != "up":
+            logger.info("Cached Gateway URL failed; refreshing it once via Get Gateway")
+            refreshed_probe, refreshed_payload = _probe_http(
+                client,
+                next(target for target in HTTP_TARGETS if target.id == "discord-api"),
+                resolver,
+            )
+            api_probe = refreshed_probe
+            probes = [
+                refreshed_probe if item.get("id") == "discord-api" else item
+                for item in probes
+            ]
+            if isinstance(refreshed_payload, dict):
+                candidate = refreshed_payload.get("url")
+                if isinstance(candidate, str):
+                    try:
+                        _gateway_uri(candidate)
+                        state["gateway_url"] = candidate
+                        state["gateway_url_fetched_at"] = timestamp
+                        gateway_probe = _probe_gateway(candidate, resolver, connect_ws)
+                    except ValueError as exc:
+                        logger.warning("Refreshed Gateway URL was invalid: %s", exc)
+
         probes.append(gateway_probe)
 
         status_payload = payloads.get("discord-status")
@@ -834,13 +921,21 @@ def collect_telemetry(
         state["last_telemetry_at"] = timestamp
         state["last_attempt_at"] = timestamp
         for item in probes:
-            state["source_health"][f"telemetry:{item['id']}"] = {
+            health_key = f"telemetry:{item['id']}"
+            previous_health = state["source_health"].get(health_key, {})
+            state["source_health"][health_key] = {
                 "status": item["status"],
-                "last_checked_at": timestamp,
-                "last_success_at": timestamp if item["status"] == "up" else (
-                    state["source_health"].get(f"telemetry:{item['id']}", {}).get("last_success_at")
+                "last_checked_at": previous_health.get("last_checked_at") if item["status"] == "cached" else timestamp,
+                "last_success_at": (
+                    previous_health.get("last_success_at")
+                    if item["status"] == "cached"
+                    else timestamp if item["status"] == "up"
+                    else previous_health.get("last_success_at")
                 ),
-                "message": item.get("error") or "",
+                "message": item.get("error") or (
+                    "Using cached Gateway URL; refreshed only after a failed WebSocket connection."
+                    if item["status"] == "cached" else ""
+                ),
             }
         state["events"] = state["events"][:EVENT_HISTORY_LIMIT]
         store.save(state)
@@ -883,7 +978,11 @@ def summarize_history(history: list[dict[str, Any]], hours: int = 24) -> dict[st
     aggregate: dict[str, list[dict[str, Any]]] = {}
     for sample in selected:
         for probe in sample.get("probes", []):
-            if isinstance(probe, dict) and probe.get("id"):
+            if (
+                isinstance(probe, dict)
+                and probe.get("id")
+                and probe.get("status") != "cached"
+            ):
                 aggregate.setdefault(str(probe["id"]), []).append(probe)
 
     result: dict[str, Any] = {}
