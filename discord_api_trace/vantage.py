@@ -358,6 +358,10 @@ def normalize_upload(
     if fallback_reason is not None:
         if not isinstance(fallback_reason, str):
             fallback_reason = str(fallback_reason)
+        fallback_reason = "".join(
+            character if character.isprintable() else " "
+            for character in fallback_reason
+        )
         fallback_reason = " ".join(fallback_reason.split())[:240]
 
     normalized_timestamp = timestamp.isoformat(timespec="milliseconds")
