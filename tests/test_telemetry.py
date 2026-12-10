@@ -735,3 +735,28 @@ def test_gateway_ping_failure_does_not_erase_a_successful_hello():
     assert result["hello_received"] is True
     assert result["ping_rtt_ms"] is None
     assert result["ping_error"] == "Gateway Ping/Pong did not complete within 3 seconds"
+
+
+def test_summarize_history_keeps_tcp_success_when_http_probe_is_down():
+    history = [
+        {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "probes": [
+                {
+                    "id": "discord-web",
+                    "status": "down",
+                    "latency_ms": 250.0,
+                    "tcp_connect": {
+                        "status": "up",
+                        "avg_ms": 18.0,
+                        "packet_loss_pct": 0.0,
+                    },
+                }
+            ],
+        }
+    ]
+
+    metrics = summarize_history(history)
+
+    assert metrics["discord-web"]["availability_pct"] == 0.0
+    assert metrics["discord-web"]["tcp_connect_ms_p50"] == 18.0
