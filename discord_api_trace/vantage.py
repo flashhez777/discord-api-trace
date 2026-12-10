@@ -169,10 +169,14 @@ class ReplayGuard:
 
 def _get_header(headers: Mapping[str, Any], name: str) -> str | None:
     target = name.casefold()
-    for key, value in headers.items():
-        if str(key).casefold() == target:
-            return str(value)
-    return None
+    values = [
+        str(value)
+        for key, value in headers.items()
+        if str(key).casefold() == target
+    ]
+    if len(values) > 1:
+        raise AuthenticationError(f"duplicate authentication header: {name}")
+    return values[0] if values else None
 
 
 def verify_auth(
