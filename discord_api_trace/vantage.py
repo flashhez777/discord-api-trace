@@ -409,8 +409,10 @@ def send_measurement(
     region: str | None,
     secret: str,
     timeout: float = 5.0,
+    client: httpx.Client | None = None,
 ) -> dict[str, Any]:
     """Send one measured edge sample to an HTTPS collector with per-node HMAC."""
+
     endpoint = validate_collector_url(collector_url)
     node = _validate_agent_id(node_id)
     key = _validate_secret(secret)
@@ -437,13 +439,22 @@ def send_measurement(
     if not math.isfinite(timeout) or timeout <= 0 or timeout > 60:
         raise ValueError("upload timeout must be greater than 0 and at most 60 seconds")
     try:
-        response = httpx.post(
-            endpoint,
-            content=body,
-            headers=headers,
-            timeout=timeout,
-            follow_redirects=False,
-        )
+        if client is None:
+            response = httpx.post(
+                endpoint,
+                content=body,
+                headers=headers,
+                timeout=timeout,
+                follow_redirects=False,
+            )
+        else:
+            response = client.post(
+                endpoint,
+                content=body,
+                headers=headers,
+                timeout=timeout,
+                follow_redirects=False,
+            )
     except httpx.HTTPError as exc:
         raise VantageUploadError(f"collector request failed: {type(exc).__name__}") from exc
     if response.status_code != 201:
@@ -814,7 +825,14 @@ def build_collector_handler(
                 self._respond(415, {"error": "content_type_must_be_json"})
                 return
 
-            body = self.rfile.read(body_length)
+            try:
+                self.connection.settimeout(10.0)
+                body = self.rfile.read(body_length)
+            except (TimeoutError, OSError):
+                self._respond(408, {"error": "body_read_timeout"})
+                return
+            finally:
+                self.connection.settimeout(None)
             if len(body) != body_length:
                 self._respond(400, {"error": "incomplete_body"})
                 return
