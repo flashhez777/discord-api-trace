@@ -359,7 +359,7 @@ def normalize_upload(
     }
 
 
-def _validate_collector_url(collector_url: str) -> str:
+def validate_collector_url(collector_url: str) -> str:
     if not isinstance(collector_url, str) or not collector_url.strip():
         raise ValueError("collector URL is required")
     parts = urlsplit(collector_url.strip())
@@ -394,7 +394,7 @@ def send_measurement(
     timeout: float = 5.0,
 ) -> dict[str, Any]:
     """Send one measured edge sample to an HTTPS collector with per-node HMAC."""
-    endpoint = _validate_collector_url(collector_url)
+    endpoint = validate_collector_url(collector_url)
     node = _validate_agent_id(node_id)
     key = _validate_secret(secret)
     normalized_region = _validate_region(region)
