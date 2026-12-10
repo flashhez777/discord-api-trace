@@ -382,3 +382,49 @@ def test_vantage_retention_cap_is_reconciled_when_configuration_changes(tmp_path
 
     assert len(rows) == 2
     assert {row["rtt_ms"] for row in rows} == {4.0, 5.0}
+
+
+
+def test_upload_validation_rejects_unexpected_gateway_subdomains():
+    from discord_api_trace.vantage import normalize_upload
+
+    envelope = {
+        "node_id": "node-a",
+        "region": "Frankfurt",
+        "sample": sample_payload(host="gateway.attacker.discord.gg"),
+    }
+
+    with pytest.raises(ValueError, match="host"):
+        normalize_upload(envelope, authenticated_node_id="node-a")
+
+
+def test_send_measurement_reuses_a_supplied_httpx_client():
+    class FakeResponse:
+        status_code = 201
+
+        @staticmethod
+        def json():
+            return {"accepted": True, "id": 42, "node_id": "node-a"}
+
+    class FakeClient:
+        def __init__(self):
+            self.calls = []
+
+        def post(self, url, **kwargs):
+            self.calls.append((url, kwargs))
+            return FakeResponse()
+
+    client = FakeClient()
+    result = send_measurement(
+        sample_payload(),
+        collector_url="https://monitor.example.net",
+        node_id="node-a",
+        region="Frankfurt",
+        secret=SECRET,
+        client=client,
+    )
+
+    assert result["accepted"] is True
+    assert len(client.calls) == 1
+    assert client.calls[0][0] == "https://monitor.example.net/api/v1/samples"
+    assert client.calls[0][1]["follow_redirects"] is False
