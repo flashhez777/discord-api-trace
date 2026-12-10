@@ -823,12 +823,19 @@ def _detect_probe_events(
 
 
 def _overall_status(probes: list[dict[str, Any]], status_page: dict[str, Any] | None) -> str:
+    # Historical feeds enrich the timeline; they are not user-facing service paths.
+    health_probes = [
+        item for item in probes
+        if item.get("category") != "status-history"
+    ]
     essential_ids = {"discord-web", "discord-api", "discord-gateway"}
     essential_down = any(
         item.get("id") in essential_ids and item.get("status") == "down"
-        for item in probes
+        for item in health_probes
     )
-    all_down = bool(probes) and all(item.get("status") == "down" for item in probes)
+    all_down = bool(health_probes) and all(
+        item.get("status") == "down" for item in health_probes
+    )
     indicator = (
         status_page.get("status", {}).get("indicator", "unknown")
         if status_page
@@ -855,14 +862,14 @@ def _overall_status(probes: list[dict[str, Any]], status_page: dict[str, Any] | 
     ):
         return "outage"
     if (
-        any(item.get("status") in ("down", "degraded") for item in probes)
+        any(item.get("status") in ("down", "degraded") for item in health_probes)
         or indicator in ("minor", "maintenance")
         or degraded_component
     ):
         return "degraded"
     if not status_page or indicator == "unknown":
         return "unknown"
-    if probes:
+    if health_probes:
         return "operational"
     return "unknown"
 
