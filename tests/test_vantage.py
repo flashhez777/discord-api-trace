@@ -602,17 +602,15 @@ def test_report_only_vantage_store_rejects_mutations(tmp_path):
 
 
 
-@pytest.mark.parametrize(
-    ("secret", "region"),
-    [
-        ("\\ud800" * 64, "Frankfurt"),
-        (SECRET, "Frankfurt\\ud800"),
-    ],
-)
-def test_upload_configuration_rejects_unpaired_unicode_surrogates(secret, region):
-    from discord_api_trace.vantage import _validate_region, _validate_secret
+def test_agent_secret_rejects_unpaired_unicode_surrogates():
+    from discord_api_trace.vantage import _validate_secret
 
-    with pytest.raises(ValueError):
-        _validate_secret(secret)
-    with pytest.raises(ValueError):
-        _validate_region(region)
+    with pytest.raises(ValueError, match="UTF-8"):
+        _validate_secret("\\ud800" * 64)
+
+
+def test_region_label_rejects_unpaired_unicode_surrogates():
+    from discord_api_trace.vantage import _validate_region
+
+    with pytest.raises(ValueError, match="printable"):
+        _validate_region("Frankfurt\\ud800")
