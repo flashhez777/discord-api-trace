@@ -505,6 +505,7 @@ exit /b %ERRORLEVEL%
         Write-Host "  Run in this or a new PowerShell window:" -ForegroundColor Cyan
         Write-Host "    discord-api-trace trace" -ForegroundColor White
         Write-Host "    discord-api-trace watch" -ForegroundColor White
+        Write-Host "    discord-api-trace ping" -ForegroundColor White
         Write-Host "    discord-api-trace scan" -ForegroundColor White
         Write-Host "    discord-api-trace status" -ForegroundColor White
         Write-Host "    discord-api-trace doctor" -ForegroundColor White
