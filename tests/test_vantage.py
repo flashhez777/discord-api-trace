@@ -463,6 +463,7 @@ def test_upload_validation_rejects_malformed_types_and_numeric_overflow(field, v
     [
         ("Content-Length: 2\r\nTransfer-Encoding: chunked\r\n", "transfer_encoding_not_supported"),
         ("Content-Length: 2\r\nContent-Length: 2\r\n", "duplicate_content_length"),
+        ("Content-Length: 2\r\nContent-Type: text/plain\r\n", "duplicate_content_type"),
     ],
 )
 def test_collector_rejects_ambiguous_http_body_framing(tmp_path, framing_headers, error):
@@ -598,3 +599,20 @@ def test_report_only_vantage_store_rejects_mutations(tmp_path):
             "0123456789abcdef0123456789abcdef",
             now=1_800_000_000,
         )
+
+
+
+@pytest.mark.parametrize(
+    ("secret", "region"),
+    [
+        ("\\ud800" * 64, "Frankfurt"),
+        (SECRET, "Frankfurt\\ud800"),
+    ],
+)
+def test_upload_configuration_rejects_unpaired_unicode_surrogates(secret, region):
+    from discord_api_trace.vantage import _validate_region, _validate_secret
+
+    with pytest.raises(ValueError):
+        _validate_secret(secret)
+    with pytest.raises(ValueError):
+        _validate_region(region)
