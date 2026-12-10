@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+from email.utils import parsedate_to_datetime
 import socket
 import ssl
 import time
@@ -39,6 +40,11 @@ class HttpTarget:
     url: str
     allow_client_error: bool = False
     parse_json: bool = False
+    max_body_bytes: int = 256_000
+
+    def __post_init__(self) -> None:
+        if self.max_body_bytes < 1:
+            raise ValueError("max_body_bytes must be positive")
 
 
 HTTP_TARGETS = (
@@ -49,6 +55,7 @@ HTTP_TARGETS = (
         "api",
         GATEWAY_API_URL,
         parse_json=True,
+        max_body_bytes=2_000_000,
     ),
     HttpTarget(
         "discord-docs",
@@ -82,6 +89,23 @@ HTTP_TARGETS = (
         "status",
         STATUS_SUMMARY_URL,
         parse_json=True,
+        max_body_bytes=2_000_000,
+    ),
+    HttpTarget(
+        "discord-status-incidents",
+        "Discord Recent Incident History",
+        "status-history",
+        "https://discordstatus.com/api/v2/incidents.json",
+        parse_json=True,
+        max_body_bytes=2_000_000,
+    ),
+    HttpTarget(
+        "discord-status-maintenances",
+        "Discord Recent Maintenance History",
+        "status-history",
+        "https://discordstatus.com/api/v2/scheduled-maintenances.json",
+        parse_json=True,
+        max_body_bytes=2_000_000,
     ),
 )
 
@@ -133,6 +157,21 @@ def _tls_metadata(response: httpx.Response) -> dict[str, Any]:
     return result
 
 
+def _parse_retry_after(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value.strip()))
+    except ValueError:
+        try:
+            expiry = parsedate_to_datetime(value)
+            if expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            return max(0.0, (expiry - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+
 def _probe_http(
     client: httpx.Client,
     target: HttpTarget,
@@ -143,65 +182,117 @@ def _probe_http(
     addresses, dns_ms, dns_error = resolver(host)
     started = time.perf_counter()
     payload: dict[str, Any] | None = None
+    body = bytearray()
+    body_truncated = False
+    headers = {"Range": f"bytes=0-{target.max_body_bytes - 1}"} if not target.parse_json else {}
 
-    headers = {"Range": "bytes=0-65535"} if not target.parse_json else {}
     try:
-        response = client.get(target.url, headers=headers)
-        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
-        code = response.status_code
-        if code < 400 or (target.allow_client_error and code < 500):
-            state = "up"
-        elif code < 500:
-            state = "degraded"
-        else:
-            state = "down"
+        with client.stream("GET", target.url, headers=headers) as response:
+            for chunk in response.iter_bytes():
+                remaining = target.max_body_bytes + 1 - len(body)
+                if remaining <= 0:
+                    body_truncated = True
+                    break
+                if len(chunk) > remaining:
+                    body.extend(chunk[:remaining])
+                    body_truncated = True
+                    break
+                body.extend(chunk)
+                if len(body) > target.max_body_bytes:
+                    body_truncated = True
+                    break
 
-        error: str | None = None
-        if target.parse_json:
-            try:
-                value = response.json()
-                if not isinstance(value, dict):
-                    raise ValueError("JSON root was not an object")
-                payload = value
-                if target.id == "discord-api":
-                    gateway_url = value.get("url")
-                    if not isinstance(gateway_url, str) or not gateway_url.startswith("wss://"):
-                        state = "degraded"
-                        error = "Get Gateway response did not contain a valid WSS URL"
-                elif target.id == "discord-status":
-                    # Validate the public Statuspage response before accepting the check.
-                    parse_status_summary(value)
-            except (ValueError, json.JSONDecodeError) as exc:
+            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+            code = response.status_code
+            if code == 429:
                 state = "degraded"
-                error = f"Invalid JSON/status response: {exc}"
+                classification = "rate_limited"
+            elif code < 400 or (target.allow_client_error and code < 500):
+                state = "up"
+                classification = "success"
+            elif code < 500:
+                state = "degraded"
+                classification = "client_error"
+            else:
+                state = "down"
+                classification = "server_error"
 
-        probe = {
-            "id": target.id,
-            "label": target.label,
-            "category": target.category,
-            "url": target.url,
-            "host": host,
-            "status": state,
-            "http_status": code,
-            "latency_ms": elapsed_ms,
-            "dns": {
-                "addresses": addresses,
-                "latency_ms": dns_ms,
-                "error": dns_error,
-            },
-            "tls": _tls_metadata(response),
-            "final_url": str(response.url),
-            "content_type": response.headers.get("content-type"),
-            "bytes_received": len(response.content),
-            "error": error,
-        }
+            error: str | None = None
+            if body_truncated and target.parse_json:
+                state = "degraded"
+                error = f"Response exceeded the {target.max_body_bytes}-byte JSON body limit"
+            elif target.parse_json:
+                try:
+                    value = json.loads(bytes(body))
+                    if not isinstance(value, dict):
+                        raise ValueError("JSON root was not an object")
+                    payload = value
+                    if target.id == "discord-api":
+                        gateway_url = value.get("url")
+                        if not isinstance(gateway_url, str) or not gateway_url.startswith("wss://"):
+                            state = "degraded"
+                            classification = "invalid_gateway_response"
+                            error = "Get Gateway response did not contain a valid WSS URL"
+                    elif target.id == "discord-status":
+                        parse_status_summary(value)
+                    elif target.id == "discord-status-incidents":
+                        if not isinstance(value.get("incidents"), list):
+                            raise ValueError("Incident history response is missing the incidents array")
+                    elif target.id == "discord-status-maintenances":
+                        if not isinstance(value.get("scheduled_maintenances"), list):
+                            raise ValueError("Maintenance history response is missing its array")
+                except (ValueError, json.JSONDecodeError) as exc:
+                    payload = None
+                    state = "degraded"
+                    classification = "invalid_json"
+                    error = f"Invalid JSON/status response: {exc}"
+
+            retry_after = _parse_retry_after(response.headers.get("retry-after"))
+            safe_headers = {
+                "server": response.headers.get("server"),
+                "cf_ray": response.headers.get("cf-ray"),
+                "request_id": response.headers.get("x-request-id"),
+                "rate_limit_remaining": response.headers.get("x-ratelimit-remaining"),
+                "retry_after": response.headers.get("retry-after"),
+            }
+            probe = {
+                "id": target.id,
+                "label": target.label,
+                "category": target.category,
+                "url": target.url,
+                "host": host,
+                "status": state,
+                "http_classification": classification,
+                "http_status": code,
+                "latency_ms": elapsed_ms,
+                "dns": {
+                    "addresses": addresses,
+                    "latency_ms": dns_ms,
+                    "error": dns_error,
+                },
+                "tls": _tls_metadata(response),
+                "redirect_chain": [
+                    {"status": item.status_code, "host": item.url.host}
+                    for item in response.history
+                ],
+                "final_url": str(response.url),
+                "content_type": response.headers.get("content-type"),
+                "headers": {key: value for key, value in safe_headers.items() if value is not None},
+                "retry_after_seconds": retry_after,
+                "bytes_received": len(body),
+                "body_truncated": body_truncated,
+                "error": error,
+            }
+
         logger.info(
-            "Probe %s: %s HTTP %s in %.2f ms (%d DNS address(es))",
+            "Probe %s: %s HTTP %s in %.2f ms (%d DNS address(es), %d bytes%s)",
             target.id,
             state,
             code,
             elapsed_ms,
             len(addresses),
+            len(body),
+            ", body truncated" if body_truncated else "",
         )
         return probe, payload
     except (httpx.HTTPError, OSError, ValueError) as exc:
@@ -214,6 +305,7 @@ def _probe_http(
             "url": target.url,
             "host": host,
             "status": "down",
+            "http_classification": "transport_error",
             "http_status": None,
             "latency_ms": elapsed_ms,
             "dns": {
@@ -222,9 +314,13 @@ def _probe_http(
                 "error": dns_error,
             },
             "tls": {},
+            "redirect_chain": [],
             "final_url": None,
             "content_type": None,
-            "bytes_received": 0,
+            "headers": {},
+            "retry_after_seconds": None,
+            "bytes_received": len(body),
+            "body_truncated": body_truncated,
             "error": message,
         }
         logger.warning("Probe %s failed after %.2f ms: %s", target.id, elapsed_ms, message)
