@@ -373,7 +373,7 @@ def cmd_ping(args: argparse.Namespace) -> int:
             cycle_started = time.perf_counter()
             sequence += 1
 
-            def sample_one(item: tuple[str, str]) -> tuple[str, str, dict[str, Any], float | None, float, str | None]:
+            def sample_one(item: tuple[str, str]) -> tuple[str, str, dict[str, Any], float | None, list[str], float, str | None]:
                 label, host = item
                 addresses, dns_ms, dns_error = resolve_host(host)
                 result = probe_tcp_connect(
@@ -384,7 +384,7 @@ def cmd_ping(args: argparse.Namespace) -> int:
                     timeout=args.timeout,
                 )
                 rtt = result.get("avg_ms") if result.get("successes", 0) else None
-                return label, host, result, rtt, dns_ms, dns_error
+                return label, host, result, rtt, addresses, dns_ms, dns_error
 
             entries = list(targets.items())
             with ThreadPoolExecutor(
@@ -393,7 +393,7 @@ def cmd_ping(args: argparse.Namespace) -> int:
             ) as pool:
                 results = list(pool.map(sample_one, entries))
 
-            for label, host, result, rtt, dns_ms, dns_error in results:
+            for label, host, result, rtt, addresses, dns_ms, dns_error in results:
                 histories[label].append(float(rtt) if rtt is not None else None)
                 rolling = _rolling_ping_stats(histories[label])
                 successful_samples += 1 if rtt is not None else 0
@@ -410,7 +410,7 @@ def cmd_ping(args: argparse.Namespace) -> int:
                     "address": result.get("address"),
                     "sample_packet_loss_pct": result.get("packet_loss_pct"),
                     "dns": {
-                        "addresses": addresses if (addresses := result.get("addresses")) else [],
+                        "addresses": addresses,
                         "latency_ms": dns_ms,
                         "error": dns_error,
                     },
