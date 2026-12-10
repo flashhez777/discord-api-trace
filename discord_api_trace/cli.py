@@ -629,7 +629,10 @@ def cmd_collect(args: argparse.Namespace) -> int:
 
 def cmd_vantages(args: argparse.Namespace) -> int:
     """Summarize remote measurements by agent, reported region, target and transport."""
-    store = VantageStore(args.data_dir / "vantages.sqlite3")
+    store = VantageStore(
+        args.data_dir / "vantages.sqlite3",
+        manage_retention=False,
+    )
     summaries = store.summaries(hours=args.hours)
     report = {
         "version": __version__,
@@ -906,7 +909,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 def cmd_metrics(args: argparse.Namespace) -> int:
     """Write local and remote-vantage Prometheus text exposition."""
     state = StateStore(args.data_dir / "state.json").load()
-    vantage_store = VantageStore(args.data_dir / "vantages.sqlite3")
+    vantage_store = VantageStore(
+        args.data_dir / "vantages.sqlite3",
+        manage_retention=False,
+    )
     sys.stdout.write(render_prometheus(state))
     sys.stdout.write(render_vantage_prometheus(vantage_store.summaries(hours=24)))
     return 0
