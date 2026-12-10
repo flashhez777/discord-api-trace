@@ -28,6 +28,7 @@ The live sampler probes targets concurrently, then performs one short Gateway ha
 | DNS addresses and duration | Local OS resolver | Addresses returned by this machine's configured DNS path |
 | TLS protocol, cipher and certificate expiry | Local HTTPS connection | TLS session details when available from the HTTP transport |
 | Gateway Hello latency | Local machine | Time to establish WSS and receive Discord's first Gateway Hello |
+| Gateway URL | Local state cache | Reused between samples; refreshed only after a failed WebSocket connection, following Discord's documented Get Gateway guidance |
 | Voice-region state | Discord Statuspage | State Discord publishes for each component under its Voice group |
 | Incident and maintenance records | Discord Statuspage | Public incident/maintenance announcements |
 | 24-hour availability / p50 / p95 | Local stored samples | Sample-based values for each local probe; not a provider SLA |
