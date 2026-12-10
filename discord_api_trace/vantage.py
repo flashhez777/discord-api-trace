@@ -765,6 +765,17 @@ class VantageStore:
         )
 
 
+class VantageHTTPServer(__import__("http.server", fromlist=["ThreadingHTTPServer"]).ThreadingHTTPServer):
+    """Threaded local collector server with a bounded socket timeout."""
+
+    request_queue_size = 64
+
+    def get_request(self):
+        request, client_address = super().get_request()
+        request.settimeout(10.0)
+        return request, client_address
+
+
 class SQLiteReplayGuard:
     """Replay guard backed by the collector database, including across restarts."""
 
@@ -854,13 +865,13 @@ def build_collector_handler(
                 return
 
             try:
+                # The collector server applies this limit before header parsing;
+                # retain it through the bounded body read and response write.
                 self.connection.settimeout(10.0)
                 body = self.rfile.read(body_length)
             except (TimeoutError, OSError):
                 self._respond(408, {"error": "body_read_timeout"})
                 return
-            finally:
-                self.connection.settimeout(None)
             if len(body) != body_length:
                 self._respond(400, {"error": "incomplete_body"})
                 return
