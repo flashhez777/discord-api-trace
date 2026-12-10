@@ -47,6 +47,8 @@ discord-api-trace watch --json
 
 # Latest sample, component health and local 24-hour metrics
 discord-api-trace status
+# Full live status report as JSON
+discord-api-trace status --json
 
 # Detected outages, recoveries, incidents and maintenance changes
 discord-api-trace history
