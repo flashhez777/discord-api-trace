@@ -58,7 +58,8 @@ def test_installer_uses_a_native_process_exit_code_helper():
     installer = Path("install.ps1").read_text(encoding="utf-8")
 
     assert "function Invoke-NativeProcess" in installer
-    assert "$PSNativeCommandUseErrorActionPreference" in installer
+    assert 'Get-Variable -Name "PSNativeCommandUseErrorActionPreference"' in installer
+    assert 'Set-Variable -Name "PSNativeCommandUseErrorActionPreference"' in installer
     assert "if ($exitCode -ne 0 -and -not $AllowFailure)" in installer
 
 
