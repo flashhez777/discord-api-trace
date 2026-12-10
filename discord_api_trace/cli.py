@@ -14,6 +14,7 @@ import time
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from http.server import ThreadingHTTPServer
 from statistics import mean, median
 from urllib.parse import urlsplit
 from urllib.request import getproxies, proxy_bypass
@@ -30,6 +31,14 @@ from .network import probe_icmp_echo, probe_tcp_connect
 from .state import StateStore
 from .telemetry import _gateway_uri, collect_telemetry, resolve_host, summarize_history
 from .tracker import scan
+from .vantage import (
+    VantageStore,
+    VantageUploadError,
+    build_collector_handler,
+    load_agent_keys,
+    send_measurement,
+    validate_agent_config,
+)
 
 console = Console()
 stderr_console = Console(stderr=True)
@@ -374,6 +383,8 @@ def cmd_ping(args: argparse.Namespace) -> int:
     observed_samples = 0
     successful_samples = 0
     failed_samples = 0
+    upload_failures = 0
+    agent_config = getattr(args, "agent_config", None)
     if not args.json:
         stderr_console.print(
             f"Live ping · {args.target} · every {args.interval:g}s · "
@@ -480,6 +491,27 @@ def cmd_ping(args: argparse.Namespace) -> int:
                     "rolling": rolling,
                     "error": result.get("error"),
                 }
+                if agent_config:
+                    try:
+                        accepted = send_measurement(
+                            record,
+                            collector_url=agent_config["collector_url"],
+                            node_id=agent_config["node_id"],
+                            region=agent_config.get("region"),
+                            secret=agent_config["secret"],
+                            timeout=agent_config.get("timeout", 5.0),
+                        )
+                        record["collector"] = {
+                            "status": "accepted",
+                            "sample_id": accepted.get("id"),
+                        }
+                    except (ValueError, VantageUploadError) as exc:
+                        upload_failures += 1
+                        record["collector"] = {
+                            "status": "error",
+                            "error": str(exc)[:180],
+                        }
+
                 if args.json:
                     print(json.dumps(record, ensure_ascii=False, separators=(",", ":")), flush=True)
                 else:
@@ -494,6 +526,12 @@ def cmd_ping(args: argparse.Namespace) -> int:
                         f"loss {loss_text} · "
                         f"{record['address'] or 'no address'}"
                     )
+                    if agent_config:
+                        upload = record["collector"]
+                        if upload["status"] == "accepted":
+                            console.print(f"  [green]Collector accepted sample #{upload.get('sample_id')}[/green]")
+                        else:
+                            console.print(f"  [red]Collector upload failed:[/red] {upload['error']}")
 
             elapsed = time.perf_counter() - cycle_started
             remaining = max(0.0, args.interval - elapsed)
@@ -503,10 +541,132 @@ def cmd_ping(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         if not args.json:
             console.print("\nLive ping stopped.")
-        logger.info("Live TCP ping stopped by user")
+        logger.info("Live ping stopped by user")
+        return 1 if upload_failures else 0
+
+    return (
+        0
+        if observed_samples
+        and failed_samples == 0
+        and successful_samples == observed_samples
+        and upload_failures == 0
+        else 1
+    )
+
+
+def cmd_agent(args: argparse.Namespace) -> int:
+    """Run local live probes and publish each measured sample to a collector."""
+    secret = os.environ.get(args.key_env)
+    if not secret:
+        stderr_console.print(
+            f"[red]Agent key is missing.[/red] Set environment variable {args.key_env} "
+            "to this node's unique HMAC secret."
+        )
+        return 2
+    try:
+        validate_agent_config(
+            collector_url=args.collector_url,
+            node_id=args.node_id,
+            region=args.region,
+            secret=secret,
+            timeout=args.upload_timeout,
+        )
+    except ValueError as exc:
+        stderr_console.print(f"[red]Invalid agent configuration:[/red] {exc}")
+        return 2
+    args.agent_config = {
+        "collector_url": args.collector_url,
+        "node_id": args.node_id,
+        "region": args.region,
+        "secret": secret,
+        "timeout": args.upload_timeout,
+    }
+    return cmd_ping(args)
+
+
+def cmd_collect(args: argparse.Namespace) -> int:
+    """Serve the authenticated collector on loopback behind an HTTPS reverse proxy."""
+    try:
+        keys = load_agent_keys(args.key_file)
+        if not 1 <= args.port <= 65535:
+            raise ValueError("collector port must be between 1 and 65535")
+        if not 1 <= args.max_samples <= 1_000_000:
+            raise ValueError("max samples must be between 1 and 1000000")
+        store = VantageStore(
+            args.data_dir / "vantages.sqlite3",
+            max_samples=args.max_samples,
+        )
+        server = ThreadingHTTPServer(
+            ("127.0.0.1", args.port),
+            build_collector_handler(keys, store),
+        )
+        server.daemon_threads = True
+    except (OSError, ValueError) as exc:
+        stderr_console.print(f"[red]Cannot start vantage collector:[/red] {exc}")
+        return 2
+
+    stderr_console.print(
+        f"Multi-vantage collector listening on http://127.0.0.1:{args.port} "
+        f"for {len(keys)} configured agent(s). Put an HTTPS reverse proxy in front "
+        "before accepting remote agents. Press Ctrl+C to stop."
+    )
+    try:
+        server.serve_forever(poll_interval=0.5)
+    except KeyboardInterrupt:
+        stderr_console.print("\nVantage collector stopped.")
+    finally:
+        server.server_close()
+    return 0
+
+
+def cmd_vantages(args: argparse.Namespace) -> int:
+    """Summarize remote measurements by agent, reported region, target and transport."""
+    store = VantageStore(args.data_dir / "vantages.sqlite3")
+    summaries = store.summaries(hours=args.hours)
+    report = {
+        "version": __version__,
+        "window_hours": args.hours,
+        "region_metadata": "agent_reported_not_geographically_verified",
+        "vantages": summaries,
+    }
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
         return 0
 
-    return 0 if observed_samples and failed_samples == 0 and successful_samples == observed_samples else 1
+    if not summaries:
+        console.print(f"No remote vantage samples stored in the last {args.hours:g} hour(s).")
+        console.print("Run one or more agent nodes and point them at your collector.")
+        return 0
+
+    table = Table(title=f"Remote Discord edge measurements · last {args.hours:g} hours")
+    table.add_column("Agent", style="cyan")
+    table.add_column("Reported region")
+    table.add_column("Target")
+    table.add_column("Transport")
+    table.add_column("Samples", justify="right")
+    table.add_column("Availability", justify="right")
+    table.add_column("RTT avg / p95", justify="right")
+    table.add_column("Packet loss", justify="right")
+    table.add_column("Last seen")
+    for item in summaries:
+        table.add_row(
+            item["node_id"],
+            item["region"],
+            item["target"],
+            item["transport"],
+            str(item["samples"]),
+            f"{item['availability_pct']:.2f}%",
+            f"{_latency(item['rtt_avg_ms'])} / {_latency(item['rtt_p95_ms'])}",
+            (
+                f"{item['packet_loss_pct_avg']:.2f}%"
+                if isinstance(item.get("packet_loss_pct_avg"), (int, float))
+                else "—"
+            ),
+            str(item["last_seen"]),
+        )
+    console.print(table)
+    console.print("Region labels are self-reported by agents and are not independently verified.")
+    return 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -754,6 +914,40 @@ def cmd_history(args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_ping_arguments(ping_parser: argparse.ArgumentParser) -> None:
+    ping_parser.add_argument(
+        "--target",
+        choices=("gateway", "api", "web", "cdn", "media", "invites", "status", "docs", "all"),
+        default="gateway",
+        help="Discord service edge to probe (default: gateway)",
+    )
+    ping_parser.add_argument(
+        "--mode",
+        choices=("auto", "icmp", "tcp"),
+        default="auto",
+        help="Measurement: ICMP Echo first with TCP fallback (auto), ICMP only, or TCP only",
+    )
+    ping_parser.add_argument(
+        "--interval",
+        type=float,
+        default=1.0,
+        help="Seconds between samples (default: 1.0; minimum: 0.25)",
+    )
+    ping_parser.add_argument(
+        "--count",
+        type=int,
+        default=0,
+        help="Number of samples; 0 runs until Ctrl+C (default: 0)",
+    )
+    ping_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=2.0,
+        help="Timeout per ICMP Echo or TCP connect attempt in seconds (default: 2.0)",
+    )
+    ping_parser.add_argument("--json", action="store_true", help="Emit newline-delimited JSON samples")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="discord-api-trace",
@@ -799,38 +993,37 @@ def build_parser() -> argparse.ArgumentParser:
         "ping",
         help="Continuously measure real ICMP Echo RTT with a labelled TCP fallback",
     )
-    ping_parser.add_argument(
-        "--target",
-        choices=("gateway", "api", "web", "cdn", "media", "invites", "status", "docs", "all"),
-        default="gateway",
-        help="Discord service edge to probe (default: gateway)",
-    )
-    ping_parser.add_argument(
-        "--mode",
-        choices=("auto", "icmp", "tcp"),
-        default="auto",
-        help="Measurement: ICMP Echo first with TCP fallback (auto), ICMP only, or TCP only",
-    )
-    ping_parser.add_argument(
-        "--interval",
-        type=float,
-        default=1.0,
-        help="Seconds between samples (default: 1.0; minimum: 0.25)",
-    )
-    ping_parser.add_argument(
-        "--count",
-        type=int,
-        default=0,
-        help="Number of samples; 0 runs until Ctrl+C (default: 0)",
-    )
-    ping_parser.add_argument(
-        "--timeout",
-        type=float,
-        default=2.0,
-        help="Timeout per ICMP Echo or TCP connect attempt in seconds (default: 2.0)",
-    )
-    ping_parser.add_argument("--json", action="store_true", help="Emit newline-delimited JSON samples")
+    _add_ping_arguments(ping_parser)
     ping_parser.set_defaults(func=cmd_ping)
+
+    agent_parser = subparsers.add_parser(
+        "agent",
+        help="Measure Discord edge RTT locally and upload signed samples to a remote collector",
+    )
+    _add_ping_arguments(agent_parser)
+    agent_parser.add_argument("--collector-url", required=True, help="HTTPS collector origin (loopback HTTP is allowed for local tests)")
+    agent_parser.add_argument("--node-id", required=True, help="Stable per-agent ID matching the collector key file")
+    agent_parser.add_argument("--region", help="Self-reported agent location; not independently verified")
+    agent_parser.add_argument("--key-env", default="DISCORD_API_TRACE_AGENT_KEY", help="Environment variable holding this node's HMAC secret")
+    agent_parser.add_argument("--upload-timeout", type=float, default=5.0, help="Collector request timeout in seconds")
+    agent_parser.set_defaults(func=cmd_agent)
+
+    collect_parser = subparsers.add_parser(
+        "collect",
+        help="Run the authenticated multi-vantage collector on 127.0.0.1",
+    )
+    collect_parser.add_argument("--key-file", type=Path, required=True, help="JSON file mapping node IDs to unique HMAC secrets")
+    collect_parser.add_argument("--port", type=int, default=8787, help="Local collector port (default: 8787)")
+    collect_parser.add_argument("--max-samples", type=int, default=50000, help="Maximum retained remote samples (default: 50000)")
+    collect_parser.set_defaults(func=cmd_collect)
+
+    vantages_parser = subparsers.add_parser(
+        "vantages",
+        help="Show latency and availability grouped by remote agent and reported region",
+    )
+    vantages_parser.add_argument("--hours", type=float, default=24.0, help="Aggregation window in hours (default: 24)")
+    vantages_parser.add_argument("--json", action="store_true", help="Print remote vantage summaries as JSON")
+    vantages_parser.set_defaults(func=cmd_vantages)
 
     scan_parser = subparsers.add_parser(
         "scan",
@@ -870,8 +1063,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--limit must be at least 1")
     if args.command == "watch" and args.interval < 1:
         parser.error("--interval must be at least 1 for watch")
-    if args.command == "ping" and args.interval < 0.25:
-        parser.error("--interval must be at least 0.25 for ping")
+    if args.command in ("ping", "agent") and args.interval < 0.25:
+        parser.error("--interval must be at least 0.25 for ping/agent")
+    if args.command in ("ping", "agent") and (args.count < 0 or not math.isfinite(args.timeout) or args.timeout <= 0):
+        parser.error("ping/agent count and timeout must be non-negative/positive")
+    if args.command == "vantages" and (not math.isfinite(args.hours) or not 0 < args.hours <= 24 * 365):
+        parser.error("--hours must be greater than 0 and at most 8760")
     args.data_dir = args.data_dir.expanduser()
     # doctor must remain usable when the selected state/log directory is not writable.
     log_file = (
