@@ -4,6 +4,8 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
+import discord_api_trace.telemetry as telemetry
+
 from discord_api_trace.telemetry import (
     _gateway_uri,
     _overall_status,
@@ -81,6 +83,30 @@ def fake_resolver(_host):
     return ["203.0.113.10", "2001:db8::10"], 0.25, None
 
 
+@pytest.fixture(autouse=True)
+def fake_direct_tcp_probe(monkeypatch):
+    def fake_probe(host, *, addresses=None, port=443, samples=3, timeout=1.5, **_kwargs):
+        return {
+            "status": "up",
+            "transport": "direct_tcp_connect",
+            "host": host,
+            "port": port,
+            "address": (addresses or ["203.0.113.10"])[0],
+            "attempts": samples,
+            "successes": samples,
+            "packet_loss_pct": 0.0,
+            "samples_ms": [20.0] * samples,
+            "min_ms": 20.0,
+            "avg_ms": 20.0,
+            "median_ms": 20.0,
+            "max_ms": 20.0,
+            "jitter_ms": 0.0,
+            "errors": [],
+        }
+
+    monkeypatch.setattr(telemetry, "probe_tcp_connect", fake_probe)
+
+
 def make_http_client(*, outage=False, status=None):
     status = status or status_payload()
 
@@ -135,7 +161,13 @@ def test_trace_saves_live_baseline_and_gateway_hello_without_identifying(tmp_pat
     assert gateway_result["status"] == "up"
     assert gateway_result["hello_received"] is True
     assert gateway_result["heartbeat_interval_ms"] == 45000
+    assert gateway_result["connect_ms"] is not None
+    assert gateway_result["hello_wait_ms"] is not None
+    assert gateway_result["latency_ms"] == pytest.approx(
+        gateway_result["connect_ms"] + gateway_result["hello_wait_ms"], abs=0.1
+    )
     assert gateway_result["ping_rtt_ms"] is not None
+    assert gateway_result["tcp_connect"]["transport"] == "direct_tcp_connect"
     assert gateway.ping_calls == 1
     assert "v=10" in observed["uri"]
     assert "encoding=json" in observed["uri"]
@@ -380,6 +412,72 @@ def test_failed_cached_gateway_connection_refreshes_url_once(tmp_path):
     assert state["gateway_url"] == "wss://gateway.discord.gg/gateway-v2/"
     assert state["gateway_url_fetched_at"] == result["timestamp"]
 
+
+
+def test_http_probe_separates_tcp_connect_ttfb_and_body_download(monkeypatch):
+    import discord_api_trace.telemetry as telemetry_module
+
+    target = HttpTarget(
+        "discord-web",
+        "Discord Web",
+        "web",
+        "https://discord.com/",
+    )
+    monkeypatch.setattr(
+        telemetry_module,
+        "probe_tcp_connect",
+        lambda host, **_kwargs: {
+            "status": "up",
+            "transport": "direct_tcp_connect",
+            "host": host,
+            "avg_ms": 18.5,
+            "samples_ms": [18.0, 18.5, 19.0],
+            "packet_loss_pct": 0.0,
+        },
+    )
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, content=b"payload", request=request)
+        )
+    )
+
+    probe, _payload = _probe_http(client, target, fake_resolver)
+
+    assert probe["tcp_connect"]["avg_ms"] == 18.5
+    assert probe["tcp_connect"]["transport"] == "direct_tcp_connect"
+    assert probe["ttfb_ms"] is not None
+    assert probe["download_ms"] is not None
+    assert probe["latency_ms"] >= probe["ttfb_ms"]
+
+
+def test_summarize_history_keeps_http_tcp_and_gateway_rtt_separate():
+    history = [
+        {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "probes": [
+                {
+                    "id": "discord-web",
+                    "status": "up",
+                    "latency_ms": 80.0,
+                    "tcp_connect": {"avg_ms": 20.0, "packet_loss_pct": 0.0},
+                },
+                {
+                    "id": "discord-gateway",
+                    "status": "up",
+                    "latency_ms": 60.0,
+                    "ping_rtt_ms": 25.0,
+                    "tcp_connect": {"avg_ms": 15.0, "packet_loss_pct": 0.0},
+                },
+            ],
+        }
+    ]
+
+    metrics = summarize_history(history)
+
+    assert metrics["discord-web"]["tcp_connect_ms_p50"] == 20.0
+    assert metrics["discord-gateway"]["tcp_connect_ms_p50"] == 15.0
+    assert metrics["discord-gateway"]["ping_rtt_ms_p50"] == 25.0
+    assert metrics["discord-gateway"]["latency_ms_p50"] == 60.0
 
 
 def test_http_probe_enforces_a_strict_response_body_limit():
