@@ -75,7 +75,6 @@ discord-api-trace collect --key-file agent-keys.json
 discord-api-trace agent --collector-url https://monitor.example.net --node-id eu-frankfurt-1 --region Frankfurt --target all --interval 5
 discord-api-trace vantages --hours 24
 
-
 # Detected outages, recoveries, incidents and maintenance changes
 discord-api-trace history
 discord-api-trace history --json
@@ -194,7 +193,7 @@ npm install
 npm run lint:md
 ```
 
-See [telemetry architecture](docs/TELEMETRY.md), [source policy](docs/SOURCES.md), and [Discord API research notes](docs/DISCORD_API_RESEARCH.md).
+See [telemetry architecture](docs/TELEMETRY.md), [multi-vantage deployment](docs/MULTI_VANTAGE.md), [source policy](docs/SOURCES.md), and [Discord API research notes](docs/DISCORD_API_RESEARCH.md).
 
 ## License
 
