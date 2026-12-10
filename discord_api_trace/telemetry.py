@@ -113,6 +113,7 @@ VOICE_GROUP_NAME = "voice"
 EVENT_HISTORY_LIMIT = 10_000
 TELEMETRY_HISTORY_LIMIT = 2_880
 STATUS_HISTORY_REFRESH_SECONDS = 300
+STATUS_HISTORY_RETRY_SECONDS = 60
 
 
 def utc_now() -> str:
@@ -771,8 +772,21 @@ def _detect_status_events(
                         url=item.get("shortlink") or "https://discordstatus.com/",
                     )
             current_ids = {item["id"] for item in current.get(collection, [])}
+            history_records = (
+                state.get("status_incident_history", [])
+                if collection == "incidents"
+                else state.get("status_maintenance_history", [])
+            )
+            history_by_id = {
+                str(item.get("id")): item
+                for item in history_records
+                if isinstance(item, dict)
+            }
             for previous_id, previous_item in old_records.items():
                 if previous_id not in current_ids:
+                    historical = history_by_id.get(previous_id, {})
+                    if historical.get("status") in ("resolved", "postmortem", "completed"):
+                        continue
                     _add_event(
                         state,
                         events,
@@ -876,17 +890,26 @@ def _overall_status(probes: list[dict[str, Any]], status_page: dict[str, Any] | 
 
 
 def _status_history_due(state: dict[str, Any], now: datetime | None = None) -> bool:
-    previous = state.get("status_history_last_fetched_at")
-    if not previous:
-        return True
-    try:
-        last_fetched = datetime.fromisoformat(str(previous).replace("Z", "+00:00"))
-        if last_fetched.tzinfo is None:
-            last_fetched = last_fetched.replace(tzinfo=timezone.utc)
-    except (TypeError, ValueError):
-        return True
+    last_success = state.get("status_history_last_fetched_at")
+    last_attempt = state.get("status_history_last_attempt_at")
     current = now or datetime.now(timezone.utc)
-    return (current - last_fetched).total_seconds() >= STATUS_HISTORY_REFRESH_SECONDS
+
+    def parse_timestamp(value: Any) -> datetime | None:
+        if not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            return None
+
+    success_time = parse_timestamp(last_success)
+    attempt_time = parse_timestamp(last_attempt)
+    if attempt_time and (success_time is None or attempt_time > success_time):
+        return (current - attempt_time).total_seconds() >= STATUS_HISTORY_RETRY_SECONDS
+    if success_time is None:
+        return True
+    return (current - success_time).total_seconds() >= STATUS_HISTORY_REFRESH_SECONDS
 
 
 def _detect_status_history_events(
@@ -1110,6 +1133,7 @@ def collect_telemetry(
         status_history_error: str | None = None
         status_history_refreshed = False
         if status_history_due:
+            state["status_history_last_attempt_at"] = timestamp
             incident_payload = payloads.get("discord-status-incidents")
             maintenance_payload = payloads.get("discord-status-maintenances")
             try:
@@ -1131,18 +1155,21 @@ def collect_telemetry(
                 state["status_incident_history"] = incidents
                 state["status_maintenance_history"] = maintenances
                 state["status_history_last_fetched_at"] = timestamp
+                state["status_history_last_error"] = None
                 status_history_refreshed = True
             except ValueError as exc:
                 status_history_error = str(exc)
+                state["status_history_last_error"] = status_history_error
                 logger.warning("Discord Statuspage history refresh failed: %s", exc)
 
         status_history = {
             "cached": not status_history_refreshed,
             "refresh_due": status_history_due,
             "last_fetched_at": state.get("status_history_last_fetched_at"),
+            "last_attempt_at": state.get("status_history_last_attempt_at"),
             "incidents": state.get("status_incident_history", []),
             "maintenances": state.get("status_maintenance_history", []),
-            "error": status_history_error,
+            "error": status_history_error or state.get("status_history_last_error"),
         }
 
         overall = _overall_status(probes, status_page)
@@ -1222,6 +1249,8 @@ def collect_telemetry(
                 "telemetry_history",
                 "status_page_snapshot",
                 "status_history_last_fetched_at",
+                "status_history_last_attempt_at",
+                "status_history_last_error",
                 "status_incident_history",
                 "status_maintenance_history",
                 "last_telemetry_at",
