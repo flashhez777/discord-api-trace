@@ -49,6 +49,7 @@ _AGENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{16,96}$")
 _SIGNATURE_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _ALLOWED_TARGET_HOSTS = {
+    "gateway": {"gateway.discord.gg"},
     "api": {"discord.com"},
     "web": {"discord.com"},
     "cdn": {"cdn.discordapp.com"},
@@ -252,10 +253,7 @@ def load_agent_keys(path: Path | str) -> dict[str, str]:
 def _validate_target_host(target: str, host: str) -> str:
     normalized = host.casefold().rstrip(".")
     allowed = _ALLOWED_TARGET_HOSTS.get(target)
-    if target == "gateway":
-        if normalized != "discord.gg" and not normalized.endswith(".discord.gg"):
-            raise ValueError("host does not match the allowed Discord Gateway domain")
-    elif not allowed or normalized not in allowed:
+    if not allowed or normalized not in allowed:
         raise ValueError("host does not match the allowed Discord target for this probe")
     return normalized
 
@@ -278,7 +276,7 @@ def normalize_upload(
         raise ValueError("sample must be a JSON object")
 
     target = sample.get("target")
-    if not isinstance(target, str) or target not in {*_ALLOWED_TARGET_HOSTS, "gateway"}:
+    if not isinstance(target, str) or target not in _ALLOWED_TARGET_HOSTS:
         raise ValueError("sample target is not supported")
     host = sample.get("host")
     if not isinstance(host, str) or len(host) > 253:
@@ -655,7 +653,7 @@ class VantageStore:
             clauses.append("node_id = ?")
             parameters.append(_validate_agent_id(node_id))
         if target is not None:
-            if target not in {*_ALLOWED_TARGET_HOSTS, "gateway"}:
+            if target not in _ALLOWED_TARGET_HOSTS:
                 raise ValueError("unknown target filter")
             clauses.append("target = ?")
             parameters.append(target)
