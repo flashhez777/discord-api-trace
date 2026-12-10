@@ -325,7 +325,7 @@ def test_failed_cached_gateway_connection_refreshes_url_once(tmp_path):
     def connect(uri, **_kwargs):
         nonlocal websocket_calls
         websocket_calls += 1
-        if websocket_calls == 2:
+        if websocket_calls == 1:
             raise OSError("cached Gateway URL connection failed")
         return FakeGateway()
 
@@ -348,7 +348,7 @@ def test_failed_cached_gateway_connection_refreshes_url_once(tmp_path):
     state = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
 
     assert gateway_calls == 2
-    assert websocket_calls == 3  # failed cached URL, then successful refreshed URL
+    assert websocket_calls == 2  # failed cached URL, then successful refreshed URL
     assert api_probe["status"] == "up"
     assert gateway_probe["status"] == "up"
     assert state["gateway_url"] == "wss://gateway.discord.gg/gateway-v2/"
