@@ -229,3 +229,34 @@ def test_gateway_url_rejects_nonstandard_ports_and_credentials():
         _gateway_uri("wss://gateway.discord.gg:444/")
     with pytest.raises(ValueError):
         _gateway_uri("wss://user@gateway.discord.gg/")
+
+
+def test_trace_records_incident_and_component_removal_transitions(tmp_path):
+    initial_status = status_payload(incident=True)
+    initial_status["components"].append({
+        "id": "retired-region",
+        "name": "Retired Region",
+        "status": "operational",
+        "group": False,
+        "group_id": None,
+    })
+    collect_telemetry(
+        str(tmp_path),
+        http_client=make_http_client(status=initial_status),
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+
+    result = collect_telemetry(
+        str(tmp_path),
+        http_client=make_http_client(status=status_payload()),
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+
+    transitions = [
+        item for item in result["new_events"]
+        if item["type"] in ("status_incident", "status_component_removed")
+    ]
+    assert any("no longer listed" in item["title"] for item in transitions)
+    assert any(item["type"] == "status_component_removed" for item in transitions)
