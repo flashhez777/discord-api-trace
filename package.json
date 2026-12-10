@@ -1,0 +1,15 @@
+{
+  "name": "discord-api-trace",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Node.js-managed project tooling for Discord API Trace (Python application).",
+  "scripts": {
+    "format:check": "prettier --check \"**/*.{md,json,yml,yaml,toml}\"",
+    "format": "prettier --write \"**/*.{md,json,yml,yaml,toml}\"",
+    "lint:md": "markdownlint-cli2 \"**/*.md\""
+  },
+  "devDependencies": {
+    "markdownlint-cli2": "0.18.1",
+    "prettier": "3.6.2"
+  }
+}

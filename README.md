@@ -30,8 +30,7 @@ The release download is published by the repository's release workflow. For a so
 ```powershell
 git clone https://github.com/flashhez777/discord-api-trace.git "$env:USERPROFILE\discord-api-trace"
 Set-Location "$env:USERPROFILE\discord-api-trace"
-.
-\install.ps1
+.\install.ps1
 ```
 
 ## Commands

@@ -1,0 +1,71 @@
+name: Publish release
+
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install project dependencies and verify tests
+        run: |
+          python -m pip install -e ".[dev]"
+          npm install --no-audit --no-fund
+          python -m pytest -q
+          npm run lint:md
+      - name: Read version and check release state
+        id: release
+        shell: bash
+        run: |
+          version="v$(tr -d '[:space:]' < VERSION)"
+          if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "VERSION must be a semantic version such as 0.0.0" >&2
+            exit 1
+          fi
+          echo "tag=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "$version" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release $version already exists; no assets will be overwritten."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Package source archive
+        if: steps.release.outputs.exists == 'false'
+        run: |
+          mkdir -p dist
+          git archive --format=zip --prefix=discord-api-trace/ --output=dist/discord-api-trace.zip HEAD
+          (cd dist && sha256sum discord-api-trace.zip > SHA256SUMS)
+      - name: Publish versioned release and installer assets
+        if: steps.release.outputs.exists == 'false'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: discord-api-trace ${{ steps.release.outputs.tag }}
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            dist/discord-api-trace.zip
+            dist/SHA256SUMS
+            install.ps1
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
