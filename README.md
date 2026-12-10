@@ -50,6 +50,10 @@ discord-api-trace ping --target cdn --count 10
 discord-api-trace ping --target all --interval 1
 discord-api-trace ping --target gateway --json
 
+# Require true ICMP Echo only, or force TCP connect RTT
+discord-api-trace ping --mode icmp
+discord-api-trace ping --mode tcp
+
 # Machine-readable sample / newline-delimited samples while watching
 discord-api-trace trace --json
 discord-api-trace watch --json
@@ -92,7 +96,7 @@ The Gateway check is intentionally read-only. It records direct TCP/443 connect 
 
 Discord's official Statuspage publishes service components and grouped Voice-region components such as Atlanta, Brazil, Frankfurt, Hong Kong, India, Japan, Rotterdam, Singapore, South Africa, South Korea, Sydney and US regions. Discord API Trace discovers these components dynamically from the official response; it does not hard-code a frozen region list.
 
-Those regional states are **Discord-reported status**, not direct measurements from each region. DNS answers, direct TCP connect RTT, TLS details, HTTP response codes and WebSocket Ping/Pong RTT are measured from the machine where Discord API Trace runs. The `ping` command defaults to one real ICMP Echo sample per second on Windows, falling back transparently to a clearly labelled direct TCP/443 handshake when ICMP is unavailable. On Linux/macOS, this release uses direct TCP/443 because native ICMP support is not implemented there. Choose `--target gateway|api|web|cdn|media|invites|status|docs|all`, `--count N`, and `--json` for JSON-lines output. TCP fallback RTT is explicitly labelled and is not an ICMP Echo measurement. A single PC cannot independently measure RTT from every Discord point of presence. To obtain genuine multi-vantage latency, run separate agents on remote machines in those regions and aggregate their samples.
+Those regional states are **Discord-reported status**, not direct measurements from each region. DNS answers, direct TCP connect RTT, TLS details, HTTP response codes and WebSocket Ping/Pong RTT are measured from the machine where Discord API Trace runs. The `ping` command defaults to one real ICMP Echo sample per second on Windows, falling back transparently to a clearly labelled direct TCP/443 handshake when ICMP is unavailable. On Linux/macOS, this release uses direct TCP/443 because native ICMP support is not implemented there. `--mode icmp` requires ICMP with no fallback; `--mode tcp` forces TCP. Choose `--target gateway|api|web|cdn|media|invites|status|docs|all`, `--count N`, and `--json` for JSON-lines output. TCP fallback RTT is explicitly labelled and is not an ICMP Echo measurement. A single PC cannot independently measure RTT from every Discord point of presence. To obtain genuine multi-vantage latency, run separate agents on remote machines in those regions and aggregate their samples.
 
 ### Results and history
 
