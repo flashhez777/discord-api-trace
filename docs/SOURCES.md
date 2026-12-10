@@ -17,7 +17,7 @@ Discord API Trace separates **live service telemetry** from **published API-chan
 - Public API base and version: <https://discord.com/api/v10>
 - Get Gateway endpoint: <https://discord.com/api/v10/gateway>
 - Gateway documentation: <https://docs.discord.com/developers/events/gateway>
-- The monitor performs an unauthenticated GET /gateway, validates the returned WSS URL against the official discord.gg domain, opens a WebSocket connection, and waits for the documented Hello event (opcode 10).
+- The monitor performs an unauthenticated GET /gateway on the first sample, validates and caches the returned WSS URL against the official discord.gg domain, opens a WebSocket connection, and waits for the documented Hello event (opcode 10). It reuses the cached URL and requests a fresh one only when a WebSocket connection fails.
 - It validates heartbeat_interval, then closes the WebSocket normally. It does not send Identify, authenticate, request intents, subscribe to guild events, or access user/bot account data.
 
 ### Local network vantage
