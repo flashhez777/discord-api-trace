@@ -814,10 +814,20 @@ def build_collector_handler(
             if self.path != API_PATH:
                 self._respond(404, {"error": "not_found"})
                 return
-            raw_length = self.headers.get("Content-Length")
-            if raw_length is None:
+            # Reject ambiguous HTTP request framing before reading a body.
+            # The collector accepts a single Content-Length and never supports
+            # Transfer-Encoding, preventing proxy/parser framing disagreement.
+            if self.headers.get("Transfer-Encoding") is not None:
+                self._respond(400, {"error": "transfer_encoding_not_supported"})
+                return
+            content_lengths = self.headers.get_all("Content-Length", [])
+            if not content_lengths:
                 self._respond(411, {"error": "content_length_required"})
                 return
+            if len(content_lengths) != 1:
+                self._respond(400, {"error": "duplicate_content_length"})
+                return
+            raw_length = content_lengths[0]
             try:
                 body_length = int(raw_length)
             except ValueError:
