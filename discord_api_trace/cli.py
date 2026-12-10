@@ -10,6 +10,11 @@ import platform
 import sys
 import tempfile
 import time
+from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from statistics import mean, median
+from urllib.parse import urlsplit
 from urllib.request import getproxies, proxy_bypass
 from pathlib import Path
 from typing import Any
@@ -20,6 +25,7 @@ from rich.table import Table
 from . import __version__
 from .logging_config import configure_logging
 from .metrics import render_prometheus
+from .network import probe_tcp_connect
 from .state import StateStore
 from .telemetry import collect_telemetry, resolve_host, summarize_history
 from .tracker import scan
@@ -27,6 +33,16 @@ from .tracker import scan
 console = Console()
 stderr_console = Console(stderr=True)
 logger = logging.getLogger("discord_api_trace.cli")
+
+PING_TARGETS = {
+    "gateway": "gateway.discord.gg",
+    "web": "discord.com",
+    "cdn": "cdn.discordapp.com",
+    "media": "media.discordapp.net",
+    "invites": "discord.gg",
+    "status": "discordstatus.com",
+    "docs": "docs.discord.com",
+}
 
 
 def default_data_dir() -> Path:
@@ -93,8 +109,9 @@ def _render_telemetry(result: dict[str, Any]) -> None:
     table.add_column("Service", style="cyan")
     table.add_column("State", style="bold")
     table.add_column("HTTP", justify="right")
-    table.add_column("Latency", justify="right")
-    table.add_column("Ping RTT", justify="right")
+    table.add_column("Response / Hello", justify="right")
+    table.add_column("TCP connect", justify="right")
+    table.add_column("Gateway WS RTT", justify="right")
     table.add_column("DNS", justify="right")
     table.add_column("TLS", overflow="fold")
     for probe in result.get("probes", []):
@@ -109,6 +126,7 @@ def _render_telemetry(result: dict[str, Any]) -> None:
             str(probe.get("status", "unknown")),
             str(probe.get("http_status") or "—"),
             _latency(probe.get("latency_ms")),
+            _latency((probe.get("tcp_connect") or {}).get("avg_ms")),
             _latency(probe.get("ping_rtt_ms")),
             str(len(addresses)),
             tls_text,
@@ -291,6 +309,142 @@ def cmd_watch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _rolling_ping_stats(history: deque[float | None]) -> dict[str, Any]:
+    values = [value for value in history if isinstance(value, (int, float))]
+    differences = [
+        abs(current - previous)
+        for previous, current in zip(values, values[1:])
+    ]
+    total = len(history)
+    return {
+        "samples": total,
+        "successes": len(values),
+        "failures": total - len(values),
+        "packet_loss_pct": round((total - len(values)) / total * 100, 2) if total else None,
+        "min_ms": round(min(values), 2) if values else None,
+        "avg_ms": round(mean(values), 2) if values else None,
+        "median_ms": round(median(values), 2) if values else None,
+        "max_ms": round(max(values), 2) if values else None,
+        "jitter_ms": round(mean(differences), 2) if differences else (0.0 if values else None),
+    }
+
+
+def _ping_target_hosts(target: str, data_dir: Path) -> dict[str, str]:
+    targets = dict(PING_TARGETS)
+    if target in ("gateway", "all"):
+        try:
+            state = StateStore(data_dir / "state.json").load()
+            cached_url = state.get("gateway_url")
+            host = urlsplit(str(cached_url or "")).hostname
+            if host and (host == "discord.gg" or host.endswith(".discord.gg")):
+                targets["gateway"] = host
+        except (OSError, ValueError):
+            logger.debug("Could not read cached Gateway URL; using the documented public host")
+
+    if target == "all":
+        return targets
+    return {target: targets[target]}
+
+
+def cmd_ping(args: argparse.Namespace) -> int:
+    """Continuously sample direct TCP-connect RTT to actual Discord edge hosts."""
+    if args.interval < 0.25:
+        stderr_console.print("[red]Ping interval must be at least 0.25 seconds.[/red]")
+        return 2
+    if args.count < 0:
+        stderr_console.print("[red]Ping count cannot be negative.[/red]")
+        return 2
+    if args.timeout <= 0:
+        stderr_console.print("[red]TCP connect timeout must be positive.[/red]")
+        return 2
+
+    targets = _ping_target_hosts(args.target, args.data_dir)
+    histories: dict[str, deque[float | None]] = defaultdict(lambda: deque(maxlen=60))
+    sequence = 0
+    successful_samples = 0
+    if not args.json:
+        stderr_console.print(
+            f"Live TCP-connect RTT · {args.target} · every {args.interval:g}s · "
+            "direct local TCP/443 (not ICMP). Press Ctrl+C to stop."
+        )
+
+    try:
+        while args.count == 0 or sequence < args.count:
+            cycle_started = time.perf_counter()
+            sequence += 1
+
+            def sample_one(item: tuple[str, str]) -> tuple[str, str, dict[str, Any], float | None, float, str | None]:
+                label, host = item
+                addresses, dns_ms, dns_error = resolve_host(host)
+                result = probe_tcp_connect(
+                    host,
+                    addresses=addresses,
+                    port=443,
+                    samples=1,
+                    timeout=args.timeout,
+                )
+                rtt = result.get("avg_ms") if result.get("successes", 0) else None
+                return label, host, result, rtt, dns_ms, dns_error
+
+            entries = list(targets.items())
+            with ThreadPoolExecutor(
+                max_workers=max(1, len(entries)),
+                thread_name_prefix="discord-live-ping",
+            ) as pool:
+                results = list(pool.map(sample_one, entries))
+
+            for label, host, result, rtt, dns_ms, dns_error in results:
+                histories[label].append(float(rtt) if rtt is not None else None)
+                rolling = _rolling_ping_stats(histories[label])
+                successful_samples += 1 if rtt is not None else 0
+                record = {
+                    "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                    "sequence": sequence,
+                    "target": label,
+                    "host": host,
+                    "port": 443,
+                    "transport": "direct_tcp_connect",
+                    "measurement_scope": "local_vantage",
+                    "status": result.get("status", "unknown"),
+                    "rtt_ms": round(float(rtt), 2) if rtt is not None else None,
+                    "address": result.get("address"),
+                    "sample_packet_loss_pct": result.get("packet_loss_pct"),
+                    "dns": {
+                        "addresses": addresses if (addresses := result.get("addresses")) else [],
+                        "latency_ms": dns_ms,
+                        "error": dns_error,
+                    },
+                    "rolling": rolling,
+                    "error": result.get("error"),
+                }
+                if args.json:
+                    print(json.dumps(record, ensure_ascii=False, separators=(",", ":")), flush=True)
+                else:
+                    console.print(
+                        f"[cyan]{label}[/cyan] {host}: "
+                        f"{_latency(record['rtt_ms'])} TCP · "
+                        f"avg {_latency(rolling['avg_ms'])} · "
+                        f"min {_latency(rolling['min_ms'])} · "
+                        f"max {_latency(rolling['max_ms'])} · "
+                        f"jitter {_latency(rolling['jitter_ms'])} · "
+                        f"loss {rolling['packet_loss_pct']:.1f}% · "
+                        f"{record['address'] or 'no address'}"
+                    )
+
+            elapsed = time.perf_counter() - cycle_started
+            remaining = max(0.0, args.interval - elapsed)
+            if args.count == 0 or sequence < args.count:
+                if remaining > 0:
+                    time.sleep(remaining)
+    except KeyboardInterrupt:
+        if not args.json:
+            console.print("\nLive TCP ping stopped.")
+        logger.info("Live TCP ping stopped by user")
+        return 0
+
+    return 0 if successful_samples else 1
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     state = StateStore(args.data_dir / "state.json").load()
     latest = state.get("telemetry_latest") or {}
@@ -324,7 +478,9 @@ def cmd_status(args: argparse.Namespace) -> int:
             console.print(
                 f"  {probe.get('id')}: {probe.get('status')} | "
                 f"HTTP {probe.get('http_status') or '—'} | "
-                f"{_latency(probe.get('latency_ms'))}"
+                f"response/Hello {_latency(probe.get('latency_ms'))} | "
+                f"TCP {_latency((probe.get('tcp_connect') or {}).get('avg_ms'))} | "
+                f"Gateway WS {_latency(probe.get('ping_rtt_ms'))}"
             )
         status_page = latest.get("status_page") or {}
         if status_page:
@@ -565,6 +721,37 @@ def build_parser() -> argparse.ArgumentParser:
     watch_parser.add_argument("--json", action="store_true", help="Emit one JSON object per sample")
     watch_parser.set_defaults(func=cmd_watch)
 
+    ping_parser = subparsers.add_parser(
+        "ping",
+        help="Continuously measure real TCP-connect RTT to Discord service edges",
+    )
+    ping_parser.add_argument(
+        "--target",
+        choices=("gateway", "web", "cdn", "media", "invites", "status", "docs", "all"),
+        default="gateway",
+        help="Discord service edge to probe (default: gateway)",
+    )
+    ping_parser.add_argument(
+        "--interval",
+        type=float,
+        default=1.0,
+        help="Seconds between samples (default: 1.0; minimum: 0.25)",
+    )
+    ping_parser.add_argument(
+        "--count",
+        type=int,
+        default=0,
+        help="Number of samples; 0 runs until Ctrl+C (default: 0)",
+    )
+    ping_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=2.0,
+        help="Timeout per TCP connect attempt in seconds (default: 2.0)",
+    )
+    ping_parser.add_argument("--json", action="store_true", help="Emit newline-delimited JSON samples")
+    ping_parser.set_defaults(func=cmd_ping)
+
     scan_parser = subparsers.add_parser(
         "scan",
         help="Check Discord changelog, developer documentation, and stable/preview OpenAPI changes",
@@ -601,8 +788,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if getattr(args, "limit", 1) < 1:
         parser.error("--limit must be at least 1")
-    if getattr(args, "interval", minimum_watch_interval()) < 1:
-        parser.error("--interval must be at least 1")
+    if args.command == "watch" and args.interval < 1:
+        parser.error("--interval must be at least 1 for watch")
+    if args.command == "ping" and args.interval < 0.25:
+        parser.error("--interval must be at least 0.25 for ping")
     args.data_dir = args.data_dir.expanduser()
     # doctor must remain usable when the selected state/log directory is not writable.
     log_file = (
