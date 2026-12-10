@@ -115,14 +115,29 @@ def _render_telemetry(result: dict[str, Any]) -> None:
             f"Incidents: {len(status_page.get('incidents', []))} | "
             f"Scheduled maintenance: {len(status_page.get('scheduled_maintenances', []))}"
         )
-        regions = status_page.get("regions") or []
-        if regions:
-            region_table = Table(title="Discord-reported Voice regions", show_lines=False)
-            region_table.add_column("Region")
-            region_table.add_column("Official status")
-            for region in regions:
-                region_table.add_row(str(region.get("name")), str(region.get("status")))
-            console.print(region_table)
+        groups = status_page.get("groups") or []
+        if groups:
+            group_table = Table(title="Discord-reported service groups", show_lines=False)
+            group_table.add_column("Group")
+            group_table.add_column("Official status")
+            for group in groups:
+                group_table.add_row(str(group.get("name")), str(group.get("status")))
+            console.print(group_table)
+        components = status_page.get("components") or []
+        if components:
+            component_table = Table(title="Discord-reported worldwide components", show_lines=False)
+            component_table.add_column("Group")
+            component_table.add_column("Component")
+            component_table.add_column("Scope")
+            component_table.add_column("Official status")
+            for component in components:
+                component_table.add_row(
+                    str(component.get("group_name") or "Core services"),
+                    str(component.get("name")),
+                    str(component.get("scope", "service")),
+                    str(component.get("status")),
+                )
+            console.print(component_table)
         incidents = status_page.get("incidents") or []
         for incident in incidents:
             console.print(
@@ -223,12 +238,30 @@ def cmd_watch(args: argparse.Namespace) -> int:
 
 def cmd_status(args: argparse.Namespace) -> int:
     state = StateStore(args.data_dir / "state.json").load()
+    latest = state.get("telemetry_latest") or {}
+    rollups = summarize_history(state.get("telemetry_history", []), hours=24)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "version": __version__,
+                    "last_publication_scan": state.get("last_scan_at"),
+                    "last_telemetry_sample": state.get("last_telemetry_at"),
+                    "stored_events": len(state.get("events", [])),
+                    "telemetry_latest": latest,
+                    "sample_metrics_24h": rollups,
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
     console.print(f"Discord API Trace v{__version__}")
     console.print(f"Last publication scan: {state.get('last_scan_at') or 'never'}")
     console.print(f"Last live telemetry sample: {state.get('last_telemetry_at') or 'never'}")
     console.print(f"Stored events: {len(state.get('events', []))}")
 
-    latest = state.get("telemetry_latest") or {}
     if latest:
         console.print(f"Live service status: [bold]{str(latest.get('overall', 'unknown')).upper()}[/bold]")
         for probe in latest.get("probes", []):
@@ -246,10 +279,12 @@ def cmd_status(args: argparse.Namespace) -> int:
                 f"{counts.get('total', 0)} components | "
                 f"{counts.get('regions', 0)} Voice regions"
             )
-            for region in status_page.get("regions", []):
-                console.print(f"  Region {region.get('name')}: {region.get('status')}")
+            for component in status_page.get("components", []):
+                group = component.get("group_name") or "Core services"
+                console.print(
+                    f"  {group} / {component.get('name')}: {component.get('status')}"
+                )
 
-    rollups = summarize_history(state.get("telemetry_history", []), hours=24)
     if rollups:
         table = Table(title="Local probe sample statistics · last 24 hours")
         table.add_column("Probe")
@@ -341,6 +376,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan_parser.set_defaults(func=cmd_scan)
 
     status_parser = subparsers.add_parser("status", help="Show the latest telemetry and 24-hour local metrics")
+    status_parser.add_argument("--json", action="store_true", help="Print the full status report as JSON")
     status_parser.set_defaults(func=cmd_status)
 
     history_parser = subparsers.add_parser("history", help="Show previously detected service/API events")
