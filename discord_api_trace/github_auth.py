@@ -1,7 +1,7 @@
 """GitHub App device authorization and read-only community checks.
 
-The device flow is intended for desktop and CLI use. Access tokens stay in
-memory and are never written to disk or included in application logs.
+The device flow is designed for desktop and CLI clients. Access and device
+codes are held in memory only and are never written to the telemetry store.
 """
 
 from __future__ import annotations
@@ -23,12 +23,11 @@ GITHUB_API_VERSION = "2026-03-10"
 REPOSITORY_OWNER = "flashhez777"
 REPOSITORY_NAME = "discord-api-trace"
 MAINTAINER_LOGIN = "flashhez777"
-
 DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
 
 
 class GitHubAuthError(RuntimeError):
-    """Raised when GitHub authorization or a required permission check fails."""
+    """Raised when GitHub authorization or a required status check fails."""
 
 
 @dataclass(frozen=True)
@@ -49,7 +48,6 @@ class CommunityStatus:
     login: str
     repository_starred: bool
     maintainer_followed: bool
-    maintainer_exempt: bool = False
 
     @property
     def complete(self) -> bool:
@@ -72,10 +70,10 @@ def request_device_authorization(
     client: httpx.Client,
     client_id: str,
 ) -> DeviceAuthorization:
-    """Request a GitHub App device code. Only the public Client ID is required."""
+    """Request a GitHub App device code using its public Client ID."""
     if not isinstance(client_id, str) or not client_id.strip() or len(client_id) > 128:
         raise GitHubAuthError(
-            "A valid GitHub App Client ID is required. Set "
+            "A GitHub App Client ID is required. Set "
             "DISCORD_API_TRACE_GITHUB_CLIENT_ID or pass --client-id."
         )
 
@@ -95,10 +93,14 @@ def request_device_authorization(
 
     if not isinstance(device_code, str) or not device_code or len(device_code) > 512:
         raise GitHubAuthError("GitHub did not return a valid device code.")
-    if not isinstance(user_code, str) or not user_code or len(user_code) > 32:
+    if (
+        not isinstance(user_code, str)
+        or not user_code
+        or len(user_code) > 32
+        or not user_code.isascii()
+        or not all(char.isalnum() or char == "-" for char in user_code)
+    ):
         raise GitHubAuthError("GitHub did not return a valid user verification code.")
-    if not all(char.isalnum() or char == "-" for char in user_code):
-        raise GitHubAuthError("GitHub returned an invalid user verification code.")
     if not isinstance(verification_uri, str):
         raise GitHubAuthError("GitHub returned an invalid verification URL.")
 
@@ -139,7 +141,7 @@ def poll_for_access_token(
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic,
 ) -> str:
-    """Poll at GitHub's required interval until authorization completes or expires."""
+    """Poll GitHub's device endpoint, respecting pending and slow-down responses."""
     interval = device.interval
     deadline = monotonic() + device.expires_in
 
@@ -162,8 +164,13 @@ def poll_for_access_token(
                 },
                 headers={"Accept": "application/json"},
             )
-        except httpx.HTTPError as exc:
-            raise GitHubAuthError("Could not contact GitHub while waiting for authorization.") from exc
+        except httpx.HTTPError:
+            interval = min(interval + 5, 60)
+            continue
+
+        if response.status_code in (429, 500, 502, 503, 504):
+            interval = min(interval + 5, 60)
+            continue
 
         payload = _json_object(response, "GitHub access-token exchange")
         error = payload.get("error")
@@ -174,7 +181,7 @@ def poll_for_access_token(
                 server_interval = int(payload.get("interval", interval + 5))
             except (TypeError, ValueError):
                 server_interval = interval + 5
-            interval = max(interval + 5, server_interval)
+            interval = min(max(interval + 5, server_interval), 60)
             continue
         if error in ("expired_token", "token_expired"):
             raise GitHubAuthError("GitHub device authorization expired. Start the login again.")
@@ -212,16 +219,17 @@ def _api_headers(access_token: str) -> dict[str, str]:
     }
 
 
-def _check_boolean_endpoint(
+def _check_star(
     client: httpx.Client,
-    url: str,
     headers: dict[str, str],
-    description: str,
+    repository_owner: str,
+    repository_name: str,
 ) -> bool:
+    url = f"{GITHUB_API_URL}/user/starred/{repository_owner}/{repository_name}"
     try:
         response = client.get(url, headers=headers)
     except httpx.HTTPError as exc:
-        raise GitHubAuthError(f"Could not verify the GitHub {description} status.") from exc
+        raise GitHubAuthError("Could not verify the repository-star status.") from exc
 
     if response.status_code == 204:
         return True
@@ -231,11 +239,37 @@ def _check_boolean_endpoint(
         raise GitHubAuthError("GitHub authorization expired or was revoked. Run the login again.")
     if response.status_code == 403:
         raise GitHubAuthError(
-            f"The GitHub App is missing the required read permission for {description}. "
-            "Review docs/GITHUB_APP_SETUP.md."
+            "GitHub denied the star-status check. Configure Metadata (repository, read) and "
+            "Starring (account, read) permissions for the GitHub App."
         )
     raise GitHubAuthError(
-        f"GitHub could not verify the {description} status (HTTP {response.status_code})."
+        f"GitHub could not verify the repository-star status (HTTP {response.status_code})."
+    )
+
+
+def _check_follow(
+    client: httpx.Client,
+    headers: dict[str, str],
+    login: str,
+    maintainer_login: str,
+) -> bool:
+    # This public relationship endpoint mirrors BadgeMaxxer's read-only check.
+    url = f"{GITHUB_API_URL}/users/{login}/following/{maintainer_login}"
+    try:
+        response = client.get(url, headers=headers)
+    except httpx.HTTPError as exc:
+        raise GitHubAuthError("Could not verify the maintainer-follow status.") from exc
+
+    if response.status_code == 204:
+        return True
+    if response.status_code == 404:
+        return False
+    if response.status_code == 401:
+        raise GitHubAuthError("GitHub authorization expired or was revoked. Run the login again.")
+    if response.status_code == 403:
+        raise GitHubAuthError("GitHub rate-limited the maintainer-follow check. Try again later.")
+    raise GitHubAuthError(
+        f"GitHub could not verify the maintainer-follow status (HTTP {response.status_code})."
     )
 
 
@@ -247,7 +281,7 @@ def check_community_status(
     repository_name: str = REPOSITORY_NAME,
     maintainer_login: str = MAINTAINER_LOGIN,
 ) -> CommunityStatus:
-    """Check current user's star and follow state without modifying GitHub."""
+    """Identify the signed-in user and check the requested public GitHub relationships."""
     headers = _api_headers(access_token)
     try:
         profile_response = client.get(f"{GITHUB_API_URL}/user", headers=headers)
@@ -259,28 +293,8 @@ def check_community_status(
     if not isinstance(login, str) or not login.strip() or len(login) > 39:
         raise GitHubAuthError("GitHub returned an invalid authenticated-user profile.")
 
-    # GitHub does not allow an account to star its own repository or follow itself.
-    # Treat the maintainer account as satisfied rather than making an impossible request.
-    if login.casefold() == repository_owner.casefold() or login.casefold() == maintainer_login.casefold():
-        return CommunityStatus(
-            login=login,
-            repository_starred=True,
-            maintainer_followed=True,
-            maintainer_exempt=True,
-        )
-
-    repository_url = (
-        f"{GITHUB_API_URL}/user/starred/"
-        f"{repository_owner}/{repository_name}"
-    )
-    following_url = f"{GITHUB_API_URL}/user/following/{maintainer_login}"
-
-    starred = _check_boolean_endpoint(
-        client, repository_url, headers, "repository-star"
-    )
-    followed = _check_boolean_endpoint(
-        client, following_url, headers, "maintainer-follow"
-    )
+    starred = _check_star(client, headers, repository_owner, repository_name)
+    followed = _check_follow(client, headers, login, maintainer_login)
     return CommunityStatus(
         login=login,
         repository_starred=starred,
