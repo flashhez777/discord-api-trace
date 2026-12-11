@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml)
 
-- **Version:** `0.7.1`
+- **Version:** `0.7.3`
 - **Runtime:** Python 3.11+
 - **Windows installer:** PowerShell 5.1+
 - **Platforms:** Windows, Linux, and macOS
@@ -53,7 +53,7 @@ Use these commands in PowerShell:
 # One complete live sample
 discord-api-trace trace
 
-# Continuous near-real-time monitoring (default: 30 seconds)
+# Branded live dashboard (default: 30 seconds); no startup/log spam on the console
 discord-api-trace watch
 
 # Explicit interval; minimum 15 seconds
@@ -84,6 +84,9 @@ discord-api-trace status --json
 # Deep local diagnostics (proxy credentials are never displayed)
 discord-api-trace doctor
 discord-api-trace doctor --json
+
+# Diagnose TLS, proxy CONNECT, DNS and network timeout issues
+# See docs/NETWORKING_TROUBLESHOOTING.md
 
 # Prometheus text exposition for local and remote-vantage metrics
 discord-api-trace metrics
@@ -218,7 +221,9 @@ npm install
 npm run lint:md
 ```
 
-See [telemetry architecture](docs/TELEMETRY.md), [multi-vantage deployment](docs/MULTI_VANTAGE.md), [source policy](docs/SOURCES.md), and [Discord API research notes](docs/DISCORD_API_RESEARCH.md).
+See [telemetry architecture](docs/TELEMETRY.md), [network/TLS troubleshooting](docs/NETWORKING_TROUBLESHOOTING.md), [multi-vantage deployment](docs/MULTI_VANTAGE.md), [source policy](docs/SOURCES.md), and [Discord API research notes](docs/DISCORD_API_RESEARCH.md).
+
+The Windows classic console uses the bundled Discord `.ico` mark when the host supports programmatic console icons. Windows Terminal and other terminal emulators may use their own profile icon settings.
 
 On Windows, the installer opens a separate PowerShell window after installation. When `DISCORD_API_TRACE_GITHUB_CLIENT_ID` is configured, that window runs GitHub sign-in and the read-only star/follow checks before starting `discord-api-trace watch`; without a Client ID, it starts the monitor directly. Pass `-NoLaunch` to a locally downloaded installer script to suppress the window. On Linux and macOS, `install.sh` follows the same onboarding order in the terminal it opens; pass `--no-launch` to skip automatic startup.
 
