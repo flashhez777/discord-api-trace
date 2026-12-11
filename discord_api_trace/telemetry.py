@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+from contextlib import contextmanager
 from email.utils import parsedate_to_datetime
 import socket
 import ssl
@@ -20,6 +21,7 @@ from pathlib import Path
 from statistics import median
 from typing import Any, Callable
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.request import getproxies
 
 import httpx
 
@@ -45,10 +47,21 @@ class HttpTarget:
     expected_content_type: str | None = None
     expected_image_format: str | None = None
     measure_tcp_connect: bool = True
+    connect_timeout: float = 12.0
+    read_timeout: float = 20.0
+    write_timeout: float = 10.0
+    pool_timeout: float = 10.0
+    connect_retries: int = 1
 
     def __post_init__(self) -> None:
         if self.max_body_bytes < 1:
             raise ValueError("max_body_bytes must be positive")
+        for name in ("connect_timeout", "read_timeout", "write_timeout", "pool_timeout"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be a finite positive number")
+        if self.connect_retries < 0:
+            raise ValueError("connect_retries must be non-negative")
 
 
 HTTP_TARGETS = (
@@ -112,6 +125,9 @@ HTTP_TARGETS = (
         "https://discordstatus.com/api/v2/incidents.json",
         parse_json=True,
         max_body_bytes=2_000_000,
+        connect_timeout=20.0,
+        read_timeout=30.0,
+        connect_retries=2,
     ),
     HttpTarget(
         "discord-status-maintenances",
@@ -120,6 +136,9 @@ HTTP_TARGETS = (
         "https://discordstatus.com/api/v2/scheduled-maintenances.json",
         parse_json=True,
         max_body_bytes=2_000_000,
+        connect_timeout=20.0,
+        read_timeout=30.0,
+        connect_retries=2,
     ),
 )
 
@@ -235,6 +254,114 @@ def _is_avif_payload(body: bytes) -> bool:
     return any(brand in {b"avif", b"avis"} for brand in brands)
 
 
+
+def _uses_tls_https_proxy() -> bool:
+    """Return whether HTTPX will see an HTTPS-scheme proxy for HTTPS targets."""
+    proxies = getproxies()
+    proxy = proxies.get("https") or proxies.get("all")
+    return bool(proxy and urlsplit(str(proxy)).scheme.casefold() == "https")
+
+
+def _transport_error_message(exc: BaseException) -> str:
+    """Return actionable network diagnostics without exposing proxy credentials."""
+    https_proxy = _uses_tls_https_proxy()
+    if isinstance(exc, httpx.ProxyError):
+        message = "The configured proxy failed while negotiating the HTTPS tunnel/TLS connection."
+        if https_proxy:
+            message += (
+                " HTTPX documents this timeout when HTTPS_PROXY points to an HTTPS-scheme "
+                "proxy that does not accept TLS on its proxy listener. For a conventional "
+                "HTTP CONNECT proxy, set HTTPS_PROXY to an http:// proxy URL; the destination "
+                "connection remains HTTPS and certificate-verified."
+            )
+        else:
+            message += (
+                " Check HTTPS_PROXY/ALL_PROXY, whether the proxy supports HTTP CONNECT, "
+                "and whether its certificate chain is trusted."
+            )
+        return message
+    if isinstance(exc, httpx.ConnectTimeout):
+        if https_proxy:
+            return (
+                "The TCP/TLS connection timed out. HTTPS_PROXY uses an HTTPS-scheme proxy; "
+                "when the proxy only supports HTTP CONNECT, configure its URL with an http:// "
+                "scheme. Keep destination TLS certificate verification enabled."
+            )
+        return (
+            "The TCP/TLS connection timed out before response headers arrived. Check proxy/VPN "
+            "routing, DNS, firewall inspection, IPv4/IPv6 reachability, and the remote edge."
+        )
+    if isinstance(exc, httpx.ReadTimeout):
+        return "The server or proxy did not deliver response data before the read timeout."
+    if isinstance(exc, httpx.PoolTimeout):
+        return "The HTTP connection pool was saturated; reduce probe concurrency or increase pool capacity."
+    if isinstance(exc, httpx.ConnectError):
+        return (
+            "The TCP/TLS connection could not be established. Check DNS answers, proxy/VPN routing, "
+            "firewall rules, certificate inspection, and IPv4/IPv6 connectivity."
+        )
+    if isinstance(exc, ssl.SSLError):
+        return (
+            "TLS negotiation or certificate validation failed. Check the system clock, trusted CA "
+            "store, HTTPS inspection proxy, and supported TLS versions; do not disable certificate validation."
+        )
+    return f"{type(exc).__name__}: {str(exc)[:300]}"
+
+
+@contextmanager
+def _stream_with_connect_retries(
+    client: httpx.Client,
+    target: HttpTarget,
+    headers: dict[str, str],
+):
+    """Retry safe GET requests only when connection/TLS setup fails before headers."""
+    timeout = httpx.Timeout(
+        timeout=max(target.connect_timeout, target.read_timeout),
+        connect=target.connect_timeout,
+        read=target.read_timeout,
+        write=target.write_timeout,
+        pool=target.pool_timeout,
+    )
+    retryable = (httpx.ConnectTimeout, httpx.ConnectError, httpx.ProxyError)
+    for attempt in range(target.connect_retries + 1):
+        response_started = False
+        try:
+            with client.stream("GET", target.url, headers=headers, timeout=timeout) as response:
+                response_started = True
+                yield response
+            return
+        except retryable as exc:
+            if response_started or attempt >= target.connect_retries:
+                raise
+            delay = min(0.25 * (2**attempt), 1.0)
+            logger.debug(
+                "Retrying %s after connection setup failure (%d/%d): %s",
+                target.id,
+                attempt + 1,
+                target.connect_retries,
+                _transport_error_message(exc),
+            )
+            time.sleep(delay)
+
+
+def create_http_client() -> httpx.Client:
+    """Build the shared verified HTTP client while preserving HTTPX proxy/CA env settings."""
+    return httpx.Client(
+        timeout=httpx.Timeout(connect=12.0, read=20.0, write=10.0, pool=10.0),
+        follow_redirects=True,
+        limits=httpx.Limits(
+            max_connections=16,
+            max_keepalive_connections=12,
+            keepalive_expiry=20.0,
+        ),
+        trust_env=True,
+        headers={
+            "User-Agent": f"discord-api-trace/{__version__}",
+            "Accept": "application/json, text/html;q=0.9, */*;q=0.8",
+        },
+    )
+
+
 def _probe_http(
     client: httpx.Client,
     target: HttpTarget,
@@ -281,9 +408,13 @@ def _probe_http(
     ttfb_ms: float | None = None
     download_ms: float | None = None
     headers = {"Range": f"bytes=0-{target.max_body_bytes - 1}"} if not target.parse_json else {}
+    if target.id == "discord-api":
+        headers["User-Agent"] = (
+            f"DiscordBot (https://github.com/flashhez777/discord-api-trace, {__version__})"
+        )
 
     try:
-        with client.stream("GET", target.url, headers=headers) as response:
+        with _stream_with_connect_retries(client, target, headers) as response:
             # TTFB ends when response headers are available; it excludes body download.
             ttfb_ms = round((time.perf_counter() - request_started) * 1000, 2)
             download_started = time.perf_counter()
@@ -419,6 +550,7 @@ def _probe_http(
             }
             probe = {
                 "id": target.id,
+                "error_type": None,
                 "label": target.label,
                 "category": target.category,
                 "url": target.url,
@@ -466,9 +598,14 @@ def _probe_http(
         return probe, payload
     except (httpx.HTTPError, OSError, ValueError) as exc:
         elapsed_ms = round((time.perf_counter() - request_started) * 1000, 2)
-        message = str(exc)[:800]
+        message = (
+            _transport_error_message(exc)
+            if isinstance(exc, (httpx.HTTPError, OSError, ssl.SSLError))
+            else f"{type(exc).__name__}: {str(exc)[:300]}"
+        )
         probe = {
             "id": target.id,
+            "error_type": type(exc).__name__,
             "label": target.label,
             "category": target.category,
             "url": target.url,
@@ -797,7 +934,11 @@ def _probe_gateway(
         return result
     except Exception as exc:
         probe_duration_ms = round((time.perf_counter() - probe_started) * 1000, 2)
-        message = str(exc)[:800]
+        message = (
+            _transport_error_message(exc)
+            if isinstance(exc, (httpx.HTTPError, OSError, ssl.SSLError))
+            else f"{type(exc).__name__}: {str(exc)[:300]}"
+        )
         hello_latency_ms = (
             round((connect_ms or 0.0) + (hello_wait_ms or 0.0), 2)
             if connect_ms is not None
@@ -1261,15 +1402,7 @@ def collect_telemetry(
 ) -> dict[str, Any]:
     """Probe public Discord services, status components, and the Gateway handshake."""
     owns_client = http_client is None
-    client = http_client or httpx.Client(
-        timeout=httpx.Timeout(connect=5.0, read=10.0, write=5.0, pool=5.0),
-        follow_redirects=True,
-        limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
-        headers={
-            "User-Agent": f"discord-api-trace/{__version__}",
-            "Accept": "application/json, text/html;q=0.9, */*;q=0.8",
-        },
-    )
+    client = http_client or create_http_client()
     connect_ws = websocket_connect or _default_websocket_connect
     store = StateStore(Path(data_dir) / "state.json")
     try:
@@ -1296,7 +1429,10 @@ def collect_telemetry(
             if not (use_cached_gateway and target.id == "discord-api")
             and (status_history_due or target.id not in history_target_ids)
         ]
-        with ThreadPoolExecutor(max_workers=len(targets), thread_name_prefix="discord-probe") as pool:
+        with ThreadPoolExecutor(
+            max_workers=min(max(1, len(targets)), 10),
+            thread_name_prefix="discord-probe",
+        ) as pool:
             futures = [
                 pool.submit(_probe_http, client, target, resolver)
                 for target in targets
