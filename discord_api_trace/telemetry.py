@@ -29,6 +29,11 @@ import httpx
 
 from . import __version__
 from .network import probe_tcp_connect
+from .dns import (
+    resolve_address_info,
+    is_dns_resolution_error,
+    is_retryable_dns_error,
+)
 from .state import StateStore
 
 logger = logging.getLogger("discord_api_trace.telemetry")
@@ -203,8 +208,6 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-DNS_RESOLUTION_MAX_ATTEMPTS = 5
-DNS_RESOLUTION_RETRY_DELAYS = (0.2, 0.4, 0.8, 1.2)
 CA_FILE_ENV_VARS = ("SSL_CERT_FILE", "DISCORD_API_TRACE_CA_FILE")
 CA_DIR_ENV_VARS = ("SSL_CERT_DIR",)
 
@@ -245,45 +248,12 @@ def _is_certificate_verification_error(exc: BaseException) -> bool:
 
 def _is_dns_resolution_error(exc: BaseException) -> bool:
     """Recognize OS resolver failures even when wrapped by HTTP/WebSocket libraries."""
-    if any(isinstance(item, socket.gaierror) for item in _exception_chain(exc)):
-        return True
-    lowered = _exception_chain_text(exc)
-    return (
-        "getaddrinfo failed" in lowered
-        or "temporary failure in name resolution" in lowered
-        or "name or service not known" in lowered
-        or "nodename nor servname provided" in lowered
-        or "wsa host not found" in lowered
-    )
+    return is_dns_resolution_error(exc)
 
 
 def _is_retryable_dns_error(exc: BaseException) -> bool:
-    """Retry transient resolver failures, including Windows WSAHOST_NOT_FOUND 11001.
-
-    WSAHOST_NOT_FOUND can be produced by Windows DNS-client/search-list behavior
-    and intermittent resolver failures. Other permanent EAI_* results are not
-    retried, avoiding repeated waits for invalid hostnames.
-    """
-    for item in _exception_chain(exc):
-        code = getattr(item, "winerror", None)
-        if code in (11001, 11002):
-            return True
-        if isinstance(item, socket.gaierror):
-            if item.errno in (
-                getattr(socket, "EAI_AGAIN", object()),
-                11001,
-                11002,
-            ):
-                return True
-        lowered = str(item).casefold()
-        if (
-            "temporary failure in name resolution" in lowered
-            or "temporary failure" in lowered and "name resolution" in lowered
-            or "getaddrinfo failed" in lowered
-            or "wsa host not found" in lowered
-        ):
-            return True
-    return False
+    """Retry transient resolver failures, including Windows WSAHOST_NOT_FOUND 11001."""
+    return is_retryable_dns_error(exc)
 
 
 def _configured_ca_locations() -> list[tuple[str, Path, str]]:
@@ -328,35 +298,19 @@ def tls_trust_configuration_summary() -> dict[str, Any]:
 
 
 def resolve_host(host: str) -> tuple[list[str], float, str | None]:
-    """Resolve A/AAAA addresses through AF_UNSPEC with bounded transient retries."""
-    started = time.perf_counter()
-    last_error: OSError | None = None
-    attempts = 0
-    for attempt in range(DNS_RESOLUTION_MAX_ATTEMPTS):
-        attempts = attempt + 1
-        try:
-            # AF_UNSPEC lets Windows return A and AAAA results in one resolver
-            # call; splitting family lookups can trigger WSAHOST_NOT_FOUND on
-            # affected Windows DNS-client/search-suffix configurations.
-            answers = socket.getaddrinfo(
-                host,
-                443,
-                family=socket.AF_UNSPEC,
-                type=socket.SOCK_STREAM,
-            )
-            addresses = list(dict.fromkeys(str(item[4][0]) for item in answers if item and item[4]))
-            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
-            if not addresses:
-                return [], elapsed_ms, "The system DNS resolver returned no A/AAAA addresses."
-            return addresses, elapsed_ms, None
-        except OSError as exc:
-            last_error = exc
-            if attempt >= DNS_RESOLUTION_MAX_ATTEMPTS - 1 or not _is_retryable_dns_error(exc):
-                break
-            time.sleep(DNS_RESOLUTION_RETRY_DELAYS[attempt])
+    """Resolve A/AAAA addresses using AF_UNSPEC and bounded transient retries."""
+    answers, elapsed_ms, last_error, attempts = resolve_address_info(
+        host,
+        443,
+        socktype=socket.SOCK_STREAM,
+    )
+    addresses = list(dict.fromkeys(str(item[4][0]) for item in answers))
+    if addresses:
+        return addresses, elapsed_ms, None
+    if last_error is None:
+        return [], elapsed_ms, "The system DNS resolver returned no A/AAAA addresses."
 
-    elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
-    detail = str(last_error)[:300] if last_error else "Unknown resolver failure"
+    detail = str(last_error)[:300]
     message = (
         f"DNS name resolution failed in the operating-system resolver after {attempts} "
         f"attempt(s): {detail}. Check the active adapter's configured DNS server, "
