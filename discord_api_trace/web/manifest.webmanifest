@@ -1,0 +1,22 @@
+{
+  "id": "./",
+  "name": "Discord API Trace",
+  "short_name": "API Trace",
+  "description": "Cross-platform Discord service health and network diagnostics.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#111318",
+  "theme_color": "#111318",
+  "categories": ["utilities", "developer", "productivity"],
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
