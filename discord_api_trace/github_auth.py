@@ -22,6 +22,7 @@ GITHUB_API_VERSION = "2026-03-10"
 
 REPOSITORY_OWNER = "flashhez777"
 REPOSITORY_NAME = "discord-api-trace"
+REPOSITORY_ID = "1490786436"
 MAINTAINER_LOGIN = "flashhez777"
 DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
 
@@ -161,6 +162,7 @@ def poll_for_access_token(
                     "client_id": client_id,
                     "device_code": device.device_code,
                     "grant_type": DEVICE_GRANT_TYPE,
+                    "repository_id": REPOSITORY_ID,
                 },
                 headers={"Accept": "application/json"},
             )
