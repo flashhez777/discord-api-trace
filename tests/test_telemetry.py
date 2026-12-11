@@ -163,7 +163,8 @@ def test_trace_saves_live_baseline_and_gateway_hello_without_identifying(tmp_pat
     assert result["initial_baseline"] is True
     assert result["overall"] == "operational"
     assert result["status_page"]["component_counts"]["regions"] == 2
-    assert len(result["probes"]) == 10
+    assert len(result["probes"]) == 11
+    assert any(item["id"] == "discord-cdn-avif" for item in result["probes"])
     gateway_result = next(item for item in result["probes"] if item["id"] == "discord-gateway")
     assert gateway_result["status"] == "up"
     assert gateway_result["hello_received"] is True
