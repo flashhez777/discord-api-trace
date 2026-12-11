@@ -505,7 +505,7 @@ def _parse_route_output(
     """Extract hop addresses, RTTs, timeout markers and path-MTU hints from native tools."""
     hops: list[dict[str, Any]] = []
     for line in (output or "").splitlines():
-        match = re.match(r"^\s*(\d+)\s+(.*)$", line)
+        match = re.match(r"^\s*(\d+)\??:?\s+(.*)$", line)
         if not match:
             continue
         number = int(match.group(1))

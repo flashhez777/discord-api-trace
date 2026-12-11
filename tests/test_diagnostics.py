@@ -364,3 +364,21 @@ def test_network_diagnostics_includes_happy_eyeballs_route_trace_and_doh3(monkey
     assert "Route trace" in names
     assert "DNS · Cloudflare DoH3" in names
     assert report["summary"]["up"] == len(selected)
+
+
+
+def test_route_trace_parser_supports_tracepath_format_and_pmtu():
+    from discord_api_trace.network import _parse_route_output
+
+    hops, path_mtu = _parse_route_output(
+        " 1?: [LOCALHOST] pmtu 1500\n"
+        " 1:  192.0.2.1  0.123ms\n"
+        " 2:  203.0.113.1  0.456ms\n"
+        "Resume: pmtu 1420 hops 2\n",
+        max_hops=2,
+    )
+
+    assert hops[0]["address"] == "192.0.2.1"
+    assert hops[0]["avg_rtt_ms"] == 0.123
+    assert hops[1]["address"] == "203.0.113.1"
+    assert path_mtu == 1420
