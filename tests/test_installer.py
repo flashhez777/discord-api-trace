@@ -258,3 +258,26 @@ def test_ios_pwa_surfaces_startup_offline_and_service_worker_errors():
     assert 'reportRuntimeError("Dashboard startup failed", error)' in app
     assert 'No Python installer or local agent is required' in app
     assert 'no Python download or virtual environment is needed' in html
+
+def test_installers_replace_stale_package_tree_and_verify_imported_release_version():
+    powershell = Path("install.ps1").read_text(encoding="utf-8")
+    shell = Path("install.sh").read_text(encoding="utf-8")
+
+    assert "Replacing the previous Discord API Trace package tree" in powershell
+    assert "Refusing to replace a package directory that is a reparse point" in powershell
+    assert "Installed package version:" in powershell
+    assert "Replacing the previous Discord API Trace package tree" in shell
+    assert 'rm -rf "$INSTALL_DIR/discord_api_trace"' in shell
+    assert "Installed package version:" in shell
+
+
+def test_installers_install_optional_socks_proxy_support():
+    powershell = Path("install.ps1").read_text(encoding="utf-8")
+    shell = Path("install.sh").read_text(encoding="utf-8")
+    project = Path("pyproject.toml").read_text(encoding="utf-8")
+
+    assert '".[proxy]"' in powershell
+    assert '"$INSTALL_DIR[proxy]"' in shell
+    assert 'websockets>=15,<18' in project
+    assert 'python-socks[asyncio]' in project
+    assert 'socksio' in project

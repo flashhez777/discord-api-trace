@@ -1180,3 +1180,42 @@ def test_default_gateway_websocket_uses_verified_system_ca_context(monkeypatch):
     assert result == "websocket"
     assert captured["ssl"] is sentinel_context
     assert captured["uri"] == "wss://gateway.discord.gg/"
+
+def test_proxy_configuration_summary_reports_redacted_http_and_websocket_routes(monkeypatch):
+    monkeypatch.setattr(
+        telemetry,
+        "getproxies",
+        lambda: {"https": "http://system-user:system-secret@system-proxy.example:8080"},
+    )
+    monkeypatch.setenv("HTTPS_PROXY", "http://env-user:env-secret@proxy.example:8080")
+    monkeypatch.setenv("WSS_PROXY", "socks5h://ws-user:ws-secret@ws-proxy.example:1080")
+    monkeypatch.delenv("ALL_PROXY", raising=False)
+    monkeypatch.delenv("all_proxy", raising=False)
+    monkeypatch.delenv("https_proxy", raising=False)
+    monkeypatch.delenv("wss_proxy", raising=False)
+
+    result = telemetry.proxy_configuration_summary()
+
+    assert result["https"] == {"enabled": True, "source": "environment", "scheme": "http"}
+    assert result["websocket"] == {"enabled": True, "source": "environment", "scheme": "socks5h"}
+    assert result["direct_diagnostics"]["uses_proxy"] is False
+    assert result["tls_verification"] == "required"
+    redacted = repr(result)
+    for secret in ("env-user", "env-secret", "ws-user", "ws-secret", "proxy.example"):
+        assert secret not in redacted
+
+
+def test_websocket_connect_explicitly_enables_library_proxy_discovery(monkeypatch):
+    from websockets.sync import client as websocket_client
+
+    captured = {}
+
+    def fake_connect(uri, **kwargs):
+        captured.update(kwargs)
+        return "websocket"
+
+    monkeypatch.setattr(websocket_client, "connect", fake_connect)
+    result = telemetry._default_websocket_connect("wss://gateway.discord.gg/")
+
+    assert result == "websocket"
+    assert captured["proxy"] is True

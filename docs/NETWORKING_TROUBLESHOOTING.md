@@ -145,3 +145,24 @@ HTTPS/SVCB record inspection decodes the type 64 and 65 service parameters, incl
 
 The route-racing implementation uses the RFC 8305 recommended 250 ms connection-attempt delay. DoH3 uses the DNS wire-format HTTP exchange defined by [RFC 8484](https://www.rfc-editor.org/rfc/rfc8484) over HTTP/3 as defined by [RFC 9114](https://www.rfc-editor.org/rfc/rfc9114). The native route trace is diagnostic only and does not change routes or firewall rules. A MASQUE CONNECT-UDP check is not enabled by default because it requires a user-configured RFC 9298-compatible proxy; generic UDP reachability cannot be inferred from an arbitrary empty datagram.
 Standards and deployment references: [RFC 8305 Happy Eyeballs v2](https://www.rfc-editor.org/rfc/rfc8305), [RFC 8484 DNS over HTTPS](https://www.rfc-editor.org/rfc/rfc8484), [RFC 9114 HTTP/3](https://www.rfc-editor.org/rfc/rfc9114), [RFC 9298 MASQUE CONNECT-UDP](https://www.rfc-editor.org/rfc/rfc9298), [RFC 9250 DNS over QUIC](https://www.rfc-editor.org/rfc/rfc9250), [RFC 9848 ECH configuration in SVCB/HTTPS](https://www.rfc-editor.org/rfc/rfc9848), [RFC 9849 TLS Encrypted ClientHello](https://www.rfc-editor.org/rfc/rfc9849), and [Quad9's DoQ/DoH3 deployment announcement](https://quad9.net/news/blog/quad9-enables-dns-over-http-3-and-dns-over-quic/).
+
+## HTTP and WebSocket proxy behavior
+
+The monitor honors configured HTTP proxy settings for HTTPS requests and, with
+websockets 15 or newer, the library's operating-system and environment proxy
+discovery for the Discord Gateway WebSocket. The installers also attempt to add
+optional SOCKS support. Supported configuration includes `HTTPS_PROXY`,
+`ALL_PROXY`, `WSS_PROXY`, and `NO_PROXY`; use proxy URLs with an explicit
+scheme such as `http://` or `socks5h://`.
+
+The dashboard reports only whether a route is direct or proxied, its protocol
+scheme, and whether it came from the environment or system configuration. It
+never displays proxy hostnames, usernames, passwords, or full URLs. TLS
+certificate and hostname verification remain enabled.
+
+Raw TCP, UDP, ICMP, and route-trace probes intentionally remain direct
+measurements from the local machine. They are not tunneled through an HTTP
+proxy, so the dashboard labels those transport measurements separately from
+HTTP and WebSocket routes. Anonymous public proxy lists are not imported or
+selected automatically: their operators can observe traffic, and an extra
+relay commonly increases latency and failure rates rather than improving them.

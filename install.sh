@@ -669,6 +669,18 @@ install_application() {
 
     stop_existing_service "$os_name"
     mkdir -p "$INSTALL_DIR"
+    if [[ -e "$INSTALL_DIR/discord_api_trace" || -L "$INSTALL_DIR/discord_api_trace" ]]; then
+        [[ -d "$INSTALL_DIR/discord_api_trace" && ! -L "$INSTALL_DIR/discord_api_trace" ]] \
+            || die "Refusing to replace a package path that is not a normal directory: $INSTALL_DIR/discord_api_trace"
+        log "Replacing the previous Discord API Trace package tree and removing stale Python modules."
+        rm -rf "$INSTALL_DIR/discord_api_trace"
+    fi
+    if [[ -f "$INSTALL_DIR/VERSION" ]]; then
+        previous_version="$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION")"
+        if [[ "$previous_version" != "$APP_VERSION" ]]; then
+            log "Updating existing installation from $previous_version to $APP_VERSION."
+        fi
+    fi
     cp -R "$project_root/." "$INSTALL_DIR/"
 
     venv_dir="$INSTALL_DIR/.venv"
@@ -678,10 +690,14 @@ install_application() {
     run_logged "Verifying the new virtual environment." "$venv_dir/bin/python" -c 'import sys, venv, ensurepip; assert sys.prefix != sys.base_prefix; print("Virtual environment:", sys.executable)'
     run_logged "Upgrading pip in the isolated environment." "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade pip
     run_logged "Installing the core Discord API Trace package." "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade "$INSTALL_DIR"
+    if ! run_optional_logged "Optional HTTP / SOCKS proxy support installation" "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade "$INSTALL_DIR[proxy]"; then
+        log "SOCKS proxy dependencies could not be installed; HTTP proxy support remains available."
+    fi
     if ! run_optional_logged "Optional QUIC / HTTP/3 dependency installation" "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade "$INSTALL_DIR[quic]"; then
         log "QUIC probes will be marked unavailable; the core monitor and dashboard are installed."
     fi
     run_logged "Checking installed Python dependencies." "$venv_dir/bin/python" -m pip check
+    run_logged "Verifying the imported package version." "$venv_dir/bin/python" -c 'import sys, discord_api_trace; actual=discord_api_trace.__version__; print("Installed package version:", actual); raise SystemExit(0 if actual == sys.argv[1] else 1)' "$APP_VERSION"
 
     cli_path="$venv_dir/bin/discord-api-trace"
     [[ -x "$cli_path" ]] || die "The CLI executable was not created by pip."

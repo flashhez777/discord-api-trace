@@ -350,3 +350,36 @@ def test_desktop_launcher_does_not_import_tkinter():
     assert "import tkinter" not in source
     assert "ThreadingHTTPServer" in source
     assert "webbrowser.open" in source
+
+def test_dashboard_http11_keepalive_gzip_and_etag_revalidation(tmp_path):
+    import gzip
+    import http.client
+
+    server = make_server(data_dir=tmp_path, port=0)
+    thread = _start_server(server)
+    connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+    try:
+        connection.request("GET", "/index.html", headers={"Accept-Encoding": "gzip"})
+        first = connection.getresponse()
+        assert first.version == 11
+        assert first.status == 200
+        assert first.getheader("Content-Encoding") == "gzip"
+        etag = first.getheader("ETag")
+        assert etag
+        page = gzip.decompress(first.read()).decode("utf-8")
+        assert "Discord API Trace" in page
+
+        connection.request(
+            "GET",
+            "/index.html",
+            headers={"Accept-Encoding": "gzip", "If-None-Match": etag},
+        )
+        second = connection.getresponse()
+        assert second.status == 304
+        assert second.getheader("ETag") == etag
+        assert second.read() == b""
+    finally:
+        connection.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)

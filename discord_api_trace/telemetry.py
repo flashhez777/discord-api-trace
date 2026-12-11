@@ -150,6 +150,49 @@ STATUS_HISTORY_REFRESH_SECONDS = 300
 STATUS_HISTORY_RETRY_SECONDS = 60
 
 
+def proxy_configuration_summary() -> dict[str, Any]:
+    """Describe configured HTTP and WebSocket proxy routes without exposing endpoints or credentials."""
+    system_proxies = getproxies()
+
+    def describe(environment_names: tuple[str, ...], system_names: tuple[str, ...]) -> dict[str, Any]:
+        value: str | None = None
+        source = "direct"
+        for name in environment_names:
+            candidate = os.environ.get(name) or os.environ.get(name.lower())
+            if candidate and candidate.strip():
+                value = candidate.strip()
+                source = "environment"
+                break
+        if value is None:
+            for name in system_names:
+                candidate = system_proxies.get(name)
+                if candidate and str(candidate).strip():
+                    value = str(candidate).strip()
+                    source = "system"
+                    break
+        if value is None:
+            return {"enabled": False, "source": "direct", "scheme": None}
+        scheme = urlsplit(value).scheme.casefold() or "unspecified"
+        if scheme not in {"http", "https", "socks4", "socks4a", "socks5", "socks5h"}:
+            scheme = "unspecified"
+        return {"enabled": True, "source": source, "scheme": scheme}
+
+    return {
+        "https": describe(("HTTPS_PROXY", "ALL_PROXY"), ("https", "all")),
+        "websocket": describe(
+            ("WSS_PROXY", "HTTPS_PROXY", "ALL_PROXY"),
+            ("wss", "https", "all"),
+        ),
+        "direct_diagnostics": {
+            "transport": "direct",
+            "uses_proxy": False,
+            "note": "Raw TCP, UDP, ICMP and route measurements remain direct network-vantage tests.",
+        },
+        "tls_verification": "required",
+        "bypass": "NO_PROXY and operating-system proxy bypass rules are respected by supported clients.",
+    }
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -870,6 +913,7 @@ def _default_websocket_connect(uri: str, **kwargs: Any) -> Any:
     from websockets.sync.client import connect
 
     kwargs.setdefault("ssl", _create_verified_ssl_context())
+    kwargs.setdefault("proxy", True)
     return connect(uri, **kwargs)
 
 
@@ -1660,6 +1704,12 @@ def collect_telemetry(
             "timestamp": timestamp,
             "overall": overall,
             "vantage": "local",
+            "connection": {
+                "proxy": proxy_configuration_summary(),
+                "official_status_page": "https://discordstatus.com/",
+                "status_api": STATUS_SUMMARY_URL,
+                "tls_certificate_verification": "required",
+            },
             "probes": probes,
             "status_page": status_page,
             "status_history": status_history,

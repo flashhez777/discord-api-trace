@@ -482,10 +482,15 @@
         $("agent-pulse").className = "pulse ok";
         $("local-agent-panel").hidden = false;
         const monitor = response.monitor || {};
+        const proxy = (response.connection || {}).proxy || {};
+        const describeRoute = (route) => route && route.enabled
+          ? String(route.scheme || "proxy").toUpperCase() + " proxy (" + (route.source || "configured") + ")"
+          : "direct";
         $("local-agent-location").textContent =
-          "Loopback-only service · telemetry worker " +
+          "Loopback-only service · telemetry " +
           (monitor.running ? "running" : "starting") + " · every " +
-          (monitor.interval_seconds || 30) + " seconds · data: " + response.data_dir;
+          (monitor.interval_seconds || 30) + "s · HTTPS " + describeRoute(proxy.https) +
+          " · Gateway " + describeRoute(proxy.websocket) + " · data: " + response.data_dir;
         $("mode-summary").innerHTML = "<strong>Full desktop diagnostics</strong><p>Local agent is connected. Raw TCP/UDP, TLS, ICMP, route tracing, DNS transports and HTTP/3 are available.</p>";
         $("diagnostic-mode-help").textContent = "The local agent executes the complete OS-level diagnostic suite. Network operations run outside the browser UI thread.";
         $("version-text").textContent = "Version " + response.version;

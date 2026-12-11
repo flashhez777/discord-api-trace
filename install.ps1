@@ -851,6 +851,27 @@ function Install-DiscordApiTrace {
         Stop-ExistingStartupTask
         New-Item -ItemType Directory -Force -Path $script:InstallDir | Out-Null
 
+        $previousVersionFile = Join-Path $script:InstallDir "VERSION"
+        if (Test-Path -LiteralPath $previousVersionFile -PathType Leaf) {
+            $previousVersion = [IO.File]::ReadAllText($previousVersionFile).Trim()
+            if ($previousVersion -ne $archiveVersion) {
+                Write-Step ("Updating existing installation from {0} to {1} ..." -f $previousVersion, $archiveVersion)
+            }
+        }
+
+        $packageDirectory = Join-Path $script:InstallDir "discord_api_trace"
+        if (Test-Path -LiteralPath $packageDirectory) {
+            $existingPackage = Get-Item -LiteralPath $packageDirectory -Force
+            if (($existingPackage.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Refusing to replace a package directory that is a reparse point: $packageDirectory"
+            }
+            if (-not $existingPackage.PSIsContainer) {
+                throw "The installed package path is not a directory: $packageDirectory"
+            }
+            Write-Step "Replacing the previous Discord API Trace package tree ..."
+            Remove-Item -LiteralPath $packageDirectory -Recurse -Force -ErrorAction Stop
+        }
+
         foreach ($item in Get-ChildItem -LiteralPath $sourceRoot -Force) {
             if ($item.Name -in @(".git", ".venv", "node_modules", "data", "__pycache__")) {
                 continue
@@ -879,6 +900,15 @@ function Install-DiscordApiTrace {
 
             Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-m", "pip", "install", "--disable-pip-version-check", "--retries", "5", "--timeout", "30", "--upgrade", ".") -FailureMessage "Could not install the core Python monitor from $script:InstallDir"
 
+            Write-Step "Installing optional HTTP / SOCKS proxy support ..."
+            $proxyInstall = Invoke-NativeProcess -FilePath $venvPython -ArgumentList @("-m", "pip", "install", "--disable-pip-version-check", "--retries", "5", "--timeout", "30", "--upgrade", ".[proxy]") -FailureMessage "Optional proxy dependency installation failed" -AllowFailure -ShowOutput
+            if ($proxyInstall.ExitCode -eq 0) {
+                Write-Ok "Optional HTTP / SOCKS proxy support installed"
+            } else {
+                Write-Log -Level WARN -Message "Optional SOCKS proxy dependencies could not be installed; HTTP proxy support remains available."
+                Write-Warning "Optional SOCKS proxy support could not be installed. Core monitoring and HTTP proxy support remain available."
+            }
+
             Write-Step "Installing optional QUIC / HTTP/3 support ..."
             $quicInstall = Invoke-NativeProcess -FilePath $venvPython -ArgumentList @("-m", "pip", "install", "--disable-pip-version-check", "--retries", "5", "--timeout", "30", "--upgrade", ".[quic]") -FailureMessage "Optional QUIC dependency installation failed" -AllowFailure -ShowOutput
             if ($quicInstall.ExitCode -eq 0) {
@@ -888,6 +918,10 @@ function Install-DiscordApiTrace {
                 Write-Warning "Optional QUIC / HTTP/3 support could not be installed. Core monitoring and the dashboard will still work; QUIC probes will be marked unavailable."
             }
             Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-m", "pip", "check") -FailureMessage "The Python environment contains inconsistent package dependencies"
+
+            Write-Step "Verifying the installed package version ..."
+            $versionCheckCode = "import sys, discord_api_trace; actual=discord_api_trace.__version__; print('Installed package version:', actual); raise SystemExit(0 if actual == sys.argv[1] else 1)"
+            Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-c", $versionCheckCode, $archiveVersion) -FailureMessage "The imported Python package version does not match the downloaded release"
 
             Write-Step "Verifying the monitor CLI ..."
             Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-m", "discord_api_trace", "--version") -FailureMessage "The Python package installed but its CLI verification failed"

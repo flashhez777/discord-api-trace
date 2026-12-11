@@ -7,6 +7,8 @@ PWA installs use browser-safe probes; raw sockets and ICMP remain OS-agent work.
 from __future__ import annotations
 
 import errno
+import gzip
+import hashlib
 import json
 import logging
 import math
@@ -17,6 +19,7 @@ import subprocess
 import sys
 import threading
 import webbrowser
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -25,7 +28,7 @@ from urllib.parse import unquote, urlsplit
 from . import __version__
 from .diagnostics import run_network_diagnostics
 from .logging_config import configure_logging
-from .telemetry import collect_telemetry
+from .telemetry import collect_telemetry, proxy_configuration_summary
 from .state import StateStore
 
 logger = logging.getLogger("discord_api_trace.gui")
@@ -49,6 +52,13 @@ def _is_client_disconnect(error: OSError) -> bool:
             10054,
         }
     )
+
+
+@lru_cache(maxsize=64)
+def _read_dashboard_asset(path: str, modified_ns: int, size: int) -> tuple[bytes, str]:
+    """Read an immutable-by-metadata web asset once and return its content plus ETag."""
+    body = Path(path).read_bytes()
+    return body, '"' + hashlib.sha256(body).hexdigest() + '"'
 
 
 def _latency(value: Any) -> str:
@@ -288,10 +298,12 @@ def make_server(
         daemon_threads = True
         allow_reuse_address = True
         block_on_close = False
+        request_queue_size = 128
 
     class DashboardHandler(BaseHTTPRequestHandler):
         server_version = "DiscordAPITrace"
         sys_version = ""
+        protocol_version = "HTTP/1.1"
 
         def log_message(self, fmt: str, *args: Any) -> None:
             logger.debug("dashboard HTTP %s - %s", self.address_string(), fmt % args)
@@ -303,12 +315,65 @@ def make_server(
             status: int = 200,
             content_type: str = "application/octet-stream",
             cache_control: str = "no-store",
+            etag: str | None = None,
         ) -> None:
+            content_encoding: str | None = None
+            media_type = content_type.split(";", 1)[0].strip().casefold()
+            compressible = (
+                media_type.startswith("text/")
+                or media_type in {
+                    "application/json",
+                    "application/javascript",
+                    "application/manifest+json",
+                    "image/svg+xml",
+                }
+            )
+            accepts_gzip = False
+            for token in self.headers.get("Accept-Encoding", "").split(","):
+                parts = [part.strip() for part in token.split(";")]
+                if not parts or parts[0].casefold() != "gzip":
+                    continue
+                quality = 1.0
+                for parameter in parts[1:]:
+                    key, separator, value = parameter.partition("=")
+                    if separator and key.strip().casefold() == "q":
+                        try:
+                            quality = float(value.strip())
+                        except ValueError:
+                            quality = 0.0
+                accepts_gzip = quality > 0
+                break
+            if len(body) >= 512 and compressible and accepts_gzip:
+                compressed = gzip.compress(body, compresslevel=5, mtime=0)
+                if len(compressed) < len(body):
+                    body = compressed
+                    content_encoding = "gzip"
+                    if etag:
+                        etag = etag[:-1] + "-gzip" + '"' if etag.endswith('"') else etag + "-gzip"
+
             try:
+                if etag:
+                    requested_tags = {
+                        item.strip()
+                        for item in self.headers.get("If-None-Match", "").split(",")
+                    }
+                    if "*" in requested_tags or etag in requested_tags:
+                        self.send_response(304)
+                        self.send_header("ETag", etag)
+                        self.send_header("Cache-Control", cache_control)
+                        self.send_header("Vary", "Accept-Encoding")
+                        self.end_headers()
+                        return
+
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", cache_control)
+                self.send_header("Vary", "Accept-Encoding")
+                if etag:
+                    self.send_header("ETag", etag)
+                if content_encoding:
+                    self.send_header("Content-Encoding", content_encoding)
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
                 self.send_header("X-Frame-Options", "DENY")
@@ -325,13 +390,11 @@ def make_server(
             except OSError as exc:
                 if not _is_client_disconnect(exc):
                     raise
-                # A browser can cancel a fetch while navigating, refreshing, or
-                # closing its tab. This is not a telemetry failure or server error.
                 self.close_connection = True
                 logger.debug("Dashboard client disconnected before response completed: %s", exc)
 
         def _send_json(self, payload: dict[str, Any], *, status: int = 200) -> None:
-            body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
+            body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
             self._send_bytes(body, status=status, content_type="application/json; charset=utf-8")
 
         def _json_error(self, message: str, *, status: int) -> None:
@@ -377,6 +440,7 @@ def make_server(
                     "bind": "127.0.0.1",
                     "full_network_diagnostics": True,
                     "capabilities": browser_capabilities(agent_available=True),
+                    "connection": {"proxy": proxy_configuration_summary()},
                     "data_dir": str(resolved_data_dir),
                     "monitor": (
                         self.server.telemetry_worker.health()
@@ -430,7 +494,8 @@ def make_server(
                 content_type = "text/javascript"
             cache = "no-cache" if target.name in {"index.html", "sw.js", "manifest.webmanifest"} else "public, max-age=3600"
             try:
-                body = target.read_bytes()
+                stat = target.stat()
+                body, etag = _read_dashboard_asset(str(target), stat.st_mtime_ns, stat.st_size)
             except OSError:
                 self._json_error("Dashboard asset could not be read.", status=500)
                 return
@@ -438,6 +503,7 @@ def make_server(
                 body,
                 content_type=f"{content_type or 'application/octet-stream'}; charset=utf-8",
                 cache_control=cache,
+                etag=etag,
             )
 
         def do_HEAD(self) -> None:
