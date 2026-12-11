@@ -1006,14 +1006,18 @@ def cmd_auth(args: argparse.Namespace) -> int:
         return 130
 
     console.print(f"Signed in as [bold]{status.login}[/bold].")
-    if status.repository_starred:
+    if status.repository_star_exempt:
+        console.print("[green]Repository owner account — self-star check exempt.[/green]")
+    elif status.repository_starred:
         console.print("[green]Repository star verified.[/green]")
     else:
         console.print(
             "[yellow]Star the repository:[/yellow] "
             "https://github.com/flashhez777/discord-api-trace"
         )
-    if status.maintainer_followed:
+    if status.maintainer_follow_exempt:
+        console.print("[green]Maintainer account — self-follow check exempt.[/green]")
+    elif status.maintainer_followed:
         console.print("[green]Maintainer follow verified.[/green]")
     else:
         console.print(
