@@ -735,13 +735,13 @@ def test_resolved_incident_is_logged_once_with_final_state(tmp_path):
             if request.url.path == "/api/v2/scheduled-maintenances.json":
                 return httpx.Response(200, json={"page": summary["page"], "scheduled_maintenances": []}, request=request)
             if request.url.host == "cdn.discordapp.com" and request.url.path.endswith(".avif"):
-            return httpx.Response(
-                200,
-                headers={"Content-Type": "image/avif"},
-                content=b"test-avif-image",
-                request=request,
-            )
-        return httpx.Response(200, text="ok", request=request)
+                return httpx.Response(
+                    200,
+                    headers={"Content-Type": "image/avif"},
+                    content=b"test-avif-image",
+                    request=request,
+                )
+            return httpx.Response(200, text="ok", request=request)
         return httpx.Client(transport=httpx.MockTransport(handler))
 
     collect_telemetry(
