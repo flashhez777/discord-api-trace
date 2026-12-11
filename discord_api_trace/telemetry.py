@@ -313,7 +313,7 @@ def _transport_error_message(exc: BaseException) -> str:
             "uses the system certificate trust store; install the issuing root CA "
             "from your network/security administrator into the system trusted root store, "
             "or configure SSL_CERT_FILE with an approved PEM CA bundle. Do not install an "
-            "unverified certificate and do not disable certificate verification."
+            "unverified certificate. Do not disable certificate verification."
         )
     if isinstance(exc, socket.gaierror) or "getaddrinfo failed" in lowered:
         return (
