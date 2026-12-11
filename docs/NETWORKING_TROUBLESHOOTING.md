@@ -53,7 +53,7 @@ The application-specific `DISCORD_API_TRACE_CA_FILE` accepts one PEM-encoded roo
 
 ### 2. Certificate trust and TLS inspection
 
-Discord's published API reference states that its HTTP and WebSocket services use TLS 1.2. The monitor leaves Python/HTTPX certificate verification enabled and uses the native OS trust store plus any explicitly configured additional CA locations. When a company security appliance intercepts TLS, install or reference the organization's trusted root CA using the supported configuration:
+Discord's published API reference states that its HTTP and WebSocket services use TLS 1.2. All application HTTPX clients, direct TLS/DoT probes and the Gateway WebSocket use the shared native OS trust store plus any explicitly configured additional CA locations; certificate and hostname verification remain enabled. When a company security appliance intercepts TLS, install or reference the organization's trusted root CA using the supported configuration:
 
 ```powershell
 $env:DISCORD_API_TRACE_CA_FILE = "C:\\Certificates\\organisation-ca-bundle.pem"
