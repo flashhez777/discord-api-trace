@@ -131,6 +131,7 @@ jobs:
             dist/discord-api-trace.zip
             dist/SHA256SUMS
             install.ps1
+            install.sh
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
