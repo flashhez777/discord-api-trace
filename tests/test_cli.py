@@ -342,3 +342,12 @@ def test_cli_exposes_github_app_device_authentication():
 
     assert args.command == "auth"
     assert args.client_id == "Iv23exampleClientId"
+
+
+
+def test_cmd_auth_requires_client_id_without_network(monkeypatch, capsys):
+    monkeypatch.delenv("DISCORD_API_TRACE_GITHUB_CLIENT_ID", raising=False)
+    args = build_parser().parse_args(["auth"])
+
+    assert cli.cmd_auth(args) == 2
+    assert "DISCORD_API_TRACE_GITHUB_CLIENT_ID" in capsys.readouterr().err
