@@ -452,3 +452,35 @@ def test_netdiag_json_emits_complete_report(monkeypatch, capsys):
     assert observed["include_icmp"] is True
     assert observed["include_http3"] is True
     assert observed["include_doq"] is True
+
+
+
+def test_windows_icon_messages_use_pointer_sized_lparam_without_truncation():
+    from discord_api_trace.cli import _send_windows_icon_messages
+
+    class FakeSendMessage:
+        def __init__(self):
+            self.calls = []
+            self.argtypes = None
+            self.restype = None
+
+        def __call__(self, *args):
+            self.calls.append(args)
+            return 0
+
+    class FakeUser32:
+        def __init__(self):
+            self.SendMessageW = FakeSendMessage()
+
+    user32 = FakeUser32()
+    window = 0x12345678
+    icon_handle = 0x1234567887654321
+
+    _send_windows_icon_messages(user32, window, icon_handle)
+
+    send_message = user32.SendMessageW
+    assert send_message.argtypes[-1].__name__ == "c_long" or send_message.argtypes[-1] == cli.ctypes.c_ssize_t
+    assert send_message.calls[0][3].value == icon_handle
+    assert send_message.calls[1][3].value == icon_handle
+    assert send_message.calls[0][2].value == 0
+    assert send_message.calls[1][2].value == 1
