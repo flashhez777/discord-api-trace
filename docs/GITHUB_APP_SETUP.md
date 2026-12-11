@@ -11,7 +11,7 @@ Use these settings:
 | Setting | Value |
 |---|---|
 | GitHub App name | Discord API Trace (or another available name) |
-| Homepage URL | https://github.com/flashhez777/discord-api-trace |
+| Homepage URL | [Discord API Trace repository](https://github.com/flashhez777/discord-api-trace) |
 | Webhook | Inactive; no webhook URL or secret is needed |
 | Device Flow | Enabled |
 | Repository permissions | Metadata: Read-only |
