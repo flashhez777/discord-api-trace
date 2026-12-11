@@ -1113,8 +1113,8 @@ def test_verified_ssl_context_loads_explicit_extra_ca_bundle(monkeypatch):
 def test_resolve_host_retries_transient_system_dns_failures(monkeypatch):
     calls = []
 
-    def flaky_getaddrinfo(host, port, *, type):
-        calls.append((host, port, type))
+    def flaky_getaddrinfo(host, port, *, family, type):
+        calls.append((host, port, family, type))
         if len(calls) < 3:
             raise OSError(11001, "getaddrinfo failed")
         return [
@@ -1141,6 +1141,36 @@ def test_dns_resolution_error_has_actionable_diagnostic():
     assert "configured DNS server" in message
     assert "VPN" in message
 
+
+
+
+def test_http_connection_retry_does_not_repeat_certificate_verification_failure():
+    target = HttpTarget(
+        "discord-api",
+        "Discord REST API",
+        "api",
+        "https://discord.com/api/v10/gateway",
+        connect_retries=2,
+    )
+    calls = 0
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        error = httpx.ConnectError("TLS connection setup failed", request=request)
+        error.__cause__ = __import__("ssl").SSLCertVerificationError(
+            1,
+            "[SSL: CERTIFICATE_VERIFY_FAILED] self-signed certificate in certificate chain",
+        )
+        raise error
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+
+    with pytest.raises(httpx.ConnectError):
+        with telemetry._stream_with_connect_retries(client, target, {}):
+            pytest.fail("A failed TLS verification must not produce an HTTP response")
+
+    assert calls == 1
 
 
 def test_dns_diagnostic_follows_wrapped_getaddrinfo_error():
