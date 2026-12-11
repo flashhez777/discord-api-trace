@@ -163,27 +163,80 @@ def extract_gateway_intents(markdown: str) -> list[dict[str, Any]]:
         }
     return sorted(intents.values(), key=lambda item: item["bit"])
 
-def extract_gateway_opcodes(markdown: str) -> list[dict[str, str]]:
+def _extract_table_rows(markdown: str, heading: str) -> list[dict[str, str]]:
+    """Read one Markdown table without leaking rows from the following section."""
     lines = markdown.splitlines()
-    start = next((index for index, line in enumerate(lines) if re.search(r"Gateway Opcodes", line, re.IGNORECASE)), None)
+    heading_re = re.compile(rf"^#{1,6}\\s+{re.escape(heading)}\\s*$", re.IGNORECASE)
+    start = next((index for index, line in enumerate(lines) if heading_re.match(line.strip())), None)
     if start is None:
         return []
-    opcodes = []
+    headers: list[str] | None = None
+    rows: list[dict[str, str]] = []
     for line in lines[start + 1:]:
         stripped = line.strip()
-        if stripped.startswith("## ") or stripped.startswith("### "):
-            if opcodes:
+        if re.match(r"^#{1,6}\\s+", stripped):
+            if headers:
                 break
+            continue
         if not stripped.startswith("|"):
+            if headers:
+                break
             continue
         cells = [cell.strip() for cell in stripped.strip("|").split("|")]
-        if len(cells) >= 4 and cells[0].isdigit():
-            opcodes.append({
-                "code": cells[0], "name": cells[1], "direction": cells[2],
-                "description": cells[3],
-                "url": "https://docs.discord.com/developers/topics/opcodes-and-status-codes",
+        if not headers:
+            headers = [re.sub(r"[^a-z0-9]+", "_", cell.casefold()).strip("_") for cell in cells]
+            continue
+        if all(re.fullmatch(r":?-{2,}:?", cell.replace(" ", "")) for cell in cells):
+            continue
+        if len(cells) != len(headers):
+            continue
+        rows.append(dict(zip(headers, cells)))
+    return rows
+
+
+def extract_gateway_opcodes(markdown: str) -> list[dict[str, str]]:
+    rows = []
+    for row in _extract_table_rows(markdown, "Gateway Opcodes"):
+        if row.get("code", "").isdigit():
+            rows.append({
+                "code": row["code"], "name": row.get("name", ""),
+                "direction": row.get("client_action", ""),
+                "description": row.get("description", ""),
+                "url": "https://docs.discord.com/developers/topics/opcodes-and-status-codes#gateway-gateway-opcodes",
             })
-    return opcodes
+    return rows
+
+
+def extract_gateway_close_codes(markdown: str) -> list[dict[str, str]]:
+    return [
+        {**row, "url": "https://docs.discord.com/developers/topics/opcodes-and-status-codes#gateway-gateway-close-event-codes"}
+        for row in _extract_table_rows(markdown, "Gateway Close Event Codes")
+        if row.get("code", "").isdigit()
+    ]
+
+
+def extract_voice_opcodes(markdown: str) -> list[dict[str, str]]:
+    return [
+        {**row, "url": "https://docs.discord.com/developers/topics/opcodes-and-status-codes#voice-voice-opcodes"}
+        for row in _extract_table_rows(markdown, "Voice Opcodes")
+        if row.get("code", "").isdigit()
+    ]
+
+
+def extract_voice_close_codes(markdown: str) -> list[dict[str, str]]:
+    return [
+        {**row, "url": "https://docs.discord.com/developers/topics/opcodes-and-status-codes#voice-voice-close-event-codes"}
+        for row in _extract_table_rows(markdown, "Voice Close Event Codes")
+        if row.get("code", "").isdigit()
+    ]
+
+
+def extract_http_response_codes(markdown: str) -> list[dict[str, str]]:
+    return _extract_table_rows(markdown, "HTTP Response Codes")
+
+
+def extract_json_error_codes(markdown: str) -> list[dict[str, str]]:
+    return _extract_table_rows(markdown, "JSON Error Codes")
 
 def parse_docs_index(markdown: str) -> list[dict[str, str]]:
     pages = []
@@ -214,6 +267,11 @@ def build_api_catalog(documents: dict[str, str], *, errors: dict[str, str] | Non
         **events, "intents": extract_gateway_intents(documents.get("gateway", "")),
         "documentation_url": "https://docs.discord.com/developers/events/gateway",
         "opcodes": extract_gateway_opcodes(documents.get("opcodes", "")),
+        "close_codes": extract_gateway_close_codes(documents.get("opcodes", "")),
+        "voice_opcodes": extract_voice_opcodes(documents.get("opcodes", "")),
+        "voice_close_codes": extract_voice_close_codes(documents.get("opcodes", "")),
+        "http_response_codes": extract_http_response_codes(documents.get("opcodes", "")),
+        "json_error_codes": extract_json_error_codes(documents.get("opcodes", "")),
     }
     gateway["event_count"] = len(events["send_events"]) + len(events["receive_events"])
     return {
@@ -311,41 +369,43 @@ def _print_summary(catalog: dict[str, Any]) -> None:
     table.add_row("Gateway receive events", str(len(gateway.get("receive_events", []))), "—")
     table.add_row("Gateway send events", str(len(gateway.get("send_events", []))), "—")
     table.add_row("Gateway intents", str(len(gateway.get("intents", []))), "—")
-    table.add_row("Gateway opcodes", str(len(gateway.get("opcodes", []))), "—")
+    table.add_row("Gateway opcodes / close codes", f"{len(gateway.get('opcodes', []))} / {len(gateway.get('close_codes', []))}", "—")
+    table.add_row("Voice opcodes / close codes", f"{len(gateway.get('voice_opcodes', []))} / {len(gateway.get('voice_close_codes', []))}", "—")
+    table.add_row("HTTP / JSON error codes", f"{len(gateway.get('http_response_codes', []))} / {len(gateway.get('json_error_codes', []))}", "—")
     table.add_row("Developer documentation pages", str(len(catalog.get("docs") or [])), "—")
     console.print(Panel(table, title="[bold bright_blue]DISCORD API CATALOG[/bold bright_blue]", subtitle=f"[dim]Synced {catalog.get('synced_at', 'unknown')} · stable API v{stable.get('api_version', '?')}[/dim]", border_style="bright_blue"))
     console.print("[dim]Stable and preview definitions are separate. Preview is experimental; Discord's developer docs take precedence when sources disagree.[/dim]")
     for source, error in (catalog.get("source_errors") or {}).items():
-        console.print(f"[yellow]Source warning · {source}:[/yellow] {error}")
-    console.print("Commands: api routes · api schemas · api gateway · api docs · api search")
-
-def _print_routes(catalog: dict[str, Any], args: argparse.Namespace) -> None:
-    spec = catalog.get("preview") if args.preview else catalog.get("stable")
-    if not spec:
-        raise RuntimeError("The requested preview specification is unavailable; run 'api sync' to retry.")
-    rows = [item for item in spec.get("routes", []) if (not args.method or item["method"] == args.method) and _matches(args.query, item["method"], item["path"], item["operation_id"], item["summary"], item["description"], item.get("tags"))]
-    table = Table(title=f"{'Preview' if args.preview else 'Stable'} REST operations ({len(rows)})", box=box.SIMPLE, expand=True)
-    for name in ("METHOD", "ROUTE", "SUMMARY", "TAGS", "NOTES"):
-        table.add_column(name, overflow="fold")
-    for item in rows[:args.limit or None]:
-        table.add_row(item["method"], item["path"], item.get("summary") or item.get("operation_id") or "—", ", ".join(item.get("tags") or []) or "—", "deprecated" if item.get("deprecated") else "")
-    console.print(table)
-    console.print(f"[dim]Showing {min(len(rows), args.limit) if args.limit else len(rows)} of {len(rows)} operations.[/dim]")
-
-def _print_schemas(catalog: dict[str, Any], args: argparse.Namespace) -> None:
-    source = "preview" if args.preview else "stable"
-    spec = catalog.get(source)
-    if not spec:
-        raise RuntimeError("The requested preview specification is unavailable; run 'api sync' to retry.")
-    if args.show:
-        groups = [args.group] if args.group else list(spec.get("component_definitions", {}))
-        for group in groups:
-            definitions = spec.get("component_definitions", {}).get(group, {})
-            if args.show in definitions:
-                console.print_json(json.dumps(definitions[args.show], ensure_ascii=False, indent=2))
-                return
-        raise ValueError(f"No component named {args.show!r} exists in the {source} specification.")
-    rows = [item for item in _component_rows(spec) if (not args.group or item["group"] == args.group) and _matches(args.query, item["name"], item["group"], item.get("description"), item.get("type"))]
+        console.print(f"[yellow]def _print_gateway(catalog: dict[str, Any], args: argparse.Namespace) -> None:
+    gateway = catalog.get("gateway") or {}
+    sections: dict[str, tuple[str, list[dict[str, Any]], tuple[str, ...]]] = {
+        "events": ("Gateway receive events", gateway.get("receive_events", []), ("name", "description")),
+        "send": ("Gateway send events", gateway.get("send_events", []), ("name", "description")),
+        "intents": ("Gateway intents", gateway.get("intents", []), ("name", "bit", "value", "privileged")),
+        "opcodes": ("Gateway opcodes", gateway.get("opcodes", []), ("code", "name", "direction", "description")),
+        "close-codes": ("Gateway close codes", gateway.get("close_codes", []), ("code", "description", "explanation", "reconnect")),
+        "voice-opcodes": ("Voice opcodes", gateway.get("voice_opcodes", []), ("code", "name", "sent_by", "description", "binary")),
+        "voice-close-codes": ("Voice close codes", gateway.get("voice_close_codes", []), ("code", "description", "explanation")),
+        "http-codes": ("HTTP response codes", gateway.get("http_response_codes", []), ("code", "meaning")),
+        "json-errors": ("Discord JSON error codes", gateway.get("json_error_codes", []), ("code", "meaning")),
+    }
+    selected = list(sections) if args.section == "all" else [args.section]
+    for key in selected:
+        title, items, columns = sections[key]
+        rows = [item for item in items if _matches(args.query, *(item.get(column, "") for column in columns))]
+        table = Table(title=f"{title} ({len(rows)})", box=box.SIMPLE, expand=True)
+        for column in columns:
+            table.add_column(column.replace("_", " ").upper(), overflow="fold")
+        for item in rows[:args.limit or None]:
+            values = []
+            for column in columns:
+                value = item.get(column, "")
+                if isinstance(value, bool):
+                    value = "yes" if value else "no"
+                values.append(str(value))
+            table.add_row(*values)
+        console.print(table)
+], item.get("description"), item.get("type"))]
     table = Table(title=f"{source.title()} reusable API components ({len(rows)})", box=box.SIMPLE, expand=True)
     for name in ("GROUP", "NAME", "TYPE", "PROPERTIES", "NOTES"):
         table.add_column(name, overflow="fold")
@@ -448,7 +508,7 @@ def build_parser() -> argparse.ArgumentParser:
     schemas.add_argument("--preview", action="store_true")
     schemas.add_argument("--limit", type=int, default=40)
     gateway = actions.add_parser("gateway", help="Browse Gateway events, send events, intents and opcodes")
-    gateway.add_argument("--section", choices=("events", "send", "intents", "opcodes", "all"), default="events")
+    gateway.add_argument("--section", choices=("events", "send", "intents", "opcodes", "close-codes", "voice-opcodes", "voice-close-codes", "http-codes", "json-errors", "all"), default="events")
     gateway.add_argument("--query", default="")
     gateway.add_argument("--limit", type=int, default=100)
     docs = actions.add_parser("docs", help="Browse the official Discord developer documentation index")

@@ -2,7 +2,9 @@ import json
 import pytest
 from discord_api_trace.api_catalog import (
     build_api_catalog, extract_gateway_events, extract_gateway_intents,
-    extract_gateway_opcodes, parse_docs_index, read_api_catalog, write_api_catalog,
+    extract_gateway_opcodes, extract_gateway_close_codes, extract_voice_opcodes,
+    extract_voice_close_codes, extract_http_response_codes, extract_json_error_codes,
+    parse_docs_index, read_api_catalog, write_api_catalog,
 )
 
 def make_spec(version="10.0"):
@@ -78,3 +80,38 @@ def test_catalog_cache_round_trip(tmp_path):
 def test_build_catalog_rejects_missing_stable_spec():
     with pytest.raises(ValueError, match="stable"):
         build_api_catalog({})
+
+def test_status_reference_tables_are_kept_in_their_own_categories():
+    source = """###### Gateway Opcodes
+| Code | Name | Client Action | Description |
+|------|------|---------------|-------------|
+| 10 | Hello | Receive | Gateway heartbeat interval |
+###### Gateway Close Event Codes
+| Code | Description | Explanation | Reconnect |
+|------|-------------|-------------|-----------|
+| 4004 | Authentication failed | Token invalid | false |
+## Voice
+###### Voice Opcodes
+| Code | Name | Sent By | Description | Binary |
+|------|------|---------|-------------|--------|
+| 1 | Select Protocol | client | Select voice protocol | |
+###### Voice Close Event Codes
+| Code | Description | Explanation |
+|------|-------------|-------------|
+| 4001 | Unknown opcode | Invalid voice opcode |
+###### HTTP Response Codes
+| Code | Meaning |
+|------|---------|
+| 429 (TOO MANY REQUESTS) | Rate limited |
+###### JSON Error Codes
+| Code | Meaning |
+|------|---------|
+| 50035 | Invalid form body |
+"""
+    assert [row["code"] for row in extract_gateway_opcodes(source)] == ["10"]
+    assert extract_gateway_close_codes(source)[0]["reconnect"] == "false"
+    assert extract_voice_opcodes(source)[0]["name"] == "Select Protocol"
+    assert extract_voice_close_codes(source)[0]["code"] == "4001"
+    assert extract_http_response_codes(source)[0]["code"] == "429 (TOO MANY REQUESTS)"
+    assert extract_json_error_codes(source)[0]["code"] == "50035"
+
