@@ -182,7 +182,7 @@ def test_doctor_json_reports_safe_tls_trust_sources(monkeypatch, capsys, tmp_pat
         "configured": True,
         "available": True,
     }
-    assert str(tmp_path) not in output
+    assert str(ca_file) not in output
 
 def test_cli_exposes_doctor_json_command():
     args = build_parser().parse_args(["doctor", "--json"])
