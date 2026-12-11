@@ -376,7 +376,11 @@ def _print_summary(catalog: dict[str, Any]) -> None:
     console.print(Panel(table, title="[bold bright_blue]DISCORD API CATALOG[/bold bright_blue]", subtitle=f"[dim]Synced {catalog.get('synced_at', 'unknown')} · stable API v{stable.get('api_version', '?')}[/dim]", border_style="bright_blue"))
     console.print("[dim]Stable and preview definitions are separate. Preview is experimental; Discord's developer docs take precedence when sources disagree.[/dim]")
     for source, error in (catalog.get("source_errors") or {}).items():
-        console.print(f"[yellow]def _print_gateway(catalog: dict[str, Any], args: argparse.Namespace) -> None:
+        console.print(f"[yellow]Source warning · {source}:[/yellow] {error}")
+    console.print("Commands: api routes · api schemas · api gateway · api docs · api search")
+
+
+def _print_gateway(catalog: dict[str, Any], args: argparse.Namespace) -> None:
     gateway = catalog.get("gateway") or {}
     sections: dict[str, tuple[str, list[dict[str, Any]], tuple[str, ...]]] = {
         "events": ("Gateway receive events", gateway.get("receive_events", []), ("name", "description")),
@@ -405,49 +409,7 @@ def _print_summary(catalog: dict[str, Any]) -> None:
                 values.append(str(value))
             table.add_row(*values)
         console.print(table)
-], item.get("description"), item.get("type"))]
-    table = Table(title=f"{source.title()} reusable API components ({len(rows)})", box=box.SIMPLE, expand=True)
-    for name in ("GROUP", "NAME", "TYPE", "PROPERTIES", "NOTES"):
-        table.add_column(name, overflow="fold")
-    for item in rows[:args.limit or None]:
-        table.add_row(item["group"], item["name"], item.get("type") or "—", str(item.get("properties", 0)), "deprecated" if item.get("deprecated") else item.get("description", ""))
-    console.print(table)
-    console.print(f"[dim]Showing {min(len(rows), args.limit) if args.limit else len(rows)} of {len(rows)} components.[/dim]")
 
-def _print_gateway(catalog: dict[str, Any], args: argparse.Namespace) -> None:
-    gateway = catalog.get("gateway") or {}
-    sections = []
-    if args.section in ("events", "all"):
-        sections.append(("receive", gateway.get("receive_events", [])))
-    if args.section in ("send", "all"):
-        sections.append(("send", gateway.get("send_events", [])))
-    if args.section in ("intents", "all"):
-        sections.append(("intents", gateway.get("intents", [])))
-    if args.section in ("opcodes", "all"):
-        sections.append(("opcodes", gateway.get("opcodes", [])))
-    for title, items in sections:
-        if title in ("receive", "send"):
-            rows = [item for item in items if _matches(args.query, item.get("name"), item.get("label"), item.get("description"))]
-            table = Table(title=f"Gateway {title} events ({len(rows)})", box=box.SIMPLE, expand=True)
-            table.add_column("EVENT", style="bold")
-            table.add_column("DESCRIPTION", overflow="fold")
-            for item in rows[:args.limit or None]:
-                table.add_row(item.get("name", ""), item.get("description", ""))
-        elif title == "intents":
-            rows = [item for item in items if _matches(args.query, item.get("name"), item.get("bit"))]
-            table = Table(title=f"Gateway intents ({len(rows)})", box=box.SIMPLE, expand=True)
-            for name in ("INTENT", "BIT", "VALUE", "ACCESS"):
-                table.add_column(name)
-            for item in rows[:args.limit or None]:
-                table.add_row(item["name"], str(item["bit"]), str(item["value"]), "privileged" if item["privileged"] else "standard")
-        else:
-            rows = [item for item in items if _matches(args.query, item.get("code"), item.get("name"), item.get("description"))]
-            table = Table(title=f"Gateway opcodes ({len(rows)})", box=box.SIMPLE, expand=True)
-            for name in ("CODE", "NAME", "DIRECTION", "DESCRIPTION"):
-                table.add_column(name, overflow="fold")
-            for item in rows[:args.limit or None]:
-                table.add_row(item.get("code", ""), item.get("name", ""), item.get("direction", ""), item.get("description", ""))
-        console.print(table)
 
 def _print_docs(catalog: dict[str, Any], args: argparse.Namespace) -> None:
     rows = [item for item in catalog.get("docs", []) if _matches(args.query, item.get("title"), item.get("category"), item.get("description"), item.get("url"))]
