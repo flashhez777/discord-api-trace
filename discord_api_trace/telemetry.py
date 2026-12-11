@@ -309,11 +309,17 @@ def _configured_ca_locations() -> list[tuple[str, Path, str]]:
 def tls_trust_configuration_summary() -> dict[str, Any]:
     """Describe CA configuration without exposing private filesystem paths."""
     sources: dict[str, dict[str, bool]] = {}
-    for env_name, path, kind in _configured_ca_locations():
+    for env_name, kind in (
+        *((name, "file") for name in CA_FILE_ENV_VARS),
+        *((name, "directory") for name in CA_DIR_ENV_VARS),
+    ):
+        raw = os.environ.get(env_name, "").strip()
+        if not raw:
+            sources[env_name] = {"configured": False, "available": False}
+            continue
+        path = Path(os.path.expandvars(raw)).expanduser()
         available = path.is_file() if kind == "file" else path.is_dir()
         sources[env_name] = {"configured": True, "available": available}
-    for env_name in (*CA_FILE_ENV_VARS, *CA_DIR_ENV_VARS):
-        sources.setdefault(env_name, {"configured": False, "available": False})
     return {
         "verification": "required",
         "system_trust_store": True,
