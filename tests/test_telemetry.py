@@ -1142,6 +1142,123 @@ def test_dns_resolution_error_has_actionable_diagnostic():
     assert "VPN" in message
 
 
+
+def test_dns_diagnostic_follows_wrapped_getaddrinfo_error():
+    request = httpx.Request("GET", "https://discord.com/")
+    root = OSError(11001, "getaddrinfo failed")
+    error = httpx.ConnectError("connection setup failed", request=request)
+    error.__cause__ = root
+
+    message = telemetry._transport_error_message(error)
+
+    assert "DNS name resolution failed" in message
+    assert "Windows" in message
+    assert "11001" in message
+
+
+def test_resolve_host_uses_unspecified_family_and_retries_windows_11001(monkeypatch):
+    calls = []
+    waits = []
+
+    def flaky_getaddrinfo(host, port, *, family, type):
+        calls.append((host, port, family, type))
+        if len(calls) < 5:
+            raise OSError(11001, "getaddrinfo failed")
+        return [
+            (telemetry.socket.AF_INET, telemetry.socket.SOCK_STREAM, 6, "", ("203.0.113.10", port)),
+        ]
+
+    monkeypatch.setattr(telemetry.socket, "getaddrinfo", flaky_getaddrinfo)
+    monkeypatch.setattr(telemetry.time, "sleep", waits.append)
+
+    addresses, _latency_ms, error = telemetry.resolve_host("discord.com")
+
+    assert len(calls) == 5
+    assert all(call[2] == telemetry.socket.AF_UNSPEC for call in calls)
+    assert addresses == ["203.0.113.10"]
+    assert error is None
+    assert len(waits) == 4
+
+
+def test_gateway_connection_retries_transient_windows_dns_error(monkeypatch):
+    calls = 0
+    monkeypatch.setattr(telemetry.time, "sleep", lambda _seconds: None)
+
+    def flaky_connect(_uri, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError(11001, "getaddrinfo failed")
+        return FakeGateway()
+
+    result = telemetry._probe_gateway(
+        "wss://gateway.discord.gg/",
+        fake_resolver,
+        flaky_connect,
+    )
+
+    assert calls == 2
+    assert result["status"] == "up"
+    assert result["hello_received"] is True
+    assert result["connect_attempts"] == 2
+
+
+def test_verified_ssl_context_loads_application_specific_ca_bundle(monkeypatch, tmp_path):
+    import truststore
+
+    ca_file = tmp_path / "organization-root.pem"
+    ca_file.write_text("test CA bundle placeholder", encoding="ascii")
+    captured = {}
+    original_context = truststore.SSLContext
+
+    class RecordingContext:
+        def __init__(self, protocol):
+            self.protocol = protocol
+            self.verify_mode = None
+            self.check_hostname = None
+
+        def load_verify_locations(self, *, cafile=None, capath=None):
+            captured.setdefault("locations", []).append((cafile, capath))
+
+    monkeypatch.setattr(truststore, "SSLContext", RecordingContext)
+    monkeypatch.setenv("DISCORD_API_TRACE_CA_FILE", str(ca_file))
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+
+    context = telemetry._create_verified_ssl_context()
+
+    assert context.verify_mode == __import__("ssl").CERT_REQUIRED
+    assert context.check_hostname is True
+    assert captured["locations"] == [(str(ca_file), None)]
+    monkeypatch.setattr(truststore, "SSLContext", original_context)
+
+
+def test_verified_ssl_context_rejects_missing_custom_ca_file(monkeypatch, tmp_path):
+    monkeypatch.setenv("DISCORD_API_TRACE_CA_FILE", str(tmp_path / "missing-root.pem"))
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+
+    with pytest.raises(ValueError, match="DISCORD_API_TRACE_CA_FILE"):
+        telemetry._create_verified_ssl_context()
+
+
+def test_tls_trust_summary_reports_ca_configuration_without_exposing_paths(monkeypatch, tmp_path):
+    ca_file = tmp_path / "private-network-root.pem"
+    ca_file.write_text("placeholder", encoding="ascii")
+    monkeypatch.setenv("DISCORD_API_TRACE_CA_FILE", str(ca_file))
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+
+    result = telemetry.tls_trust_configuration_summary()
+
+    assert result["verification"] == "required"
+    assert result["system_trust_store"] is True
+    assert result["additional_ca_sources"]["DISCORD_API_TRACE_CA_FILE"] == {
+        "configured": True,
+        "available": True,
+    }
+    assert str(tmp_path) not in repr(result)
+
 def test_self_signed_certificate_error_explains_system_ca_trust_without_disabling_tls():
     request = httpx.Request("GET", "https://discord.com/")
     error = httpx.ConnectError(
