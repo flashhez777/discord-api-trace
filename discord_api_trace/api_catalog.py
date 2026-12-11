@@ -11,6 +11,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 from . import __version__
+from .tls import create_verified_ssl_context
 from .spec_parser import COMPONENT_GROUPS, HTTP_METHODS, parse_openapi_spec
 
 console = Console()
@@ -318,7 +319,9 @@ def sync_api_catalog(data_dir: Path) -> dict[str, Any]:
     sources = {"stable_spec": SPEC_URLS["stable"], "preview_spec": SPEC_URLS["preview"], **DOCUMENT_URLS}
     with httpx.Client(
         timeout=httpx.Timeout(connect=15.0, read=45.0, write=15.0, pool=15.0),
-        follow_redirects=True, trust_env=True,
+        follow_redirects=True,
+        trust_env=True,
+        verify=create_verified_ssl_context(),
         headers={"User-Agent": f"discord-api-trace/{__version__}", "Accept": "application/json, text/plain;q=0.9, */*;q=0.8"},
     ) as client:
         for name, url in sources.items():
