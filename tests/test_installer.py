@@ -315,8 +315,43 @@ def test_windows_python_selection_defers_venv_validation_until_install_filesyste
     selection = installer[start:end]
 
     assert "Test-PythonVenvSupport" not in selection
-    assert "virtual-environment validation is deferred to the installation filesystem" in selection
+    assert "venv creation will be validated on the installation filesystem" in selection
     assert "function Install-PythonRuntime" in installer
     assert 'ArgumentList @("help", "install")' in installer
-    assert 'ArgumentList @("install", $PythonVersion)' in installer
-    assert 'py install 3.12' in installer
+    assert '"install", "--force", $PythonVersion' in installer
+    assert 'py install --force' in installer
+
+
+
+def test_windows_installer_bootstraps_the_official_python_install_manager():
+    installer = Path("install.ps1").read_text(encoding="utf-8")
+
+    assert "function Add-PythonManagerPaths" in installer
+    assert "function Get-PythonInstallManagerCommand" in installer
+    assert "function Install-PythonManager" in installer
+    assert '"install", "9NQ7512CXL7T"' in installer
+    assert "Add-AppxPackage -AppInstallerFile" in installer
+    assert "https://www.python.org/ftp/python/pymanager/pymanager.appinstaller" in installer
+    assert "PYTHON_MANAGER_CONFIRM" in installer
+    assert "PYTHON_MANAGER_AUTOMATIC_INSTALL" in installer
+
+
+def test_windows_installer_supports_manager_managed_python_315_and_314():
+    installer = Path("install.ps1").read_text(encoding="utf-8")
+    start = installer.index("function Find-Python")
+    end = installer.index("function Add-PythonManagerPaths", start)
+    selection = installer[start:end]
+
+    assert '@{ Exe = "pymanager"; Args = @("exec", "-V:3.15") }' in selection
+    assert '@{ Exe = "py"; Args = @("exec", "-V:3.14") }' in selection
+    assert 'Install-PythonRuntime -PythonVersion $fallbackVersion' in installer
+
+
+def test_windows_python_venv_recovery_can_replace_the_failed_runtime_once():
+    installer = Path("install.ps1").read_text(encoding="utf-8")
+
+    assert '$isCleanReplacement = (' in installer
+    assert '$fallbackVersion -eq $excludeVersion' in installer
+    assert "runtimeProvisionAttempts" in installer
+    assert '$provisionVersions = @($excludeVersion, "3.15", "3.14", "3.12", "3.11")' in installer
+    assert "was detected, but its test virtual environment could not be created" not in installer
