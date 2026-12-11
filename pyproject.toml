@@ -31,7 +31,7 @@ discord-api-trace-gui = "discord_api_trace.gui:main"
 include = ["discord_api_trace*"]
 
 [tool.setuptools.package-data]
-discord_api_trace = ["assets/*.ico"]
+discord_api_trace = ["assets/*.ico", "web/*", "web/icons/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
