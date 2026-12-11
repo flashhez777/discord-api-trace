@@ -146,7 +146,7 @@ Use `scan` for published API changes. Use `trace` or `watch` for full service te
 
 ## State, safety and diagnostics
 
-The v0.6.0 local state schema remains version 4. Older v1/v2/v3 state files migrate additively. Multi-vantage measurements are stored separately in `vantages.sqlite3` with bounded retention. A cross-process lock plus merge-safe atomic writes protect the shared state when `scan` and `watch` run at the same time; scanner baselines, telemetry samples and event history are retained independently.
+The v0.7.0 local state schema remains version 4. Older v1/v2/v3 state files migrate additively. Multi-vantage measurements are stored separately in `vantages.sqlite3` with bounded retention. A cross-process lock plus merge-safe atomic writes protect the shared state when `scan` and `watch` run at the same time; scanner baselines, telemetry samples and event history are retained independently.
 
 HTTP bodies have per-target size caps, and JSON endpoints reject truncated or malformed payloads instead of parsing partial data. HTTP 429 responses are labelled as rate-limited with Retry-After details. Optional incident-history feeds refresh every five minutes; failed refreshes back off for at least 60 seconds and do not mark Discord's live service health as degraded.
 
