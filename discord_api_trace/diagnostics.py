@@ -25,8 +25,12 @@ import httpx
 from .network import (
     probe_happy_eyeballs, probe_icmp_echo, probe_route_trace, probe_tcp_connect,
 )
-from .dns import resolve_address_info
-from .tls import create_verified_ssl_context
+from .dns import is_dns_resolution_error, resolve_address_info
+from .tls import (
+    configure_aioquic_trust,
+    create_verified_ssl_context,
+    is_certificate_verification_error,
+)
 
 DNS_RESOLVERS = (
     {"name": "Cloudflare", "ip": "1.1.1.1", "tls_name": "one.one.one.one"},
@@ -615,6 +619,7 @@ def probe_dns_over_quic(
     async def perform() -> dict[str, Any]:
         configuration = QuicConfiguration(is_client=True, alpn_protocols=["doq"])
         configuration.verify_mode = ssl.CERT_REQUIRED
+        configure_aioquic_trust(configuration)
         configuration.server_name = server_name
         query_frame = build_doq_query(name, record_type)
         started = time.perf_counter()
@@ -713,6 +718,7 @@ def probe_http3(host: str, *, timeout: float = 3.0) -> dict[str, Any]:
         path = "/api/v10/gateway" if host.lower() == "discord.com" else "/"
         configuration = QuicConfiguration(is_client=True, alpn_protocols=H3_ALPN)
         configuration.verify_mode = ssl.CERT_REQUIRED
+        configure_aioquic_trust(configuration)
         started = time.perf_counter()
         async with connect(
             host, port=443, configuration=configuration,
@@ -831,6 +837,7 @@ def probe_dns_over_http3(
     async def perform() -> dict[str, Any]:
         configuration = QuicConfiguration(is_client=True, alpn_protocols=H3_ALPN)
         configuration.verify_mode = ssl.CERT_REQUIRED
+        configure_aioquic_trust(configuration)
         configuration.server_name = parsed.hostname
         started = time.perf_counter()
         async with connect(
@@ -888,10 +895,27 @@ def _safe_probe(name: str, protocol: str, operation: Callable[[], dict[str, Any]
         return {"name": name, "protocol": protocol, **result}
     except Exception as exc:
         import re
+
+        if is_certificate_verification_error(exc):
+            message = (
+                "TLS certificate verification failed: the server or HTTPS-inspection proxy "
+                "presented an untrusted/self-signed certificate chain. Install the verified "
+                "issuing root CA in the operating-system trust store or configure an approved "
+                "PEM bundle with SSL_CERT_FILE or DISCORD_API_TRACE_CA_FILE. Keep hostname and "
+                "certificate verification enabled."
+            )
+        elif is_dns_resolution_error(exc):
+            message = (
+                "DNS name resolution failed. Windows error 11001 is WSAHOST_NOT_FOUND; check "
+                "Get-DnsClientServerAddress, VPN/corporate DNS policy, resolver reachability, "
+                "then run ipconfig /flushdns and retry. The monitor uses bounded AF_UNSPEC retries."
+            )
+        else:
+            message = str(exc)
         message = re.sub(
             r"(?i)(https?|socks5h?)://[^/@\s]+@",
             r"\1://[redacted]@",
-            str(exc),
+            message,
         )
         return {
             "name": name, "protocol": protocol, "status": "down",
