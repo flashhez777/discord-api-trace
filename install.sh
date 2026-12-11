@@ -568,14 +568,17 @@ install_application() {
     log "Creating the isolated Python environment."
     "$python_command" -m venv "$venv_dir" \
         || die "Could not create the Python virtual environment."
-    "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade pip         || die "Could not upgrade pip in the isolated Python environment."
-    "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade "$INSTALL_DIR"         || die "Could not install the core Discord API Trace package. See the installer output and log."
+    "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade pip \
+        || die "Could not upgrade pip in the isolated Python environment."
+    "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade "$INSTALL_DIR" \
+        || die "Could not install the core Discord API Trace package. See the installer output and log."
     if "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade "$INSTALL_DIR[quic]"; then
         log "Optional QUIC / HTTP/3 support installed."
     else
         log "WARNING: optional QUIC / HTTP/3 dependencies could not be installed; the core monitor and dashboard remain available."
     fi
-    "$venv_dir/bin/python" -m pip check         || die "The installed Python environment contains inconsistent package dependencies."
+    "$venv_dir/bin/python" -m pip check \
+        || die "The installed Python environment contains inconsistent package dependencies."
 
     cli_path="$venv_dir/bin/discord-api-trace"
     [[ -x "$cli_path" ]] || die "The CLI executable was not created by pip."
