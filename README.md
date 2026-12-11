@@ -34,17 +34,15 @@ Open a terminal and run:
 ```bash
 curl -fsSL https://github.com/flashhez777/discord-api-trace/releases/latest/download/install.sh | bash
 ```
-
-curl -fsSL https://github.com/flashhez777/discord-api-trace/releases/latest/download/install.sh | bash -s -- --no-launch
 ```
 
 The installer verifies the release ZIP, creates an isolated Python 3.11+ environment, installs the runtime and optional QUIC networking stack, verifies the dashboard assets, creates application launchers, and opens the same responsive web dashboard automatically. The interface itself is browser-based, not a separate native UI implementation.
 
-On macOS, the installer opens Terminal with the live monitor. On Linux, it detects common terminal emulators in a graphical session. On a headless system or when no supported terminal is available, installation still completes and you can start the monitor manually with `discord-api-trace watch`. Add `~/.local/bin` to your `PATH` when the installer reports that it is missing.
+On macOS, the installer creates a lightweight app launcher. On Linux, it creates an application-menu entry. In a graphical session, both start the same dashboard without opening a terminal monitor.
 
 ## iPhone and iPad (PWA)
 
-The same responsive dashboard is packaged as an installable Progressive Web App. To publish it for iPhone/iPad, enable **Settings → Pages → Build and deployment → Source: GitHub Actions** in this repository, then run **Actions → Deploy PWA to GitHub Pages → Run workflow**. After the deployment succeeds, open `https://flashhez777.github.io/discord-api-trace/` in Safari, tap **Share → Add to Home Screen**, enable **Open as Web App**, and add it. The PWA can run browser-safe HTTPS, DNS-over-HTTPS, CDN image and Gateway WebSocket checks. iOS browser apps cannot open arbitrary raw TCP/UDP sockets, send ICMP, inspect the system route table or expose TLS peer certificates; use the desktop local agent for those OS-level probes.
+The same responsive dashboard is packaged as an installable Progressive Web App. To publish it for iPhone/iPad, enable **Settings → Pages → Build and deployment → Source: GitHub Actions** in this repository, then run **Actions → Deploy PWA to GitHub Pages → Run workflow**. After deployment succeeds, open [the PWA](https://flashhez777.github.io/discord-api-trace/) in Safari, tap **Share → Add to Home Screen**, enable **Open as Web App**, and add it. The PWA can run browser-safe HTTPS, DNS-over-HTTPS, CDN image and Gateway WebSocket checks. iOS browser apps cannot open arbitrary raw TCP/UDP sockets, send ICMP, inspect the system route table or expose TLS peer certificates; use the desktop local agent for those OS-level probes.
 
 ## macOS and Linux
 
