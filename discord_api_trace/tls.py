@@ -84,3 +84,73 @@ def tls_trust_configuration_summary() -> dict[str, Any]:
         "system_trust_store": True,
         "additional_ca_sources": sources,
     }
+
+
+def is_certificate_verification_error(exc: BaseException) -> bool:
+    """Recognize certificate and hostname validation failures in chained errors."""
+    from .dns import exception_chain
+
+    markers = (
+        "certificate_verify_failed",
+        "certificate verify failed",
+        "self-signed certificate",
+        "unable to get local issuer certificate",
+        "hostname mismatch",
+        "certificate has expired",
+        "certificate is not yet valid",
+    )
+    return any(
+        isinstance(item, ssl.SSLCertVerificationError)
+        or any(marker in str(item).casefold() for marker in markers)
+        for item in exception_chain(exc)
+    )
+
+
+def configure_aioquic_trust(configuration: Any) -> None:
+    """Add configured CA sources to aioquic's default certifi trust bundle.
+
+    aioquic uses certifi by default rather than truststore's native OS bridge.
+    Keep that verified baseline and append approved CA PEM files; also pass the
+    optional OpenSSL-hashed CA directory. This never changes verify_mode.
+    """
+    locations = _configured_ca_locations()
+    if not locations:
+        return
+
+    import certifi
+
+    default_bundle = Path(certifi.where()).read_bytes()
+    additional_pem: list[bytes] = []
+    ca_directories: list[str] = []
+    for env_name, path, kind in locations:
+        if kind == "file":
+            if not path.is_file():
+                raise ValueError(
+                    f"{env_name} is configured but does not point to an existing PEM CA bundle file. "
+                    "QUIC certificate verification remains enabled."
+                )
+            try:
+                additional_pem.append(path.read_bytes())
+            except OSError as exc:
+                raise ValueError(
+                    f"{env_name} could not be read as an additional trusted CA bundle. "
+                    "QUIC certificate verification remains enabled."
+                ) from exc
+        else:
+            if not path.is_dir():
+                raise ValueError(
+                    f"{env_name} is configured but does not point to an existing OpenSSL-hashed CA directory. "
+                    "QUIC certificate verification remains enabled."
+                )
+            ca_directories.append(str(path))
+
+    if len(ca_directories) > 1:
+        raise ValueError("Only one SSL_CERT_DIR CA directory can be configured for QUIC verification.")
+
+    combined_bundle = b"\\n".join([default_bundle, *additional_pem])
+    kwargs: dict[str, Any] = {"cadata": combined_bundle}
+    if ca_directories:
+        kwargs["capath"] = ca_directories[0]
+    configuration.load_verify_locations(**kwargs)
+    if configuration.verify_mode != ssl.CERT_REQUIRED:
+        raise ValueError("QUIC verification mode must remain CERT_REQUIRED.")
