@@ -402,56 +402,79 @@ function Invoke-InstallerSelfTests {
     Write-Ok "Installer self-tests passed."
 }
 
-function Start-MonitorWindow {
+function New-DesktopShortcut {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ShortcutPath,
+        [Parameter(Mandatory = $true)]
+        [string]$TargetPath,
+        [Parameter(Mandatory = $true)]
+        [string]$Arguments,
+        [Parameter(Mandatory = $true)]
+        [string]$WorkingDirectory,
+        [Parameter(Mandatory = $true)]
+        [string]$IconPath
+    )
+
+    $parent = Split-Path -Parent $ShortcutPath
+    if ($parent) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($ShortcutPath)
+    $shortcut.TargetPath = $TargetPath
+    $shortcut.Arguments = $Arguments
+    $shortcut.WorkingDirectory = $WorkingDirectory
+    $shortcut.IconLocation = "$IconPath,0"
+    $shortcut.Description = "Discord service health and network diagnostics"
+    $shortcut.Save()
+}
+
+function Start-DesktopApp {
+    $pythonw = Join-Path $script:InstallDir ".venv\Scripts\pythonw.exe"
+    if (-not (Test-Path -LiteralPath $pythonw -PathType Leaf)) {
+        throw "The windowed Python launcher is missing: $pythonw"
+    }
+
+    $iconPath = Join-Path $script:InstallDir "discord_api_trace\assets\discord.ico"
+    $arguments = "-m discord_api_trace.gui"
+    $shortcutFailures = @()
+    $startMenu = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
+    $desktop = [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
+
+    $shortcutPaths = @(
+        (Join-Path $startMenu "Discord API Trace.lnk"),
+        (Join-Path $desktop "Discord API Trace.lnk")
+    )
+    foreach ($shortcutPath in $shortcutPaths) {
+        try {
+            New-DesktopShortcut -ShortcutPath $shortcutPath -TargetPath $pythonw -Arguments $arguments -WorkingDirectory $script:InstallDir -IconPath $iconPath
+            Write-Log -Level INFO -Message "Created desktop launcher: $shortcutPath"
+        } catch {
+            $detail = $_.Exception.GetBaseException().Message
+            $shortcutFailures += "$shortcutPath : $detail"
+            Write-Log -Level WARN -Message "Could not create shortcut '$shortcutPath': $detail"
+        }
+    }
+
+    if ($shortcutFailures.Count -eq 0) {
+        Write-Ok "Start Menu and Desktop shortcuts created"
+    } else {
+        Write-Warning "One or more shortcuts could not be created. The app is still installed."
+    }
+
     if ($NoLaunch) {
-        Write-Log -Level INFO -Message "Skipping the automatic PowerShell monitor window because -NoLaunch was requested"
-        return
-    }
-
-    $startScript = Join-Path $script:InstallDir "discord-api-trace-watch.ps1"
-    @'
-$ErrorActionPreference = 'Continue'
-Set-Location -LiteralPath $PSScriptRoot
-Write-Host 'Discord API Trace · live monitor' -ForegroundColor Cyan
-if (-not [string]::IsNullOrWhiteSpace($env:DISCORD_API_TRACE_GITHUB_CLIENT_ID)) {
-    Write-Host 'GitHub App authorization is configured; checking sign-in, repository star, and maintainer follow...' -ForegroundColor DarkGray
-    & (Join-Path $PSScriptRoot 'discord-api-trace.cmd') auth
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning 'GitHub verification did not complete. Finish the actions shown above, then run discord-api-trace auth. Run discord-api-trace watch manually to start monitoring without the onboarding check.'
-        return
-    }
-}
-Write-Host 'Press Ctrl+C to stop the live watch. This PowerShell window will remain open.' -ForegroundColor DarkGray
-& (Join-Path $PSScriptRoot 'discord-api-trace.cmd') watch
-if ($LASTEXITCODE -ne 0) {
-    Write-Warning "Discord API Trace exited with code $LASTEXITCODE."
-}
-'@ | Set-Content -LiteralPath $startScript -Encoding UTF8
-
-    $shell = Get-Command "pwsh.exe" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($null -eq $shell) {
-        $shell = Get-Command "powershell.exe" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    }
-    if ($null -eq $shell) {
-        Write-Log -Level WARN -Message "Could not locate PowerShell to open the live monitor window"
-        Write-Warning "The monitor is installed. Open PowerShell and run 'discord-api-trace watch'."
+        Write-Log -Level INFO -Message "Skipping automatic desktop app launch because -NoLaunch was requested"
         return
     }
 
     try {
-        $arguments = @(
-            "-NoLogo",
-            "-NoExit",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            ('"{0}"' -f $startScript)
-        )
-        Start-Process -FilePath $shell.Source -ArgumentList $arguments -WorkingDirectory $script:InstallDir -ErrorAction Stop | Out-Null
-        Write-Ok "Opened a new PowerShell window running discord-api-trace watch"
+        Start-Process -FilePath $pythonw -ArgumentList @("-m", "discord_api_trace.gui") -WorkingDirectory $script:InstallDir -ErrorAction Stop | Out-Null
+        Write-Ok "Discord API Trace desktop dashboard opened"
     } catch {
-        Write-Log -Level WARN -Message ("Could not open the live monitor window: " + $_.Exception.GetBaseException().Message)
-        Write-Warning "The monitor is installed. Open PowerShell and run 'discord-api-trace watch'."
+        $detail = $_.Exception.GetBaseException().Message
+        Write-Log -Level ERROR -Message "Could not open the desktop app: $detail"
+        throw "The app is installed, but the desktop window could not be opened: $detail"
     }
 }
 
@@ -532,12 +555,13 @@ function Install-DiscordApiTrace {
             Write-Step "Installing the Python monitor ..."
             Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-m", "pip", "install", "--disable-pip-version-check", "--upgrade", "pip") -FailureMessage "Could not upgrade pip in the project virtual environment"
 
-            Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-m", "pip", "install", "--disable-pip-version-check", "--upgrade", ".") -FailureMessage "Could not install the Python monitor from $script:InstallDir"
+            Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-m", "pip", "install", "--disable-pip-version-check", "--upgrade", ".[quic]") -FailureMessage "Could not install the Python monitor and optional QUIC networking stack from $script:InstallDir"
 
             Write-Step "Verifying the monitor CLI ..."
             Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-m", "discord_api_trace", "--version") -FailureMessage "The Python package installed but its CLI verification failed"
 
             Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-c", "import discord_api_trace, httpx, rich, websockets; print('Python runtime dependencies verified.')") -FailureMessage "The monitor runtime dependencies could not be imported"
+            Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-c", "import tkinter; import discord_api_trace.gui; print('Desktop UI runtime verified.')") -FailureMessage "Tkinter is required for the desktop dashboard. Repair or reinstall Python with Tcl/Tk support."
         } finally {
             Pop-Location
         }
@@ -554,27 +578,14 @@ exit /b %ERRORLEVEL%
         Add-InstallDirectoryToPath
 
         Write-Ok "Installed to $script:InstallDir"
-        Write-Ok "Python virtual environment and monitor CLI are ready"
+        Write-Ok "Desktop dashboard, network diagnostics and QUIC support are ready"
         Write-Host ""
-        Write-Host "  Run in this or a new PowerShell window:" -ForegroundColor Cyan
-        Write-Host "    discord-api-trace trace" -ForegroundColor White
-        Write-Host "    discord-api-trace watch" -ForegroundColor White
-        Write-Host "    discord-api-trace ping" -ForegroundColor White
-        Write-Host "    discord-api-trace scan" -ForegroundColor White
-        Write-Host "    discord-api-trace status" -ForegroundColor White
-        Write-Host "    discord-api-trace doctor" -ForegroundColor White
-        Write-Host "    discord-api-trace auth" -ForegroundColor White
-        Write-Host "    discord-api-trace metrics" -ForegroundColor White
-        Write-Host "    discord-api-trace vantages --hours 24" -ForegroundColor White
-        Write-Host "    discord-api-trace collect --key-file C:\secure\agent-keys.json" -ForegroundColor White
-        Write-Host "    discord-api-trace agent --collector-url https://monitor.example.net --node-id NODE_ID --region REGION" -ForegroundColor White
-        Write-Host "    Multi-vantage guide: docs\MULTI_VANTAGE.md" -ForegroundColor DarkGray
-        Write-Host "    discord-api-trace history" -ForegroundColor White
-        Write-Host ""
-        Write-Host "  State: $env:LOCALAPPDATA\discord-api-trace\state.json" -ForegroundColor DarkGray
-        Write-Host "  Log:   $script:LogPath" -ForegroundColor DarkGray
+        Write-Host "  Discord API Trace is available from the Desktop and Start Menu." -ForegroundColor Cyan
+        Write-Host "  The main dashboard opens automatically after installation." -ForegroundColor White
+        Write-Host "  Data: $env:LOCALAPPDATA\discord-api-trace" -ForegroundColor DarkGray
+        Write-Host "  Log:  $script:LogPath" -ForegroundColor DarkGray
         Write-Log -Level INFO -Message "Installation completed successfully"
-        Start-MonitorWindow
+        Start-DesktopApp
     } finally {
         if ($script:TempRoot -and (Test-Path -LiteralPath $script:TempRoot)) {
             Remove-Item -LiteralPath $script:TempRoot -Recurse -Force -ErrorAction SilentlyContinue
