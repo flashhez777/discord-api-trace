@@ -1091,6 +1091,7 @@ def test_verified_ssl_context_keeps_hostname_and_certificate_validation_enabled(
 
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)
     monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    monkeypatch.delenv("DISCORD_API_TRACE_CA_FILE", raising=False)
 
     context = telemetry._create_verified_ssl_context()
 
@@ -1103,6 +1104,7 @@ def test_verified_ssl_context_loads_explicit_extra_ca_bundle(monkeypatch):
 
     monkeypatch.setenv("SSL_CERT_FILE", certifi.where())
     monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    monkeypatch.delenv("DISCORD_API_TRACE_CA_FILE", raising=False)
 
     context = telemetry._create_verified_ssl_context()
 
