@@ -12,7 +12,7 @@ This document is a technical research index, not a promise that Discord's API be
 3. Discord's `discord-api-spec` repository contains a standard OpenAPI file and a separate preview file. The repository warns that the public preview may change without notice and directs developers to follow the docs when they disagree.
 4. Wrapper libraries, community posts, and issue threads can help find edge cases but are not authoritative statements of platform behavior.
 
-## Current publication scanner behavior (v0.7.1)
+## Current publication scanner behavior (v0.7.2)
 
 Discord API Trace performs read-only GET requests to public source material and stores compact local state.
 
@@ -31,13 +31,13 @@ The changelog/docs/OpenAPI scanner monitors public artifacts, not a complete Dis
 
 A history-gap warning is emitted when a saved documentation/spec commit head is outside the 100-commit fetch window. A source's validators and baseline advance only after that source fetch and parse succeeds.
 
-## Current live telemetry behavior (v0.7.1)
+## Current live telemetry behavior (v0.7.2)
 
 Live telemetry is separate from the publication scanner:
 
 - **Web/API:** Checks Discord Web and the documented unauthenticated Get Gateway REST endpoint.
 - **Gateway:** Measures direct TCP/443 connection RTT to the returned Gateway host, times the WebSocket connect call separately from the Hello wait (opcode 10), validates the advertised heartbeat interval, measures one WebSocket Ping/Pong RTT, and closes without sending Identify.
-- **Documentation/CDN/media/invites:** Measures local HTTPS/DNS/TLS reachability for the public Discord sites and direct TCP/443 handshake RTT to the resolved service edge. A dedicated CDN probe also requests the documented AVIF output at `cdn.discordapp.com/embed/avatars/0.avif` and verifies the returned `image/avif` content type.
+- **Documentation/CDN/media/invites:** Measures local HTTPS/DNS/TLS reachability for the public Discord sites and direct TCP/443 handshake RTT to the resolved service edge. A dedicated CDN probe requests the public Discord Developers server icon as animated AVIF (`.avif?size=64&animated=true`) and verifies both the `image/avif` content type and the ISO BMFF AVIF file-type brand.
 - **Continuous ping:** Provides true ICMP Echo measurements with a one-second default cadence, target selection (Gateway, REST host, Web, CDN, media proxy, invite edge, Statuspage, docs or all), optional finite count, JSON-lines output and rolling min/average/median/max/jitter/failed-sample statistics. Windows IPv4 uses the native IP Helper API; Windows IPv6 and Linux/macOS use the native ping utility. Auto mode uses clearly labelled direct TCP-connect RTT fallback when ICMP is unavailable or blocked; forced ICMP does not silently fall back.
 - **Statuspage:** Reads the public Statuspage summary endpoint and dynamically enumerates status components, groups, Voice-region children, active incidents and upcoming maintenance. It also polls the documented incidents and scheduled-maintenance history endpoints every five minutes to retain resolved incidents and completed maintenance.
 - **Change detection:** Detects local probe transitions, Statuspage rollup/component transitions, and new or updated incident/maintenance entries.
@@ -121,7 +121,7 @@ The current audit uses the official [`discord/discord-api-docs`](https://github.
 
 - The API reference continues to identify API v10 as the currently documented OpenAPI version. The official spec repository contains separate `specs/openapi.json` (stable) and `specs/openapi_preview.json` (preview) files. The repository explicitly warns that the public preview can change without notice and that developer documentation takes precedence when the two disagree.
 - The current rate-limit guide defines `X-RateLimit-Reset` as an epoch timestamp in seconds; `X-RateLimit-Reset-After` and JSON `retry_after` as delays in seconds that can include fractions; and the `Retry-After` header as the preferred retry signal. The monitor now captures the route bucket, scope, global flag, limit, remaining count, reset epoch, reset-after delay, and JSON fallback when a response is HTTP 429.
-- The December 4, 2026 changelog documents AVIF image output on Discord's CDN, including animated AVIF when `?animated=true` is requested. The monitor checks a regular user-avatar AVIF path shown in Discord's own documentation and verifies the returned media type rather than treating a generic CDN root response as proof that AVIF delivery works. The current CDN reference lists default user avatars as PNG-only, so that endpoint is deliberately not used for this probe.
+- The December 4, 2026 changelog documents AVIF image output on Discord's CDN, including animated AVIF when `?animated=true` is requested. The probe uses a current public Discord Developers guild-icon asset rather than an expired sample-avatar hash or the default-avatar endpoint (which is documented as PNG-only). It verifies the returned media type and the AVIF ISO BMFF `ftyp` brand, so an HTML/error body that happens to carry an AVIF MIME type cannot pass.
 - The December 10, 2026 changelog introduces age-restricted application labels and retires the separate Activities age-gate toggle. This is a Developer Portal/application-policy change, not a public unauthenticated telemetry endpoint; the publication scanner is the appropriate way to surface it.
 - The November 16, 2026 channel-obfuscation rollout documents that HTTP `GET /guilds/{guild.id}/channels` omits channels the bot cannot view, while Gateway dispatches can contain obfuscated channel fields and the `CHANNEL_OBFUSCATED` flag. This affects authenticated bot/application consumers and does not change this monitor's unauthenticated Get Gateway probe.
 - The documentation scanner continues to treat changelog, documentation commits, stable OpenAPI, and preview OpenAPI as independent source feeds. Preview-only changes must not be presented as stable API behavior, and documentation announcements must not be mistaken for proof of rollout completion.
