@@ -286,7 +286,8 @@ def main() -> int:
         def _build_dashboard(self) -> None:
             cards = ttk.Frame(self.dashboard_tab)
             cards.pack(fill="x", pady=(0, 14))
-            cards.columnconfigure((0, 1, 2, 3), weight=1)
+            for column in range(4):
+                cards.columnconfigure(column, weight=1)
             self._card(cards, "Discord services", self.overall_var).grid(row=0, column=0, sticky="ew", padx=(0, 8))
             self._card(cards, "Official status", self.statuspage_var).grid(row=0, column=1, sticky="ew", padx=4)
             self._card(cards, "Last updated", self.updated_var).grid(row=0, column=2, sticky="ew", padx=4)
@@ -298,6 +299,20 @@ def main() -> int:
                 ("Service", "State", "HTTP", "Response RTT", "TCP RTT", "WS RTT", "DNS", "TLS"),
                 (245, 100, 65, 110, 110, 110, 55, 140),
             )
+            ttk.Label(self.dashboard_tab, text="STATUS & DIAGNOSTIC NOTES", style="Muted.TLabel").pack(anchor="w", pady=(12, 6))
+            self.dashboard_details = scrolledtext.ScrolledText(
+                self.dashboard_tab,
+                height=7,
+                background="#0b1220",
+                foreground="#d1d5db",
+                insertbackground="#ffffff",
+                relief="flat",
+                wrap="word",
+                font=("Segoe UI", 9),
+            )
+            self.dashboard_details.pack(fill="both", expand=False)
+            self.dashboard_details.insert("1.0", "Waiting for the first telemetry sample…")
+            self.dashboard_details.configure(state="disabled")
 
         def _build_diagnostics(self) -> None:
             controls = ttk.Frame(self.diagnostics_tab)
@@ -448,8 +463,6 @@ def main() -> int:
                     self._display_telemetry(result)
                 elif kind == "diagnostics":
                     self._display_diagnostics(result)
-            if not self.busy:
-                self.status_var.set("Ready")
             self.root.after(150, self._drain_completed)
 
         def _display_telemetry(self, result: dict[str, Any]) -> None:
@@ -477,12 +490,17 @@ def main() -> int:
                 f"Archived incidents: {len(history.get('incidents') or [])}",
                 f"Maintenance records: {len(history.get('maintenances') or [])}",
             ]
+            if history.get("error"):
+                notes.append(f"Incident history refresh: {history['error']}")
             if errors:
                 notes.append("")
+                notes.append("Probe errors and warnings:")
                 notes.extend(
                     f"{error.get('label') or error.get('id') or 'Probe'}: {error.get('error') or 'Check failed'}"
-                    for error in errors[:10]
+                    for error in errors[:12]
                 )
+            self._set_text(self.dashboard_details, "\\n".join(notes))
+            self.status_var.set(f"Dashboard updated · {overall}")
             self.root.title(f"Discord API Trace · {overall} · {__version__}")
             logger.info("Desktop telemetry refreshed: %s", overall)
 
