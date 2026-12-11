@@ -131,7 +131,7 @@ The current audit uses the official [`discord/discord-api-docs`](https://github.
 - Parse the body of a bounded HTTP 429 response only to recover Discord's documented `retry_after` fallback when the header is absent.
 - Validate rate-limit numeric values as finite and non-negative before storing them.
 - Export the measured retry delay as `discord_api_trace_probe_retry_after_seconds` for Prometheus.
-- Add a dedicated CDN AVIF probe with expected-content-type validation.
+- Validate CDN AVIF responses using both the expected `image/avif` MIME type and the ISO BMFF `ftyp` brand, with regression coverage for expired assets and misleading content types.
 - Add a Linux/macOS installer that mirrors Windows first-run GitHub authorization and monitor launch behavior without storing GitHub access tokens.
 
 ## Primary references
