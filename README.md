@@ -7,7 +7,7 @@
 - **Version:** `0.9.2`
 - **Runtime:** Python 3.11+
 - **Windows installer:** PowerShell 5.1+
-- **Platforms:** Windows, Linux, and macOS
+- **Platforms:** iOS/iPadOS (PWA), Windows, Linux, and macOS
 
 ## Install on Windows
 
@@ -34,7 +34,6 @@ Open a terminal and run:
 ```bash
 curl -fsSL https://github.com/flashhez777/discord-api-trace/releases/latest/download/install.sh | bash
 ```
-```
 
 The installer verifies the release ZIP, creates an isolated Python 3.11+ environment, installs the runtime and optional QUIC networking stack, verifies the dashboard assets, creates application launchers, and opens the same responsive web dashboard automatically. The interface itself is browser-based, not a separate native UI implementation.
 
@@ -43,16 +42,6 @@ On macOS, the installer creates a lightweight app launcher. On Linux, it creates
 ## iPhone and iPad (PWA)
 
 The same responsive dashboard is packaged as an installable Progressive Web App. To publish it for iPhone/iPad, enable **Settings → Pages → Build and deployment → Source: GitHub Actions** in this repository, then run **Actions → Deploy PWA to GitHub Pages → Run workflow**. After deployment succeeds, open [the PWA](https://flashhez777.github.io/discord-api-trace/) in Safari, tap **Share → Add to Home Screen**, enable **Open as Web App**, and add it. The PWA can run browser-safe HTTPS, DNS-over-HTTPS, CDN image and Gateway WebSocket checks. iOS browser apps cannot open arbitrary raw TCP/UDP sockets, send ICMP, inspect the system route table or expose TLS peer certificates; use the desktop local agent for those OS-level probes.
-
-## macOS and Linux
-
-Run the installer from a terminal once:
-
-```bash
-curl -fsSL https://github.com/flashhez777/discord-api-trace/releases/latest/download/install.sh | bash
-```
-
-It installs a desktop launcher and opens the same responsive dashboard. Linux creates an application-menu entry; macOS creates a lightweight `.app` launcher. The interface itself is web-based, not a separate native UI implementation.
 
 ## Desktop dashboard and live Discord telemetry
 
