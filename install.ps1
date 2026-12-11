@@ -5,7 +5,8 @@ param(
     [string]$Version = $env:DISCORD_API_TRACE_TAG,
     [string]$LogPath,
     [switch]$SelfTest,
-    [switch]$NoLaunch
+    [switch]$NoLaunch,
+    [switch]$NoPause
 )
 
 Set-StrictMode -Version Latest
@@ -67,6 +68,23 @@ function Write-Bad([string]$Text) {
     Write-Log -Level ERROR -Message $Text
 }
 
+function Wait-OnInstallerFailure {
+    # Keep Explorer's short-lived PowerShell console open after a failure.
+    # Automation can pass -NoPause to retain normal non-interactive behavior.
+    if ($NoPause) { return }
+    try {
+        $interactiveConsole = ($Host.Name -eq 'ConsoleHost' -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected)
+        if ($interactiveConsole) {
+            Write-Host ''
+            Write-Host 'The installation failed. This window will stay open so you can read the error.' -ForegroundColor Red
+            Write-Host ('Installer log: ' + $script:LogPath) -ForegroundColor Yellow
+            [void](Read-Host 'Press Enter to close this window')
+        }
+    } catch {
+        Write-Log -Level WARN -Message ('Could not wait for console acknowledgement: ' + $_.Exception.GetBaseException().Message)
+    }
+}
+
 function Invoke-NativeProcess {
     <#
       Execute a native process without allowing PowerShell's optional native
@@ -122,7 +140,11 @@ function Invoke-NativeProcess {
     }
 
     if ($exitCode -ne 0 -and -not $AllowFailure) {
-        throw "$FailureMessage (exit code $exitCode). See installer log: $script:LogPath"
+        $outputLines = @($output | ForEach-Object { [string]$_ })
+        $outputTail = @($outputLines | Select-Object -Last 12) -join [Environment]::NewLine
+        if ([string]::IsNullOrWhiteSpace($outputTail)) { $outputTail = '<the process returned no diagnostic output>' }
+        Write-Log -Level ERROR -Message (('{0} (exit code {1}). Output tail: {2}' -f $FailureMessage, $exitCode, $outputTail))
+        throw "$FailureMessage (exit code $exitCode). Last output:`n$outputTail`nSee installer log: $script:LogPath"
     }
 
     return [pscustomobject]@{
@@ -192,7 +214,7 @@ function Find-Python {
 
         $invokeArgs = @($candidate.Args) + @(
             "-c",
-            "import sys; print('%d.%d.%d' % sys.version_info[:3]); sys.exit(0 if sys.version_info >= (3, 11) else 1)"
+            "import os, sys, venv, ensurepip; print('%d.%d.%d' % sys.version_info[:3]); sys.exit(0 if sys.version_info >= (3, 11) and os.path.isfile(os.path.join(sys.base_prefix, 'pythonw.exe')) else 1)"
         )
         $probe = Invoke-NativeProcess -FilePath $application.Source -ArgumentList $invokeArgs -FailureMessage "Python version probe failed" -AllowFailure
 
@@ -233,9 +255,60 @@ function Ensure-Python {
     }
 
     Write-Ok "Python $($python.Version) found"
+    Write-Log -Level INFO -Message ("Python executable: {0}" -f $python.Exe)
+    Write-Log -Level INFO -Message ("Python launcher arguments: {0}" -f (@($python.Args) -join ' '))
     return $python
 }
 
+function New-PythonVirtualEnvironment {
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$Python,
+        [Parameter(Mandatory = $true)][string]$Path
+    )
+
+    $fullVenvPath = [IO.Path]::GetFullPath($Path)
+    $expectedPython = Join-Path $fullVenvPath 'Scripts\python.exe'
+    $expectedPythonw = Join-Path $fullVenvPath 'Scripts\pythonw.exe'
+    $parent = Split-Path -Parent $fullVenvPath
+    if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $parent -ErrorAction Stop | Out-Null
+    }
+
+    Write-Step 'Checking Python venv and ensurepip support ...'
+    $runtimeArgs = @($Python.Args) + @('-c', "import sys, venv, ensurepip; print('Interpreter:', sys.executable); print('Version:', sys.version.replace(chr(10), ' ')); print('Base prefix:', sys.base_prefix)")
+    Invoke-LoggedCommand -FilePath $Python.Exe -ArgumentList $runtimeArgs -FailureMessage 'The selected Python runtime cannot import venv and ensurepip'
+
+    if (Test-Path -LiteralPath $fullVenvPath) {
+        $existingVenv = Get-Item -LiteralPath $fullVenvPath -Force
+        if (($existingVenv.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Refusing to clear a virtual-environment path that is a reparse point: $fullVenvPath"
+        }
+        if (-not $existingVenv.PSIsContainer) {
+            throw "The virtual-environment path exists but is not a directory: $fullVenvPath"
+        }
+    }
+
+    Write-Step "Creating the isolated Python environment at $fullVenvPath ..."
+    $venvArguments = @($Python.Args) + @('-m', 'venv', '--clear', $fullVenvPath)
+    Invoke-LoggedCommand -FilePath $Python.Exe -ArgumentList $venvArguments -FailureMessage "Python failed while creating the virtual environment at '$fullVenvPath'"
+
+    if (-not (Test-Path -LiteralPath $expectedPython -PathType Leaf)) {
+        $diagnosticCode = "import os, sys; p=sys.argv[1]; print('Interpreter:', sys.executable); print('Base prefix:', sys.base_prefix); print('Venv path:', p); print('Venv exists:', os.path.isdir(p)); print('Scripts exists:', os.path.isdir(os.path.join(p, 'Scripts'))); print('python.exe exists:', os.path.isfile(os.path.join(p, 'Scripts', 'python.exe')))"
+        $diagnosticArgs = @($Python.Args) + @('-c', $diagnosticCode, $fullVenvPath)
+        $diagnostic = Invoke-NativeProcess -FilePath $Python.Exe -ArgumentList $diagnosticArgs -FailureMessage 'Could not inspect the incomplete virtual environment' -AllowFailure -ShowOutput
+        $diagnosticText = @($diagnostic.Output | ForEach-Object { [string]$_ }) -join '; '
+        throw "Python returned from venv creation but did not create '$expectedPython'. Selected interpreter: $($Python.Exe) ($($Python.Version)). Diagnostic: $diagnosticText. Check folder permissions, antivirus/Controlled Folder Access, and available disk space. See installer log: $script:LogPath"
+    }
+
+    if (-not (Test-Path -LiteralPath $expectedPythonw -PathType Leaf)) {
+        throw "The virtual environment created python.exe but not pythonw.exe: $expectedPythonw. Reinstall Python using the standard python.org Windows installer and enable the windowed interpreter."
+    }
+
+    $verifyCode = "import sys; print('Virtual environment:', sys.executable); print('Prefix:', sys.prefix); assert sys.prefix != sys.base_prefix, 'Python did not enter the virtual environment'"
+    Invoke-LoggedCommand -FilePath $expectedPython -ArgumentList @('-c', $verifyCode) -FailureMessage 'The new virtual-environment Python failed its startup check'
+    Write-Ok 'Python virtual environment created and verified'
+    return $expectedPython
+}
 function Resolve-ReleaseTag {
     param(
         [string]$RequestedVersion = $Version
@@ -756,15 +829,8 @@ function Install-DiscordApiTrace {
             throw "Project files were not copied correctly: $projectFile is missing."
         }
 
-        Write-Step "Creating or refreshing the Python virtual environment ..."
         $venvPath = Join-Path $script:InstallDir ".venv"
-        $pythonArgs = @($python.Args) + @("-m", "venv", $venvPath)
-        Invoke-LoggedCommand -FilePath $python.Exe -ArgumentList $pythonArgs -FailureMessage "Python could not create the virtual environment"
-
-        $venvPython = Join-Path $venvPath "Scripts\python.exe"
-        if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) {
-            throw "The virtual environment Python executable was not created: $venvPython"
-        }
+        $venvPython = New-PythonVirtualEnvironment -Python $python -Path $venvPath
 
         # pip resolves editable relative paths from the current working directory.
         # Always run pip from the installed project root, not the caller's directory.
@@ -846,5 +912,6 @@ try {
 } catch {
     Write-Bad $_.Exception.GetBaseException().Message
     Write-Log -Level ERROR -Message ("Installer failed: " + $_.Exception.ToString())
+    Wait-OnInstallerFailure
     throw
 }

@@ -195,3 +195,24 @@ def test_application_version_metadata_is_synchronized():
     assert "Version " + version in html
     assert 'id="footer-version">' + version + "</span>" in html
     assert "discord-api-trace-pwa-v" + version in worker
+
+
+def test_windows_installer_keeps_failure_visible_when_console_would_close():
+    installer = Path('install.ps1').read_text(encoding='utf-8')
+
+    assert '[switch]$NoPause' in installer
+    assert 'function Wait-OnInstallerFailure' in installer
+    assert 'Wait-OnInstallerFailure' in installer
+    assert 'Press Enter to close this window' in installer
+    assert '[Console]::IsInputRedirected' in installer
+
+
+def test_windows_installer_diagnoses_python_virtual_environment_creation():
+    installer = Path('install.ps1').read_text(encoding='utf-8')
+
+    assert 'function New-PythonVirtualEnvironment' in installer
+    assert 'import sys, venv, ensurepip' in installer
+    assert "'-m', 'venv', '--clear', $fullVenvPath" in installer
+    assert "did not create '$expectedPython'" in installer
+    assert 'Controlled Folder Access' in installer
+    assert 'new virtual-environment Python failed its startup check' in installer
