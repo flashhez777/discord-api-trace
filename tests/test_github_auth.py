@@ -1,0 +1,181 @@
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from discord_api_trace.github_auth import (
+    ACCESS_TOKEN_URL,
+    DEVICE_CODE_URL,
+    DEVICE_GRANT_TYPE,
+    GitHubAuthError,
+    check_community_status,
+    poll_for_access_token,
+    request_device_authorization,
+)
+from discord_api_trace.github_auth import DeviceAuthorization
+
+
+def _client(handler):
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def test_device_authorization_requests_code_and_validates_github_url():
+    seen = {}
+
+    def handler(request):
+        seen["url"] = str(request.url)
+        seen["body"] = request.read().decode()
+        return httpx.Response(
+            200,
+            json={
+                "device_code": "private-device-code",
+                "user_code": "ABCD-EFGH",
+                "verification_uri": "https://github.com/login/device",
+                "expires_in": 900,
+                "interval": 5,
+            },
+        )
+
+    with _client(handler) as client:
+        device = request_device_authorization(client, "Iv23exampleClientId")
+
+    assert seen["url"] == DEVICE_CODE_URL
+    assert "client_id=Iv23exampleClientId" in seen["body"]
+    assert device.user_code == "ABCD-EFGH"
+    assert device.verification_uri == "https://github.com/login/device"
+    assert device.expires_in == 900
+    assert device.interval == 5
+    assert "private-device-code" not in repr(device)
+
+
+def test_device_authorization_rejects_non_github_verification_urls():
+    with _client(
+        lambda _request: httpx.Response(
+            200,
+            json={
+                "device_code": "private-device-code",
+                "user_code": "ABCD-EFGH",
+                "verification_uri": "https://example.invalid/login/device",
+                "expires_in": 900,
+                "interval": 5,
+            },
+        )
+    ) as client:
+        with pytest.raises(GitHubAuthError, match="unexpected device verification URL"):
+            request_device_authorization(client, "Iv23exampleClientId")
+
+
+def test_device_authorization_rejects_empty_client_id():
+    with _client(lambda _request: pytest.fail("network must not be used")) as client:
+        with pytest.raises(GitHubAuthError, match="Client ID is required"):
+            request_device_authorization(client, " ")
+
+
+def test_polling_honors_pending_slow_down_and_returns_bearer_token():
+    responses = iter(
+        [
+            {"error": "authorization_pending"},
+            {"error": "slow_down", "interval": 7},
+            {"access_token": "ghu_example-token", "token_type": "bearer"},
+        ]
+    )
+    waits = []
+
+    def handler(request):
+        assert str(request.url) == ACCESS_TOKEN_URL
+        body = request.read().decode()
+        assert f"grant_type={DEVICE_GRANT_TYPE}" in body
+        assert "device_code=private-device-code" in body
+        return httpx.Response(200, json=next(responses))
+
+    clock = [0.0]
+
+    def sleep(seconds):
+        waits.append(seconds)
+        clock[0] += seconds
+
+    device = DeviceAuthorization(
+        device_code="private-device-code",
+        user_code="ABCD-EFGH",
+        verification_uri="https://github.com/login/device",
+        expires_in=60,
+        interval=2,
+    )
+    with _client(handler) as client:
+        token = poll_for_access_token(
+            client,
+            "Iv23exampleClientId",
+            device,
+            sleep=sleep,
+            monotonic=lambda: clock[0],
+        )
+
+    assert token == "ghu_example-token"
+    assert waits == [2.0, 7.0]
+
+
+def test_polling_stops_when_user_denies_authorization():
+    device = DeviceAuthorization(
+        device_code="private-device-code",
+        user_code="ABCD-EFGH",
+        verification_uri="https://github.com/login/device",
+        expires_in=60,
+        interval=1,
+    )
+    with _client(lambda _request: httpx.Response(200, json={"error": "access_denied"})) as client:
+        with pytest.raises(GitHubAuthError, match="cancelled"):
+            poll_for_access_token(
+                client, "Iv23exampleClientId", device, sleep=lambda _seconds: None
+            )
+
+
+def test_community_status_reports_star_and_follow_and_uses_read_only_gets():
+    calls = []
+
+    def handler(request):
+        calls.append((request.method, request.url.path))
+        if request.url.path == "/user":
+            return httpx.Response(200, json={"login": "test-user"})
+        if request.url.path == "/user/starred/flashhez777/discord-api-trace":
+            return httpx.Response(204)
+        if request.url.path == "/user/following/flashhez777":
+            return httpx.Response(404)
+        raise AssertionError(f"Unexpected endpoint: {request.url}")
+
+    with _client(handler) as client:
+        status = check_community_status(client, "ghu_example-token")
+
+    assert status.login == "test-user"
+    assert status.repository_starred is True
+    assert status.maintainer_followed is False
+    assert status.complete is False
+    assert all(method == "GET" for method, _path in calls)
+
+
+def test_community_status_exempts_repository_maintainer_from_self_star_follow():
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        if request.url.path == "/user":
+            return httpx.Response(200, json={"login": "FLASHHEZ777"})
+        raise AssertionError("Maintainer account must not call self-star or self-follow endpoints")
+
+    with _client(handler) as client:
+        status = check_community_status(client, "ghu_example-token")
+
+    assert status.login == "FLASHHEZ777"
+    assert status.complete is True
+    assert status.maintainer_exempt is True
+    assert calls == ["/user"]
+
+
+def test_community_status_surfaces_missing_app_permissions():
+    def handler(request):
+        if request.url.path == "/user":
+            return httpx.Response(200, json={"login": "test-user"})
+        return httpx.Response(403)
+
+    with _client(handler) as client:
+        with pytest.raises(GitHubAuthError, match="missing the required read permission"):
+            check_community_status(client, "ghu_example-token")
