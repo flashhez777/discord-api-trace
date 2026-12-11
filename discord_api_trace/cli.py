@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import logging
 import math
@@ -24,8 +25,11 @@ from typing import Any
 
 import httpx
 
-from rich.console import Console
+from rich import box
+from rich.console import Console, Group
+from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from . import __version__
 from .logging_config import configure_logging
@@ -53,6 +57,36 @@ from .vantage import (
 console = Console()
 stderr_console = Console(stderr=True)
 logger = logging.getLogger("discord_api_trace.cli")
+_CONSOLE_ICON_HANDLE: Any | None = None
+
+
+def _apply_windows_console_icon() -> None:
+    """Apply the packaged Discord ICO to classic Windows console windows."""
+    global _CONSOLE_ICON_HANDLE
+    if sys.platform != "win32" or _CONSOLE_ICON_HANDLE is not None:
+        return
+    icon_path = Path(__file__).resolve().parent / "assets" / "discord.ico"
+    if not icon_path.is_file():
+        return
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        user32.LoadImageW.argtypes = [
+            wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        ]
+        user32.LoadImageW.restype = wintypes.HANDLE
+        handle = user32.LoadImageW(None, str(icon_path), 1, 0, 0, 0x0010)
+        window = kernel32.GetConsoleWindow()
+        if handle and window:
+            user32.SendMessageW(window, 0x0080, 0, handle)
+            user32.SendMessageW(window, 0x0080, 1, handle)
+            _CONSOLE_ICON_HANDLE = handle
+    except (AttributeError, OSError, TypeError, ValueError):
+        logger.debug("Could not apply the packaged Windows console icon", exc_info=True)
+
 
 PING_TARGETS = {
     "gateway": "gateway.discord.gg",
@@ -124,115 +158,168 @@ def _latency(value: Any) -> str:
     return f"{float(value):.2f} ms" if isinstance(value, (int, float)) else "—"
 
 
-def _render_telemetry(result: dict[str, Any]) -> None:
-    status = str(result.get("overall", "unknown")).upper()
-    table = Table(title=f"Discord Live Telemetry — {status}", show_lines=False)
-    table.add_column("Service", style="cyan")
-    table.add_column("State", style="bold")
-    table.add_column("HTTP", justify="right")
-    table.add_column("Response / Hello", justify="right")
-    table.add_column("TCP connect", justify="right")
-    table.add_column("Gateway WS RTT", justify="right")
-    table.add_column("DNS", justify="right")
-    table.add_column("TLS", overflow="fold")
-    for probe in result.get("probes", []):
+def _render_telemetry(result: dict[str, Any], *, footer: str | None = None) -> None:
+    """Render a compact, branded live status dashboard."""
+    overall = str(result.get("overall", "unknown")).casefold()
+    state_styles = {
+        "operational": "bold green", "up": "bold green",
+        "degraded": "bold yellow", "outage": "bold red", "down": "bold red",
+        "unknown": "dim", "cached": "cyan",
+    }
+    overall_style = state_styles.get(overall, "bold yellow")
+    probes = result.get("probes") or []
+    table = Table(
+        box=box.SIMPLE_HEAVY, show_header=True, header_style="bold bright_white",
+        expand=True, pad_edge=False,
+    )
+    table.add_column("SERVICE", style="white", min_width=22)
+    table.add_column("STATE", min_width=11, no_wrap=True)
+    table.add_column("HTTP", justify="right", min_width=6)
+    table.add_column("RESPONSE", justify="right", min_width=11)
+    table.add_column("TCP", justify="right", min_width=10)
+    table.add_column("WS RTT", justify="right", min_width=10)
+    table.add_column("DNS", justify="right", min_width=6)
+    table.add_column("TLS", min_width=8, no_wrap=True)
+
+    for probe in probes:
+        probe_state = str(probe.get("status", "unknown")).casefold()
+        state_style = state_styles.get(probe_state, "dim")
         dns = probe.get("dns") or {}
-        addresses = dns.get("addresses") or []
         tls = probe.get("tls") or {}
-        tls_text = tls.get("version") or "—"
+        tls_text = str(tls.get("version") or "—")
         if tls.get("days_remaining") is not None:
-            tls_text += f" · cert {tls['days_remaining']}d"
+            tls_text += f" · {tls['days_remaining']}d"
+        tcp = (probe.get("tcp_connect") or {}).get("avg_ms")
         table.add_row(
             str(probe.get("label", probe.get("id", "Unknown"))),
-            str(probe.get("status", "unknown")),
+            f"[{state_style}]{probe_state.upper()}[/{state_style}]",
             str(probe.get("http_status") or "—"),
             _latency(probe.get("latency_ms")),
-            _latency((probe.get("tcp_connect") or {}).get("avg_ms")),
+            _latency(tcp),
             _latency(probe.get("ping_rtt_ms")),
-            str(len(addresses)),
+            str(len(dns.get("addresses") or [])),
             tls_text,
         )
-    console.print(table)
+
+    stamp = str(result.get("timestamp") or "—").replace("T", " ")
+    heading = Text()
+    heading.append("DISCORD API TRACE", style="bold white")
+    heading.append("  ·  LOCAL NETWORK VANTAGE", style="dim")
+    heading.append(f"  ·  {stamp[:19]}", style="dim")
+    body: list[Any] = [
+        heading,
+        Text("Public edge checks · REST API · Gateway · CDN · Statuspage", style="dim"),
+        table,
+    ]
 
     status_page = result.get("status_page")
     if status_page:
         summary = status_page.get("status") or {}
         counts = status_page.get("component_counts") or {}
-        console.print(
-            f"Official Discord status: [bold]{summary.get('description', 'Unknown')}[/bold] "
-            f"(indicator: {summary.get('indicator', 'unknown')})"
+        status_line = Text()
+        status_line.append("DISCORD STATUSPAGE  ", style="bold bright_white")
+        indicator = str(summary.get("indicator", "unknown")).casefold()
+        status_style = (
+            "operational" if indicator == "none"
+            else "degraded" if indicator in ("minor", "maintenance")
+            else "outage" if indicator in ("major", "critical")
+            else "unknown"
         )
-        console.print(
-            f"Published components: {counts.get('total', 0)} | "
-            f"Voice regions: {counts.get('regions', 0)} | "
-            f"Incidents: {len(status_page.get('incidents', []))} | "
-            f"Scheduled maintenance: {len(status_page.get('scheduled_maintenances', []))}"
+        status_line.append(
+            str(summary.get("description", "Status unavailable")),
+            style=state_styles.get(status_style, "dim"),
         )
+        status_line.append(
+            f"   ·   {counts.get('total', 0)} components"
+            f"   ·   {counts.get('regions', 0)} Voice regions"
+            f"   ·   {len(status_page.get('incidents', []))} active incidents"
+            f"   ·   {len(status_page.get('scheduled_maintenances', []))} maintenances",
+            style="dim",
+        )
+        body.extend([Text(""), status_line])
+
         groups = status_page.get("groups") or []
         if groups:
-            group_table = Table(title="Discord-reported service groups", show_lines=False)
-            group_table.add_column("Group")
-            group_table.add_column("Official status")
-            for group in groups:
-                group_table.add_row(str(group.get("name")), str(group.get("status")))
-            console.print(group_table)
-        components = status_page.get("components") or []
-        if components:
-            component_table = Table(title="Discord-reported worldwide components", show_lines=False)
-            component_table.add_column("Group")
-            component_table.add_column("Component")
-            component_table.add_column("Scope")
-            component_table.add_column("Official status")
-            for component in components:
-                component_table.add_row(
-                    str(component.get("group_name") or "Core services"),
-                    str(component.get("name")),
-                    str(component.get("scope", "service")),
-                    str(component.get("status")),
-                )
-            console.print(component_table)
-        incidents = status_page.get("incidents") or []
-        for incident in incidents:
-            console.print(
-                f"[yellow]Incident:[/yellow] {incident.get('name')} · "
-                f"{incident.get('status')} · impact {incident.get('impact')}"
+            group_line = Text()
+            group_line.append("GROUPS  ", style="bold")
+            group_line.append("   ".join(
+                f"{item.get('name', 'Unknown')}: {str(item.get('status', 'unknown')).replace('_', ' ')}"
+                for item in groups
+            ), style="dim")
+            body.append(group_line)
+
+    history = result.get("status_history") or {}
+    if history:
+        history_line = Text()
+        history_line.append("INCIDENT ARCHIVE  ", style="bold")
+        history_line.append(
+            f"{len(history.get('incidents', []))} incidents · "
+            f"{len(history.get('maintenances', []))} maintenance records",
+            style="white",
+        )
+        history_line.append(
+            f" · last success {history.get('last_fetched_at') or 'not yet'}",
+            style="dim",
+        )
+        history_line.append(" · cached" if history.get("cached") else " · refreshed", style="cyan")
+        body.extend([Text(""), history_line])
+        if history.get("error"):
+            body.append(Text(
+                f"History refresh issue (previous archive retained): {history['error']}",
+                style="yellow",
+                overflow="fold",
+            ))
+
+    panel = Panel(
+        Group(*body),
+        title=f"[bold bright_blue]DISCORD SERVICE MONITOR · {overall.upper()}[/bold bright_blue]",
+        subtitle=f"[dim]v{__version__} · {result.get('vantage', 'local')}[/dim]",
+        border_style=overall_style, box=box.ROUNDED, padding=(1, 2), expand=True,
+    )
+    console.print(panel)
+
+    incidents = (status_page or {}).get("incidents") or []
+    if incidents:
+        incident_table = Table(
+            title="ACTIVE DISCORD INCIDENTS", box=box.SIMPLE, show_header=True,
+            header_style="bold yellow", expand=True,
+        )
+        incident_table.add_column("INCIDENT", overflow="fold")
+        incident_table.add_column("STATUS", no_wrap=True)
+        incident_table.add_column("IMPACT", no_wrap=True)
+        for incident in incidents[:5]:
+            incident_table.add_row(
+                str(incident.get("name", "Untitled")),
+                str(incident.get("status", "unknown")),
+                str(incident.get("impact", "none")),
             )
-            if incident.get("shortlink"):
-                console.print(f"[blue underline]{incident['shortlink']}[/blue underline]")
-        maintenance = status_page.get("scheduled_maintenances") or []
-        for item in maintenance:
-            console.print(
-                f"[cyan]Maintenance:[/cyan] {item.get('name')} · "
-                f"{item.get('status')} · {item.get('scheduled_for') or 'time not published'}"
-            )
-        status_history = result.get("status_history") or {}
-        if status_history:
-            console.print(
-                f"Deep status history: {len(status_history.get('incidents', []))} recent incidents | "
-                f"{len(status_history.get('maintenances', []))} recent maintenances | "
-                f"last refreshed {status_history.get('last_fetched_at') or 'never'}"
-                + (" (cached)" if status_history.get("cached") else "")
-            )
-            for incident in status_history.get("incidents", [])[:5]:
-                console.print(
-                    f"[dim]History incident:[/dim] {incident.get('name')} · "
-                    f"{incident.get('status')} · {incident.get('updated_at') or 'unknown update time'}"
-                )
-            for item in status_history.get("maintenances", [])[:5]:
-                console.print(
-                    f"[dim]History maintenance:[/dim] {item.get('name')} · "
-                    f"{item.get('status')} · {item.get('updated_at') or 'unknown update time'}"
-                )
-    else:
-        console.print("[yellow]Official Statuspage summary unavailable in this sample.[/yellow]")
+        console.print(incident_table)
+
+    for incident in history.get("incidents", [])[:3]:
+        console.print(
+            f"[dim]History[/dim] {incident.get('name')} · "
+            f"{incident.get('status')} · {incident.get('updated_at') or 'date unknown'}"
+        )
+    for item in history.get("maintenances", [])[:2]:
+        console.print(
+            f"[dim]Maintenance history[/dim] {item.get('name')} · "
+            f"{item.get('status')} · {item.get('updated_at') or 'date unknown'}"
+        )
 
     if result.get("new_events"):
         _render_events(result["new_events"])
-    for error in result.get("errors", []):
+
+    non_history_errors = [
+        error for error in result.get("errors", [])
+        if error.get("category") != "status-history"
+    ]
+    for error in non_history_errors:
         console.print(
             f"[red]{error.get('label', error.get('id', 'Probe'))}:[/red] "
             f"{error.get('error') or 'check failed'}"
         )
+    if footer:
+        console.print(Text(footer, style="dim"))
 
 
 def cmd_trace(args: argparse.Namespace) -> int:
@@ -289,45 +376,30 @@ def cmd_watch(args: argparse.Namespace) -> int:
             f"[red]The live telemetry interval must be at least {minimum} seconds.[/red]"
         )
         return 2
-    if json_output:
-        stderr_console.print(
-            f"Watching Discord live service telemetry every {args.interval} seconds. "
-            "JSON samples are written to stdout. Press Ctrl+C to stop."
-        )
-    else:
-        console.print(
-            f"Watching Discord live service telemetry every {args.interval} seconds. "
-            "Press Ctrl+C to stop."
-        )
     try:
         while True:
             cycle_started = time.perf_counter()
             result = collect_telemetry(str(args.data_dir))
+            elapsed = time.perf_counter() - cycle_started
+            remaining = watch_sleep_duration(args.interval, elapsed)
             if json_output:
                 print(json.dumps(result, ensure_ascii=False, separators=(",", ":")), flush=True)
             else:
-                _render_telemetry(result)
-            elapsed = time.perf_counter() - cycle_started
-            remaining = watch_sleep_duration(args.interval, elapsed)
-            if not json_output:
-                console.print(
-                    f"Next sample in {remaining:.1f} seconds. "
-                    f"Sample duration: {elapsed:.2f} seconds.\n"
+                if console.is_terminal:
+                    console.clear()
+                updated = datetime.now().astimezone().strftime("%H:%M:%S")
+                _render_telemetry(
+                    result,
+                    footer=(
+                        f"Updated {updated} · refresh {args.interval}s · "
+                        f"sample {elapsed:.1f}s · Ctrl+C to exit"
+                    ),
                 )
-            logger.info(
-                "Next live telemetry sample in %.2f seconds (last sample took %.2f seconds)",
-                remaining,
-                elapsed,
-            )
             if remaining > 0:
                 time.sleep(remaining)
     except KeyboardInterrupt:
-        if json_output:
-            stderr_console.print("\nLive telemetry watch stopped.")
-        else:
-            console.print("\nLive telemetry watch stopped.")
-        logger.info("Live telemetry watch stopped by user")
-    return 0
+        # The watch command is intentionally quiet on stderr and on shutdown.
+        return 0
 
 
 def _rolling_ping_stats(history: deque[float | None]) -> dict[str, Any]:
@@ -1167,7 +1239,13 @@ def main(argv: list[str] | None = None) -> int:
         else (args.log_file or args.data_dir / "logs" / "monitor.log")
     )
     try:
-        configure_logging(level=args.log_level, log_file=log_file, json_logs=args.json_logs)
+        _apply_windows_console_icon()
+        configure_logging(
+            level=args.log_level,
+            log_file=log_file,
+            json_logs=args.json_logs,
+            console_output=args.command != "watch",
+        )
         logger.debug("Using data directory: %s", args.data_dir)
         logger.debug("Persistent log file: %s", log_file or "disabled")
         logger.debug("GitHub token configured for publication scanner: %s", bool(os.environ.get("GITHUB_TOKEN")))
