@@ -564,8 +564,12 @@ function New-PythonVirtualEnvironment {
         if ($null -eq $fallback) {
             $provisionVersions = @($excludeVersion, "3.15", "3.14", "3.12", "3.11")
             foreach ($fallbackVersion in $provisionVersions) {
+                $isCleanReplacement = (
+                    $fallbackVersion -eq $excludeVersion -and
+                    -not $runtimeProvisionAttempts.Contains($fallbackVersion)
+                )
                 if ([string]::IsNullOrWhiteSpace($fallbackVersion) -or
-                    $excludedVersions.Contains($fallbackVersion) -or
+                    ($excludedVersions.Contains($fallbackVersion) -and -not $isCleanReplacement) -or
                     $runtimeProvisionAttempts.Contains($fallbackVersion)) {
                     continue
                 }
