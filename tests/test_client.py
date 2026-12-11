@@ -4,6 +4,30 @@ import pytest
 from discord_api_trace.client import ApiClient, SourceError
 
 
+
+def test_api_client_uses_shared_verified_ca_context(monkeypatch):
+    from discord_api_trace import client as client_module
+
+    sentinel_context = object()
+    captured = {}
+
+    class FakeHttpClient:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(client_module, "create_verified_ssl_context", lambda: sentinel_context)
+    monkeypatch.setattr(client_module.httpx, "Client", FakeHttpClient)
+
+    client = ApiClient()
+    client.close()
+
+    assert captured["verify"] is sentinel_context
+    assert captured["trust_env"] is True
+
+
 def test_client_sends_conditional_headers_and_returns_304():
     seen = {}
 
