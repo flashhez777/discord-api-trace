@@ -1,3 +1,3 @@
 """Discord API Trace package."""
 
-__version__ = "0.11.19"
+__version__ = "0.11.20"

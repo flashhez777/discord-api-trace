@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: publish-discord-api-trace-release
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   validate:
