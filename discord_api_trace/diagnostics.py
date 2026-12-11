@@ -26,6 +26,7 @@ from .network import (
     probe_happy_eyeballs, probe_icmp_echo, probe_route_trace, probe_tcp_connect,
 )
 from .dns import resolve_address_info
+from .tls import create_verified_ssl_context
 
 DNS_RESOLVERS = (
     {"name": "Cloudflare", "ip": "1.1.1.1", "tls_name": "one.one.one.one"},
@@ -288,14 +289,14 @@ def probe_dns_server(
 def probe_dns_over_tls(
     server: str, server_name: str, name: str, *, record_type: str = "A", timeout: float = 3.0,
     connector: Callable[..., Any] = socket.create_connection,
-    context_factory: Callable[[], ssl.SSLContext] = ssl.create_default_context,
+    context_factory: Callable[[], ssl.SSLContext] | None = None,
 ) -> dict[str, Any]:
     """Send one length-prefixed DNS query over verified DNS-over-TLS (RFC 7858)."""
     query, transaction_id = build_dns_query(name, record_type)
     started = time.perf_counter()
     raw = connector((server, 853), timeout=timeout)
     tcp_ms = round((time.perf_counter() - started) * 1000, 2)
-    context = context_factory()
+    context = (context_factory or create_verified_ssl_context)()
     context.set_alpn_protocols(["dot"])
     tls_started = time.perf_counter()
     with context.wrap_socket(raw, server_hostname=server_name) as secure:
@@ -329,7 +330,12 @@ def probe_dns_over_https(
     if parsed.scheme != "https" or not parsed.hostname:
         raise ValueError("DoH endpoint must be an HTTPS URL")
     started = time.perf_counter()
-    with client_factory(timeout=httpx.Timeout(timeout), http2=True, trust_env=True) as client:
+    with client_factory(
+        timeout=httpx.Timeout(timeout),
+        http2=True,
+        trust_env=True,
+        verify=create_verified_ssl_context(),
+    ) as client:
         response = client.get(
             endpoint, params={"name": name, "type": DNS_TYPES[record_type.upper()]},
             headers={"Accept": "application/dns-json"},
@@ -448,7 +454,7 @@ def probe_stun(
 
 def probe_tls_handshake(host: str, *, port: int = 443, timeout: float = 3.0) -> dict[str, Any]:
     """Measure direct TCP and verified TLS handshake time, plus negotiated metadata."""
-    context = ssl.create_default_context()
+    context = create_verified_ssl_context()
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.set_alpn_protocols(["h2", "http/1.1"])
     started = time.perf_counter()
@@ -481,7 +487,11 @@ def probe_http(host: str, *, http2: bool, timeout: float = 3.0) -> dict[str, Any
     url = f"https://{host}{path}"
     started = time.perf_counter()
     with httpx.Client(
-        timeout=httpx.Timeout(timeout), http2=http2, trust_env=True, follow_redirects=True,
+        timeout=httpx.Timeout(timeout),
+        http2=http2,
+        trust_env=True,
+        follow_redirects=True,
+        verify=create_verified_ssl_context(),
         headers={"User-Agent": "Discord API Trace network diagnostics"},
     ) as client:
         response = client.get(url)
@@ -517,7 +527,14 @@ def probe_gateway_websocket(*, timeout: float = 3.0) -> dict[str, Any]:
 
     uri = "wss://gateway.discord.gg/?v=10&encoding=json"
     started = time.perf_counter()
-    with connect(uri, open_timeout=timeout, close_timeout=1, max_size=65536) as websocket:
+    with connect(
+        uri,
+        open_timeout=timeout,
+        close_timeout=1,
+        max_size=65536,
+        ssl=create_verified_ssl_context(),
+        proxy=True,
+    ) as websocket:
         connected_ms = round((time.perf_counter() - started) * 1000, 2)
         hello_started = time.perf_counter()
         message = websocket.recv(timeout=timeout)
