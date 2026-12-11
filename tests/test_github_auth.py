@@ -210,3 +210,25 @@ def test_community_status_surfaces_missing_star_permissions():
     with _client(handler) as client:
         with pytest.raises(GitHubAuthError, match="Metadata"):
             check_community_status(client, "ghu_example-token")
+
+
+
+def test_repository_owner_is_exempt_from_self_star_and_self_follow():
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        if request.url.path == "/user":
+            return httpx.Response(200, json={"login": "FLASHHEZ777"})
+        raise AssertionError("The repository owner cannot star its own repository or follow itself")
+
+    with _client(handler) as client:
+        status = check_community_status(client, "ghu_example-token")
+
+    assert status.login == "FLASHHEZ777"
+    assert status.repository_starred is True
+    assert status.maintainer_followed is True
+    assert status.repository_star_exempt is True
+    assert status.maintainer_follow_exempt is True
+    assert status.complete is True
+    assert calls == ["/user"]
