@@ -168,7 +168,7 @@ def poll_for_access_token(
                 headers={"Accept": "application/json"},
             )
         except httpx.HTTPError:
-            interval = min(interval + 5, 60)
+            interval += 5
             continue
 
         if response.status_code in (429, 500, 502, 503, 504):
@@ -184,7 +184,7 @@ def poll_for_access_token(
                 server_interval = int(payload.get("interval", interval + 5))
             except (TypeError, ValueError):
                 server_interval = interval + 5
-            interval = min(max(interval + 5, server_interval), 60)
+            interval = max(interval + 5, server_interval)
             continue
         if error in ("expired_token", "token_expired"):
             raise GitHubAuthError("GitHub device authorization expired. Start the login again.")
