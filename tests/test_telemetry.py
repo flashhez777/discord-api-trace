@@ -1010,4 +1010,32 @@ def test_discord_cdn_avif_probe_rejects_non_avif_payload_even_with_matching_mime
     assert probe["status"] == "degraded"
     assert probe["http_classification"] == "unexpected_image_format"
     assert "AVIF" in probe["error"]
+def test_history_http_targets_have_recovery_timeouts_and_bounded_retries():
+    targets = {
+        item.id: item for item in telemetry.HTTP_TARGETS
+        if item.category == "status-history"
+    }
 
+    assert set(targets) == {"discord-status-incidents", "discord-status-maintenances"}
+    for target in targets.values():
+        assert target.connect_timeout == 20.0
+        assert target.read_timeout == 30.0
+        assert target.connect_retries == 2
+
+
+def test_discord_get_gateway_request_uses_documented_bot_user_agent():
+    target = next(item for item in telemetry.HTTP_TARGETS if item.id == "discord-api")
+    observed = {}
+
+    def handler(request):
+        observed["user_agent"] = request.headers.get("user-agent")
+        return httpx.Response(200, json={"url": "wss://gateway.discord.gg/"}, request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    probe, payload = _probe_http(client, target, fake_resolver)
+
+    assert probe["status"] == "up"
+    assert payload == {"url": "wss://gateway.discord.gg/"}
+    assert observed["user_agent"].startswith(
+        "DiscordBot (https://github.com/flashhez777/discord-api-trace, "
+    )
