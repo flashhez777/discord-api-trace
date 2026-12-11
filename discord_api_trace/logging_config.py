@@ -28,6 +28,7 @@ def configure_logging(
     level: str = "INFO",
     log_file: Path | None = None,
     json_logs: bool = False,
+    console_output: bool = True,
 ) -> None:
     """Replace root handlers so repeated CLI invocations do not duplicate records."""
     root = logging.getLogger()
@@ -39,14 +40,15 @@ def configure_logging(
     if not isinstance(numeric_level, int):
         raise ValueError(f"Invalid log level: {level}")
 
-    console_handler = logging.StreamHandler(sys.stderr)
-    if json_logs:
-        console_handler.setFormatter(JsonFormatter())
-    else:
-        console_handler.setFormatter(
-            logging.Formatter("%(asctime)s %(levelname)-8s %(name)s: %(message)s", "%H:%M:%S")
-        )
-    root.addHandler(console_handler)
+    if console_output:
+        console_handler = logging.StreamHandler(sys.stderr)
+        if json_logs:
+            console_handler.setFormatter(JsonFormatter())
+        else:
+            console_handler.setFormatter(
+                logging.Formatter("%(asctime)s %(levelname)-8s %(name)s: %(message)s", "%H:%M:%S")
+            )
+        root.addHandler(console_handler)
 
     if log_file is not None:
         log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -58,6 +60,10 @@ def configure_logging(
         )
         file_handler.setFormatter(JsonFormatter())
         root.addHandler(file_handler)
+
+    if not console_output and log_file is None:
+        # Keep logging.lastResort from leaking warnings to stderr in quiet watch mode.
+        root.addHandler(logging.NullHandler())
 
     root.setLevel(numeric_level)
     logging.getLogger("httpx").setLevel(max(numeric_level, logging.WARNING))
