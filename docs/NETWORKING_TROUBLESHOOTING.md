@@ -120,6 +120,8 @@ discord-api-trace netdiag --json
 The report keeps each layer separate:
 
 - **System DNS** measures the operating-system A/AAAA resolution path.
+- **ICMP Echo** measures real echo RTT and packet loss using platform-native tools. Some routers and servers filter ICMP; a failed ping does not mean TCP or HTTPS is unavailable.
+- **IPv4 and IPv6 TCP** are measured separately in addition to the dual-stack TCP test, making address-family routing failures visible.
 - **DNS/UDP and DNS/TCP** query Cloudflare and Google directly on port 53. HTTPS/SVCB type 65 checks modern service-binding records; EDNS(0) advertises a 1232-byte UDP payload and sets the DNSSEC OK bit.
 - **DoT** uses TLS on port 853 with hostname verification. **DoH** uses HTTPS and HTTP/2 where negotiated. Resolver AD is reported as metadata only; this client does not validate DNSSEC signatures and trust chains locally.
 - **TCP/TLS** are direct connections. TCP connect time and TLS handshake time are independent measurements; TLS uses the system trust store, hostname verification, and TLS 1.2 or newer.
@@ -131,3 +133,11 @@ The report keeps each layer separate:
 A UDP timeout is inconclusive about arbitrary UDP traffic: a useful UDP RTT measurement needs an application protocol that replies. This tool uses DNS and STUN rather than sending empty datagrams or generating unsolicited traffic. Direct UDP/TCP/TLS probes bypass configured HTTP proxies; use that distinction when comparing them with HTTPX results.
 
 All requests have bounded timeouts and sample counts. The diagnostic suite is not a load test, port scanner, packet sniffer, or firewall bypass. It does not disable certificate verification, install a root certificate, alter DNS settings, or change the machine network configuration.
+
+## Cutting-edge DNS discovery and QUIC transports
+
+The matrix includes a Quad9 DNS-over-QUIC (DoQ) probe to 9.9.9.9:853 using dns.quad9.net as its authenticated TLS server name when the optional QUIC extra is installed. It follows RFC 9250: QUIC on UDP/853, ALPN doq, a zero DNS message ID, and a length-prefixed DNS message on a QUIC stream. Quad9 documents DoQ and DNS-over-HTTP/3 availability across its resolver network. If the optional dependency is absent, DoQ is shown as unavailable rather than a failure. The project keeps DNS-over-TLS and DNS-over-HTTPS as separate fallback paths.
+
+HTTPS/SVCB record inspection decodes the type 64 and 65 service parameters, including the ECH parameter (key 5). It reports only whether the DNS response publishes a non-empty ECH configuration. That is discovery evidence, not proof that the TLS client negotiated ECH: the Python ssl API used here does not expose a portable cross-platform ECH client configuration interface, so no ECH handshake is claimed by this diagnostic.
+
+Standards and deployment references: [RFC 9250 DNS over QUIC](https://www.rfc-editor.org/rfc/rfc9250), [RFC 9848 ECH configuration in SVCB/HTTPS](https://www.rfc-editor.org/rfc/rfc9848), [RFC 9849 TLS Encrypted ClientHello](https://www.rfc-editor.org/rfc/rfc9849), and [Quad9's DoQ/DoH3 deployment announcement](https://quad9.net/news/blog/quad9-enables-dns-over-http-3-and-dns-over-quic/).

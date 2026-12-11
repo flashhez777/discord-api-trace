@@ -170,3 +170,44 @@ def test_dns_over_https_uses_http2_and_returns_dns_answer_metadata():
 def test_dns_over_https_rejects_non_https_endpoint():
     with pytest.raises(ValueError, match="HTTPS"):
         diagnostics.probe_dns_over_https("http://resolver.example/dns-query", "test", "discord.com")
+
+
+@pytest.mark.parametrize("record_type", [64, 65])
+def test_svcb_https_parser_detects_published_ech_configuration(record_type):
+    transaction_id = 321
+    question_name = b"\x07discord\x03com\x00"
+    question = question_name + struct.pack("!HH", record_type, 1)
+    ech_config = b"\xfe\x0dpublic-ech-config"
+    rdata = (
+        struct.pack("!H", 1) + b"\x00"
+        + struct.pack("!HH", 5, len(ech_config)) + ech_config
+    )
+    answer = b"\xc0\x0c" + struct.pack("!HHIH", record_type, 1, 60, len(rdata)) + rdata
+    packet = struct.pack("!HHHHHH", transaction_id, 0x8180, 1, 1, 0, 0) + question + answer
+
+    result = diagnostics.parse_dns_response(packet, transaction_id)
+
+    binding = result["answers"][0]["service_binding"]
+    assert binding["priority"] == 1
+    assert binding["ech_config_present"] is True
+    assert binding["parameters"][0]["name"] == "ech"
+
+
+def test_svcb_https_parser_rejects_unordered_or_duplicate_parameters():
+    packet = (
+        struct.pack("!H", 1) + b"\x00"
+        + struct.pack("!HH", 5, 1) + b"x"
+        + struct.pack("!HH", 3, 2) + struct.pack("!H", 443)
+    )
+
+    with pytest.raises(ValueError, match="duplicated or unordered"):
+        diagnostics._parse_svcb_rdata(packet, 0, len(packet))
+
+
+def test_doq_query_uses_zero_dns_id_and_length_prefix():
+    frame = diagnostics.build_doq_query("discord.com", "HTTPS")
+
+    length = struct.unpack("!H", frame[:2])[0]
+    assert length == len(frame) - 2
+    assert frame[2:4] == b"\x00\x00"
+    assert frame[-15:-11] == struct.pack("!HH", 65, 1)

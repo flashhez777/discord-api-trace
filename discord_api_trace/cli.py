@@ -1065,10 +1065,12 @@ def cmd_netdiag(args: argparse.Namespace) -> int:
         timeout=args.timeout,
         samples=args.samples,
         include_udp=not args.no_stun,
+        include_icmp=not args.no_icmp,
         include_doh=not args.no_doh,
         include_dot=not args.no_dot,
         include_websocket=not args.no_websocket,
         include_http3=not args.no_http3,
+        include_doq=not args.no_doq,
     )
     if args.json:
         print(json.dumps(result, indent=2))
@@ -1103,6 +1105,14 @@ def cmd_netdiag(args: argparse.Namespace) -> int:
             values.append(f"ALPN {probe['alpn']}")
         if probe.get("mapped_endpoint"):
             values.append(f"NAT {probe['mapped_endpoint'].get('mapped_address')}:{probe['mapped_endpoint'].get('mapped_port')}")
+        bindings = [
+            answer["service_binding"]
+            for answer in probe.get("answers", [])
+            if isinstance(answer, dict) and isinstance(answer.get("service_binding"), dict)
+        ]
+        if bindings:
+            ech_advertised = any(binding.get("ech_config_present") for binding in bindings)
+            values.append("ECH config advertised" if ech_advertised else "ECH config not advertised")
         if probe.get("error"):
             values.append(str(probe["error"]))
         if probe.get("reason"):
@@ -1286,16 +1296,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     netdiag_parser = subparsers.add_parser(
         "netdiag",
-        help="Run advanced DNS, TCP, UDP, TLS, HTTPS, WebSocket and HTTP/3 RTT diagnostics",
+        help="Run advanced ICMP, DNS, IPv4/IPv6 TCP, UDP, TLS, HTTPS, WebSocket, DoQ and HTTP/3 RTT diagnostics",
     )
     netdiag_parser.add_argument("--host", default="discord.com", help="Hostname to test (default: discord.com)")
     netdiag_parser.add_argument("--timeout", type=float, default=3.0, help="Per-probe timeout in seconds (0.2–30)")
     netdiag_parser.add_argument("--samples", type=int, default=3, help="TCP and STUN samples (1–10)")
     netdiag_parser.add_argument("--no-stun", action="store_true", help="Skip UDP STUN/NAT probes")
+    netdiag_parser.add_argument("--no-icmp", action="store_true", help="Skip ICMP Echo RTT probes")
     netdiag_parser.add_argument("--no-doh", action="store_true", help="Skip DNS-over-HTTPS probes")
     netdiag_parser.add_argument("--no-dot", action="store_true", help="Skip DNS-over-TLS probes")
     netdiag_parser.add_argument("--no-websocket", action="store_true", help="Skip Discord Gateway WebSocket Ping/Pong")
     netdiag_parser.add_argument("--no-http3", action="store_true", help="Skip optional HTTP/3 over QUIC probe")
+    netdiag_parser.add_argument("--no-doq", action="store_true", help="Skip optional DNS-over-QUIC probe")
     netdiag_parser.add_argument("--json", action="store_true", help="Print the complete diagnostic report as JSON")
     netdiag_parser.set_defaults(func=cmd_netdiag)
 

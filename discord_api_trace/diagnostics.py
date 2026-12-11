@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .network import probe_tcp_connect
+from .network import probe_icmp_echo, probe_tcp_connect
 
 DNS_RESOLVERS = (
     {"name": "Cloudflare", "ip": "1.1.1.1", "tls_name": "one.one.one.one"},
@@ -36,7 +36,7 @@ STUN_SERVERS = (
     ("Cloudflare STUN", "stun.cloudflare.com", 3478),
     ("Google STUN", "stun.l.google.com", 19302),
 )
-DNS_TYPES = {"A": 1, "AAAA": 28, "HTTPS": 65}
+DNS_TYPES = {"A": 1, "AAAA": 28, "SVCB": 64, "HTTPS": 65}
 DNS_TYPE_NAMES = {value: key for key, value in DNS_TYPES.items()}
 DNS_RCODE_NAMES = {
     0: "NOERROR", 1: "FORMERR", 2: "SERVFAIL", 3: "NXDOMAIN",
@@ -61,7 +61,7 @@ def build_dns_query(name: str, record_type: str = "A", *, dnssec_ok: bool = True
     """Build a bounded EDNS(0) recursive query, optionally setting the DO bit."""
     qtype = DNS_TYPES.get(record_type.upper()) if isinstance(record_type, str) else None
     if qtype is None:
-        raise ValueError("record_type must be A, AAAA, or HTTPS")
+        raise ValueError("record_type must be A, AAAA, SVCB, or HTTPS")
     transaction_id = int.from_bytes(secrets.token_bytes(2), "big")
     header = struct.pack("!HHHHHH", transaction_id, 0x0100, 1, 0, 0, 1)
     question = _encode_qname(name) + struct.pack("!HH", qtype, 1)
@@ -102,6 +102,86 @@ def _decode_dns_name(packet: bytes, offset: int) -> tuple[str, int]:
     raise ValueError("DNS name pointer loop or excessive labels")
 
 
+def _parse_svcb_rdata(packet: bytes, start: int, end: int) -> dict[str, Any]:
+    """Decode SVCB/HTTPS priority, target and standardized service parameters."""
+    if start + 3 > end:
+        raise ValueError("SVCB/HTTPS RDATA is truncated")
+    priority = struct.unpack("!H", packet[start:start + 2])[0]
+    target_name, cursor = _decode_dns_name(packet, start + 2)
+    if cursor > end:
+        raise ValueError("SVCB/HTTPS target name exceeds its record")
+    key_names = {
+        0: "mandatory", 1: "alpn", 2: "no-default-alpn", 3: "port",
+        4: "ipv4hint", 5: "ech", 6: "ipv6hint", 7: "dohpath",
+        8: "ohttp",
+    }
+    parameters: list[dict[str, Any]] = []
+    previous_key = -1
+    while cursor < end:
+        if cursor + 4 > end:
+            raise ValueError("SVCB/HTTPS service parameter header is truncated")
+        key, length = struct.unpack("!HH", packet[cursor:cursor + 4])
+        cursor += 4
+        value_end = cursor + length
+        if value_end > end:
+            raise ValueError("SVCB/HTTPS service parameter value is truncated")
+        if key <= previous_key:
+            raise ValueError("SVCB/HTTPS service parameter keys are duplicated or unordered")
+        previous_key = key
+        raw = packet[cursor:value_end]
+        parsed: dict[str, Any] = {
+            "key": key, "name": key_names.get(key, f"key{key}"), "length": length,
+        }
+        if key == 0:
+            if length % 2:
+                raise ValueError("SVCB mandatory parameter has an invalid length")
+            parsed["mandatory"] = [
+                struct.unpack("!H", raw[index:index + 2])[0]
+                for index in range(0, length, 2)
+            ]
+        elif key == 1:
+            alpn: list[str] = []
+            offset = 0
+            while offset < length:
+                size = raw[offset]
+                offset += 1
+                if size == 0 or offset + size > length:
+                    raise ValueError("SVCB ALPN parameter is malformed")
+                alpn.append(raw[offset:offset + size].decode("ascii", "replace"))
+                offset += size
+            parsed["alpn"] = alpn
+        elif key == 3:
+            if length != 2:
+                raise ValueError("SVCB port parameter must be two bytes")
+            parsed["port"] = struct.unpack("!H", raw)[0]
+        elif key == 4:
+            if length % 4:
+                raise ValueError("SVCB IPv4 hint parameter has an invalid length")
+            parsed["ipv4hint"] = [
+                socket.inet_ntop(socket.AF_INET, raw[index:index + 4])
+                for index in range(0, length, 4)
+            ]
+        elif key == 5:
+            parsed["ech_config_present"] = bool(length)
+        elif key == 6:
+            if length % 16:
+                raise ValueError("SVCB IPv6 hint parameter has an invalid length")
+            parsed["ipv6hint"] = [
+                socket.inet_ntop(socket.AF_INET6, raw[index:index + 16])
+                for index in range(0, length, 16)
+            ]
+        elif key == 7:
+            parsed["dohpath"] = raw.decode("utf-8", "replace")
+        parameters.append(parsed)
+        cursor = value_end
+    return {
+        "priority": priority,
+        "target_name": target_name or ".",
+        "parameters": parameters,
+        "ech_config_present": any(item["key"] == 5 and item["length"] > 0 for item in parameters),
+    }
+
+
 def parse_dns_response(packet: bytes, transaction_id: int) -> dict[str, Any]:
     """Validate a DNS response and decode common address answers and DNSSEC AD."""
     if len(packet) < 12:
@@ -136,11 +216,13 @@ def parse_dns_response(packet: bytes, transaction_id: int) -> dict[str, Any]:
             value = socket.inet_ntop(socket.AF_INET6, packet[cursor:end])
         elif rtype == 5:
             value, _ = _decode_dns_name(packet, cursor)
-        decoded.append({
+        answer: dict[str, Any] = {
             "name": owner, "type": DNS_TYPE_NAMES.get(rtype, str(rtype)),
             "class": rclass, "ttl": ttl, "value": value,
-            "value_hex": packet[cursor:end].hex() if rtype == 65 else None,
-        })
+        }
+        if rtype in (64, 65):
+            answer["service_binding"] = _parse_svcb_rdata(packet, cursor, end)
+        decoded.append(answer)
         cursor = end
     return {
         "rcode": flags & 0x000F,
@@ -452,6 +534,110 @@ def probe_gateway_websocket(*, timeout: float = 3.0) -> dict[str, Any]:
         }
 
 
+def build_doq_query(name: str, record_type: str = "A") -> bytes:
+    """Build the two-byte length-prefixed DNS message required by RFC 9250.
+
+    DNS transaction IDs are zero in DNS-over-QUIC.
+    """
+    query, _transaction_id = build_dns_query(name, record_type)
+    query = b"\x00\x00" + query[2:]
+    return struct.pack("!H", len(query)) + query
+
+
+def probe_dns_over_quic(
+    name: str, *, server: str = "9.9.9.9", port: int = 853,
+    server_name: str = "dns.quad9.net", record_type: str = "A", timeout: float = 3.0,
+) -> dict[str, Any]:
+    """Measure DNS-over-QUIC handshake and DNS query RTT (RFC 9250)."""
+    try:
+        from aioquic.asyncio.client import connect
+        from aioquic.asyncio.protocol import QuicConnectionProtocol
+        from aioquic.quic.configuration import QuicConfiguration
+        from aioquic.quic.events import StreamDataReceived
+    except ImportError as exc:
+        return {
+            "status": "unavailable", "transport": "dns_over_quic",
+            "reason": "Install QUIC support with: pip install discord-api-trace[quic]",
+            "error_type": type(exc).__name__,
+        }
+
+    class DnsOverQuicProtocol(QuicConnectionProtocol):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self._dns_waiters: dict[int, tuple[asyncio.Future[bytes], bytearray]] = {}
+
+        async def query(self, payload: bytes, query_timeout: float) -> bytes:
+            stream_id = self._quic.get_next_available_stream_id()
+            waiter: asyncio.Future[bytes] = asyncio.get_running_loop().create_future()
+            self._dns_waiters[stream_id] = (waiter, bytearray())
+            self._quic.send_stream_data(
+                stream_id,
+                struct.pack("!H", len(payload)) + payload,
+                end_stream=True,
+            )
+            self.transmit()
+            try:
+                return await asyncio.wait_for(waiter, timeout=query_timeout)
+            finally:
+                self._dns_waiters.pop(stream_id, None)
+
+        def quic_event_received(self, event: Any) -> None:
+            if not isinstance(event, StreamDataReceived):
+                return
+            state = self._dns_waiters.get(event.stream_id)
+            if state is None:
+                return
+            waiter, buffer = state
+            buffer.extend(event.data)
+            if event.end_stream and not waiter.done():
+                waiter.set_result(bytes(buffer))
+
+    async def perform() -> dict[str, Any]:
+        configuration = QuicConfiguration(is_client=True, alpn_protocols=["doq"])
+        configuration.verify_mode = ssl.CERT_REQUIRED
+        configuration.server_name = server_name
+        query_frame = build_doq_query(name, record_type)
+        started = time.perf_counter()
+        async with connect(
+            server,
+            port=port,
+            configuration=configuration,
+            create_protocol=DnsOverQuicProtocol,
+            wait_connected=True,
+        ) as protocol:
+            negotiated_alpn = getattr(getattr(protocol._quic, "tls", None), "alpn_negotiated", None)
+            if negotiated_alpn != "doq":
+                raise ssl.SSLError("The resolver did not negotiate the required DoQ ALPN identifier")
+            quic_connect_ms = round((time.perf_counter() - started) * 1000, 2)
+            query_started = time.perf_counter()
+            response_frame = await protocol.query(query_frame[2:], timeout)
+            query_rtt_ms = round((time.perf_counter() - query_started) * 1000, 2)
+            protocol.close()
+        if len(response_frame) < 14:
+            raise ValueError("DoQ response frame is truncated")
+        response_length = struct.unpack("!H", response_frame[:2])[0]
+        if response_length != len(response_frame) - 2:
+            raise ValueError("DoQ response length does not match the DNS message")
+        dns_response = response_frame[2:]
+        decoded = parse_dns_response(dns_response, 0)
+        return {
+            "status": "up", "transport": "dns_over_quic",
+            "server": server, "server_name": server_name, "port": port,
+            "alpn": negotiated_alpn, "quic_tls": "TLS 1.3",
+            "quic_connect_ms": quic_connect_ms, "query_rtt_ms": query_rtt_ms,
+            "record_type": record_type.upper(), **decoded,
+        }
+
+    try:
+        return asyncio.run(asyncio.wait_for(perform(), timeout=timeout * 3 + 1))
+    except Exception as exc:
+        return {
+            "status": "down", "transport": "dns_over_quic",
+            "server": server, "server_name": server_name, "port": port,
+            "error_type": type(exc).__name__, "error": str(exc)[:240],
+        }
+
+
 def probe_http3(host: str, *, timeout: float = 3.0) -> dict[str, Any]:
     """Attempt a verified HTTP/3 request over QUIC; aioquic is an optional extra."""
     try:
@@ -512,6 +698,9 @@ def probe_http3(host: str, *, timeout: float = 3.0) -> dict[str, Any]:
             host, port=443, configuration=configuration,
             create_protocol=Http3Protocol, wait_connected=True,
         ) as protocol:
+            negotiated_alpn = getattr(getattr(protocol._quic, "tls", None), "alpn_negotiated", None)
+            if negotiated_alpn not in H3_ALPN:
+                raise ssl.SSLError("The endpoint did not negotiate an HTTP/3 ALPN identifier")
             connected_ms = round((time.perf_counter() - started) * 1000, 2)
             request_started = time.perf_counter()
             response = await protocol.get(host, path)
@@ -523,7 +712,7 @@ def probe_http3(host: str, *, timeout: float = 3.0) -> dict[str, Any]:
             "transport": "http3_quic", "host": host, "http_version": "HTTP/3",
             "http_status": int(status_header) if status_header else None,
             "quic_connect_ms": connected_ms, "request_rtt_ms": request_ms,
-            "content_bytes": response["body_bytes"], "alpn": "h3",
+            "content_bytes": response["body_bytes"], "alpn": negotiated_alpn,
         }
 
     try:
@@ -556,9 +745,10 @@ def _safe_probe(name: str, protocol: str, operation: Callable[[], dict[str, Any]
 def run_network_diagnostics(
     host: str = "discord.com", *, timeout: float = 3.0, samples: int = 3,
     include_udp: bool = True, include_doh: bool = True, include_dot: bool = True,
-    include_websocket: bool = True, include_http3: bool = True,
+    include_icmp: bool = True, include_websocket: bool = True,
+    include_http3: bool = True, include_doq: bool = True,
 ) -> dict[str, Any]:
-    """Run bounded DNS, TCP, UDP, TLS, HTTPS, WSS and optional QUIC diagnostics."""
+    """Run bounded ICMP, DNS, IPv4/IPv6 TCP, UDP, TLS, HTTPS, WSS and QUIC diagnostics."""
     if not host or any(char.isspace() for char in host) or "/" in host:
         raise ValueError("host must be a hostname, not a URL or path")
     if not 0.2 <= timeout <= 30 or not 1 <= samples <= 10:
@@ -575,9 +765,13 @@ def run_network_diagnostics(
             "ipv4": ipv4, "ipv6": ipv6,
         }
 
+    def addresses_for_family(family: int) -> list[str]:
+        answers = socket.getaddrinfo(host, 443, family=family, type=socket.SOCK_STREAM)
+        return list(dict.fromkeys(item[4][0] for item in answers))
+
     jobs: list[tuple[str, str, Callable[[], dict[str, Any]]]] = [
         ("System DNS", "DNS", system_dns),
-        ("TCP connect", "TCP", lambda: probe_tcp_connect(
+        ("TCP connect · dual stack", "TCP", lambda: probe_tcp_connect(
             host, addresses=[item[4][0] for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)],
             port=443, samples=samples, timeout=timeout,
         )),
@@ -585,6 +779,24 @@ def run_network_diagnostics(
         ("HTTPS · HTTP/1.1", "HTTPS", lambda: probe_http(host, http2=False, timeout=timeout)),
         ("HTTPS · HTTP/2", "HTTPS", lambda: probe_http(host, http2=True, timeout=timeout)),
     ]
+    for family, label in ((socket.AF_INET, "IPv4"), (socket.AF_INET6, "IPv6")):
+        jobs.append((
+            f"TCP {label}", "TCP",
+            lambda selected_family=family: probe_tcp_connect(
+                host, addresses=addresses_for_family(selected_family),
+                port=443, samples=samples, timeout=timeout,
+            ),
+        ))
+    if include_icmp:
+        jobs.append((
+            "ICMP Echo", "ICMP",
+            lambda: probe_icmp_echo(
+                host,
+                addresses=[item[4][0] for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)],
+                samples=samples,
+                timeout=timeout,
+            ),
+        ))
     for resolver in DNS_RESOLVERS:
         jobs.append((
             f"DNS · {resolver['name']} UDP", "DNS/UDP",
@@ -594,21 +806,27 @@ def run_network_diagnostics(
             f"DNS · {resolver['name']} TCP", "DNS/TCP",
             lambda item=resolver: probe_dns_server(item["ip"], host, transport="tcp", timeout=timeout),
         ))
-    # Explicitly test modern AAAA and HTTPS/SVCB (type 65) records as well as A.
+    # Explicitly test modern AAAA, SVCB (type 64), and HTTPS (type 65) records as well as A.
     jobs.extend([
         ("DNS · Cloudflare AAAA UDP", "DNS/UDP",
          lambda: probe_dns_server("1.1.1.1", host, transport="udp", record_type="AAAA", timeout=timeout)),
+        ("DNS · Cloudflare SVCB UDP", "DNS/UDP",
+         lambda: probe_dns_server("1.1.1.1", host, transport="udp", record_type="SVCB", timeout=timeout)),
         ("DNS · Cloudflare HTTPS/SVCB UDP", "DNS/UDP",
          lambda: probe_dns_server("1.1.1.1", host, transport="udp", record_type="HTTPS", timeout=timeout)),
     ])
     if include_dot:
         resolver = DNS_RESOLVERS[0]
-        jobs.append((
-            "DNS · Cloudflare DoT", "DNS/TLS",
-            lambda item=resolver: probe_dns_over_tls(
-                item["ip"], item["tls_name"], host, timeout=timeout,
-            ),
-        ))
+        jobs.extend([
+            ("DNS · Cloudflare DoT", "DNS/TLS",
+             lambda item=resolver: probe_dns_over_tls(
+                 item["ip"], item["tls_name"], host, timeout=timeout,
+             )),
+            ("DNS · Cloudflare DoT SVCB", "DNS/TLS",
+             lambda item=resolver: probe_dns_over_tls(
+                 item["ip"], item["tls_name"], host, record_type="SVCB", timeout=timeout,
+             )),
+        ])
     if include_doh:
         for resolver in DOH_RESOLVERS:
             jobs.append((
@@ -617,13 +835,18 @@ def run_network_diagnostics(
                     item["url"], item["name"], host, timeout=timeout,
                 ),
             ))
-        jobs.append((
-            "DNS · Cloudflare DoH HTTPS/SVCB", "DNS/HTTPS",
-            lambda: probe_dns_over_https(
-                DOH_RESOLVERS[0]["url"], DOH_RESOLVERS[0]["name"], host,
-                record_type="HTTPS", timeout=timeout,
-            ),
-        ))
+        jobs.extend([
+            ("DNS · Cloudflare DoH SVCB", "DNS/HTTPS",
+             lambda: probe_dns_over_https(
+                 DOH_RESOLVERS[0]["url"], DOH_RESOLVERS[0]["name"], host,
+                 record_type="SVCB", timeout=timeout,
+             )),
+            ("DNS · Cloudflare DoH HTTPS/SVCB", "DNS/HTTPS",
+             lambda: probe_dns_over_https(
+                 DOH_RESOLVERS[0]["url"], DOH_RESOLVERS[0]["name"], host,
+                 record_type="HTTPS", timeout=timeout,
+             )),
+        ])
     if include_udp:
         for label, stun_host, stun_port in STUN_SERVERS:
             jobs.append((
@@ -636,6 +859,11 @@ def run_network_diagnostics(
         jobs.append((
             "Discord Gateway WebSocket", "WSS",
             lambda: probe_gateway_websocket(timeout=timeout),
+        ))
+    if include_doq:
+        jobs.append((
+            "DNS · Quad9 DNS-over-QUIC", "DNS/QUIC",
+            lambda: probe_dns_over_quic(host, timeout=timeout),
         ))
     if include_http3:
         jobs.append((
@@ -665,5 +893,7 @@ def run_network_diagnostics(
             "DNSSEC AD is reported from the resolver; this tool does not perform local DNSSEC chain validation.",
             "UDP RTT requires an application response and is measured with DNS or STUN, not arbitrary empty UDP datagrams.",
             "HTTP/3 uses QUIC over UDP/443 and requires the optional aioquic extra.",
+            "DNS-over-QUIC uses ALPN doq over Quad9 9.9.9.9/UDP port 853 with dns.quad9.net certificate authentication and requires the optional aioquic extra.",
+            "HTTPS/SVCB ECH parameter presence reports DNS advertisement only; it does not prove ECH negotiation.",
         ],
     }

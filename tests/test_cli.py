@@ -416,14 +416,16 @@ def test_discord_ico_is_bundled_as_a_valid_windows_icon():
 def test_netdiag_parser_exposes_protocol_controls():
     args = build_parser().parse_args([
         "netdiag", "--host", "gateway.discord.gg", "--samples", "5",
-        "--no-stun", "--no-http3", "--json",
+        "--no-stun", "--no-icmp", "--no-http3", "--no-doq", "--json",
     ])
 
     assert args.command == "netdiag"
     assert args.host == "gateway.discord.gg"
     assert args.samples == 5
     assert args.no_stun is True
+    assert args.no_icmp is True
     assert args.no_http3 is True
+    assert args.no_doq is True
     assert args.json is True
 
 
@@ -447,4 +449,6 @@ def test_netdiag_json_emits_complete_report(monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == report
     assert observed["host"] == "discord.com"
     assert observed["include_udp"] is True
+    assert observed["include_icmp"] is True
     assert observed["include_http3"] is True
+    assert observed["include_doq"] is True
