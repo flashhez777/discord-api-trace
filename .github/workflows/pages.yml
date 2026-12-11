@@ -1,11 +1,6 @@
 name: Deploy PWA to GitHub Pages
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "discord_api_trace/web/**"
-      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:
@@ -25,8 +20,6 @@ jobs:
         uses: actions/checkout@v4
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
-        with:
-          enablement: true
       - name: Validate PWA manifest and assets
         run: |
           python - <<'PY'
