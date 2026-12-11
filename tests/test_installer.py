@@ -75,7 +75,7 @@ def test_path_refresh_preserves_process_path_entries():
 def test_installer_verifies_websocket_telemetry_dependency():
     installer = Path("install.ps1").read_text(encoding="utf-8")
 
-    assert "import discord_api_trace, httpx, rich, websockets" in installer
+    assert "import discord_api_trace, httpx, rich, truststore, websockets" in installer
 
 
 

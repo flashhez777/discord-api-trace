@@ -1157,3 +1157,26 @@ def test_self_signed_certificate_error_explains_system_ca_trust_without_disablin
     assert "install the issuing root CA" in message
     assert "Do not disable certificate verification" in message
 
+
+
+def test_default_gateway_websocket_uses_verified_system_ca_context(monkeypatch):
+    from websockets.sync import client as websocket_client
+
+    sentinel_context = object()
+    captured = {}
+
+    def fake_connect(uri, **kwargs):
+        captured["uri"] = uri
+        captured.update(kwargs)
+        return "websocket"
+
+    monkeypatch.setattr(telemetry, "_create_verified_ssl_context", lambda: sentinel_context)
+    monkeypatch.setattr(websocket_client, "connect", fake_connect)
+
+    result = telemetry._default_websocket_connect(
+        "wss://gateway.discord.gg/", open_timeout=10
+    )
+
+    assert result == "websocket"
+    assert captured["ssl"] is sentinel_context
+    assert captured["uri"] == "wss://gateway.discord.gg/"

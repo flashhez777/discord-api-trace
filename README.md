@@ -287,3 +287,5 @@ The desktop installer starts the loopback dashboard after installation and confi
 The dashboard includes clickable service probes, incident and activity records, detailed JSON drill-downs, contextual help, and Discord's published global Statuspage components and Voice-region status. This is Discord's published status inventory plus measurements from the installed machine's network vantage, not a claim that the program independently probes every country or region.
 
 The monitor samples every 30 seconds and stores its history locally. It runs only while the host is powered on and available; sleep, shutdown, internet outages, and platform session rules can pause collection. For continuous monitoring across host restarts and outages, install it on an always-on server or VPS. See [Always-on dashboard operations](docs/ALWAYS_ON_DASHBOARD.md).
+
+The telemetry client uses the native operating-system CA trust store with certificate and hostname verification enabled. It retries transient DNS resolution failures and reports persistent DNS or certificate-chain errors with actionable diagnostics. See [TLS and DNS troubleshooting](docs/TLS_DNS_TROUBLESHOOTING.md).

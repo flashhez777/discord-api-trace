@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 from contextlib import contextmanager
 from email.utils import parsedate_to_datetime
 import socket
@@ -154,16 +155,52 @@ def utc_now() -> str:
 
 
 def resolve_host(host: str) -> tuple[list[str], float, str | None]:
-    """Resolve A/AAAA addresses through the operating system resolver."""
+    """Resolve A/AAAA addresses using the OS resolver with bounded transient retries."""
     started = time.perf_counter()
-    try:
-        answers = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-        addresses = list(dict.fromkeys(str(item[4][0]) for item in answers if item and item[4]))
-        if not addresses:
-            return [], round((time.perf_counter() - started) * 1000, 2), "No A/AAAA addresses returned"
-        return addresses, round((time.perf_counter() - started) * 1000, 2), None
-    except OSError as exc:
-        return [], round((time.perf_counter() - started) * 1000, 2), str(exc)[:400]
+    last_error: OSError | None = None
+    for attempt in range(3):
+        try:
+            answers = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+            addresses = list(dict.fromkeys(str(item[4][0]) for item in answers if item and item[4]))
+            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+            if not addresses:
+                return [], elapsed_ms, "The system DNS resolver returned no A/AAAA addresses."
+            return addresses, elapsed_ms, None
+        except OSError as exc:
+            last_error = exc
+            if attempt < 2:
+                time.sleep(0.15 * (attempt + 1))
+
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+    detail = str(last_error)[:300] if last_error else "Unknown resolver failure"
+    message = (
+        "DNS name resolution failed in the operating-system resolver after 3 attempts: "
+        f"{detail}. Check the active adapter's configured DNS server, VPN/corporate DNS, "
+        "and network connectivity. On Windows, inspect Get-DnsClientServerAddress and "
+        "run ipconfig /flushdns before retesting."
+    )
+    return [], elapsed_ms, message
+
+
+def _create_verified_ssl_context() -> ssl.SSLContext:
+    """Create a verified TLS context backed by the native OS CA store.
+
+    truststore uses Windows CryptoAPI, macOS Security.framework, and the system
+    OpenSSL trust configuration on Linux. Explicit SSL_CERT_FILE/SSL_CERT_DIR
+    locations are additive, so managed/private root CAs remain configurable.
+    """
+    import truststore
+
+    context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.check_hostname = True
+
+    extra_ca_file = os.environ.get("SSL_CERT_FILE")
+    extra_ca_dir = os.environ.get("SSL_CERT_DIR")
+    if extra_ca_file or extra_ca_dir:
+        context.load_verify_locations(cafile=extra_ca_file, capath=extra_ca_dir)
+
+    return context
 
 
 def _tls_metadata(response: httpx.Response) -> dict[str, Any]:
@@ -266,6 +303,25 @@ def _transport_error_message(exc: BaseException) -> str:
     """Return actionable network diagnostics without exposing proxy credentials."""
     https_proxy = _uses_tls_https_proxy()
     lowered = str(exc).casefold()
+    if (
+        "certificate_verify_failed" in lowered
+        or "self-signed certificate in certificate chain" in lowered
+    ):
+        return (
+            "TLS certificate verification failed: the certificate chain presented by the "
+            "server or HTTPS-inspection proxy is not trusted by this machine. The monitor "
+            "uses the system certificate trust store; install the issuing root CA "
+            "from your network/security administrator into the system trusted root store, "
+            "or configure SSL_CERT_FILE with an approved PEM CA bundle. Do not install an "
+            "unverified certificate and do not disable certificate verification."
+        )
+    if isinstance(exc, socket.gaierror) or "getaddrinfo failed" in lowered:
+        return (
+            "DNS name resolution failed: the operating-system resolver could not resolve "
+            "the destination hostname. Check the active adapter's configured DNS server, "
+            "VPN/corporate DNS and connectivity. On Windows, inspect Get-DnsClientServerAddress "
+            "and run ipconfig /flushdns. The monitor retries transient resolver failures."
+        )
     handshake_timeout = (
         "handshake operation timed out" in lowered
         or ("_ssl.c:" in lowered and "timed out" in lowered)
@@ -363,8 +419,9 @@ def _stream_with_connect_retries(
 
 
 def create_http_client() -> httpx.Client:
-    """Build the shared verified HTTP client while preserving HTTPX proxy/CA env settings."""
+    """Build a pooled HTTP client using OS-trusted CAs and configured proxies."""
     return httpx.Client(
+        verify=_create_verified_ssl_context(),
         timeout=httpx.Timeout(connect=12.0, read=20.0, write=10.0, pool=10.0),
         follow_redirects=True,
         limits=httpx.Limits(
@@ -812,6 +869,7 @@ def _gateway_uri(gateway_url: str) -> str:
 def _default_websocket_connect(uri: str, **kwargs: Any) -> Any:
     from websockets.sync.client import connect
 
+    kwargs.setdefault("ssl", _create_verified_ssl_context())
     return connect(uri, **kwargs)
 
 
