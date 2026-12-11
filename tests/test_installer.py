@@ -138,7 +138,7 @@ def test_shell_installer_escapes_systemd_and_macos_launch_agent_paths():
 def test_shell_installer_uses_release_version_in_macos_bundle():
     installer = Path("install.sh").read_text(encoding="utf-8")
 
-    assert "APP_VERSION=.*VERSION" in installer
+    assert 'APP_VERSION="$(tr -d \'[:space:]\' < "$project_root/VERSION")"' in installer
     assert '<string>0.11.1</string>' not in installer
 
 

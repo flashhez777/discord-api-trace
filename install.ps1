@@ -283,6 +283,99 @@ function Get-ExpectedHash {
     return [string]$hashes[0]
 }
 
+function Test-SafeInstallDirectory {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $fullPath = [IO.Path]::GetFullPath($Path)
+    $pathRoot = [IO.Path]::GetPathRoot($fullPath)
+    if ($fullPath.TrimEnd([char]92, [char]47) -ieq $pathRoot.TrimEnd([char]92, [char]47)) {
+        throw "Refusing to use a filesystem root as the install directory: $fullPath"
+    }
+    if ([IO.File]::Exists($fullPath)) { throw "The install path is a file, not a directory: $fullPath" }
+    if (Test-Path -LiteralPath $fullPath) {
+        $existing = Get-Item -LiteralPath $fullPath -Force
+        if (-not $existing.PSIsContainer) { throw "The install path is not a directory: $fullPath" }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:SystemRoot)) {
+        $systemRoot = [IO.Path]::GetFullPath($env:SystemRoot).TrimEnd([char]92) + [IO.Path]::DirectorySeparatorChar
+        $candidate = $fullPath.TrimEnd([char]92) + [IO.Path]::DirectorySeparatorChar
+        if ($candidate.StartsWith($systemRoot, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Refusing to install inside the Windows system directory: $fullPath"
+        }
+    }
+    return $fullPath
+}
+
+function Invoke-DownloadWithRetry {
+    param(
+        [Parameter(Mandatory = $true)][string]$Uri,
+        [Parameter(Mandatory = $true)][string]$OutFile,
+        [Parameter(Mandatory = $true)][ValidateRange(1, 600)][int]$TimeoutSec,
+        [ValidateRange(1, 6)][int]$Attempts = 3
+    )
+    for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
+        try {
+            if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force -ErrorAction Stop }
+            Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $OutFile -TimeoutSec $TimeoutSec -ErrorAction Stop
+            if (-not (Test-Path -LiteralPath $OutFile -PathType Leaf) -or (Get-Item -LiteralPath $OutFile).Length -le 0) {
+                throw "The download completed without producing a non-empty file."
+            }
+            Write-Log -Level INFO -Message ("Downloaded {0}" -f $Uri)
+            return
+        } catch {
+            $detail = $_.Exception.GetBaseException().Message
+            $statusCode = 0
+            try { $statusCode = [int]$_.Exception.Response.StatusCode } catch { }
+            if ($statusCode -ge 400 -and $statusCode -lt 500 -and $statusCode -ne 429) {
+                throw "Download rejected by the server (HTTP $statusCode): $Uri. Details: $detail"
+            }
+            if ($attempt -ge $Attempts) {
+                throw "Download failed after $Attempts attempts: $Uri. Check DNS, proxy and certificate trust. Details: $detail"
+            }
+            Write-Log -Level WARN -Message ("Download attempt {0}/{1} failed for {2}: {3}" -f $attempt, $Attempts, $Uri, $detail)
+            Start-Sleep -Seconds ([Math]::Min(2 * $attempt, 6))
+        }
+    }
+}
+
+function Assert-ReleaseArchive {
+    param([Parameter(Mandatory = $true)][string]$ArchivePath)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($ArchivePath)
+    try {
+        $hasProjectFile = $false
+        foreach ($entry in $archive.Entries) {
+            $entryName = $entry.FullName.Replace('\', '/')
+            if ([IO.Path]::IsPathRooted($entryName) -or $entryName -match '^[A-Za-z]:' -or
+                $entryName -notmatch '^discord-api-trace/' -or $entryName -match '(^|/)\.\.?(/|$)') {
+                throw "The release archive contains an unsafe path: $($entry.FullName)"
+            }
+            $unixType = (($entry.ExternalAttributes -shr 16) -band 0xF000)
+            if ($unixType -eq 0xA000) { throw "The release archive contains a symbolic link: $($entry.FullName)" }
+            if ($entryName -eq "discord-api-trace/pyproject.toml") { $hasProjectFile = $true }
+        }
+        if (-not $hasProjectFile) { throw "The release archive does not contain discord-api-trace/pyproject.toml." }
+    } finally { $archive.Dispose() }
+}
+
+function Stop-ExistingStartupTask {
+    $taskName = "Discord API Trace Dashboard"
+    if (-not (Get-Command -Name "Get-ScheduledTask" -ErrorAction SilentlyContinue)) { return }
+    $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    if ($null -eq $task -or [string]$task.State -ne "Running") { return }
+    Write-Step "Stopping the existing dashboard before updating its files ..."
+    try {
+        Stop-ScheduledTask -TaskName $taskName -ErrorAction Stop
+        for ($attempt = 0; $attempt -lt 15; $attempt++) {
+            Start-Sleep -Milliseconds 500
+            $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+            if ($null -eq $task -or [string]$task.State -ne "Running") { Write-Ok "Existing dashboard task stopped"; return }
+        }
+        throw "The task is still running after the stop request."
+    } catch {
+        throw "Could not stop the existing dashboard task before updating. Close Discord API Trace and retry. Details: $($_.Exception.GetBaseException().Message)"
+    }
+}
+
 function Add-InstallDirectoryToPath {
     $installPath = $script:InstallDir.TrimEnd('\')
     $currentUserPath = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -382,6 +475,24 @@ function Invoke-InstallerSelfTests {
         if (-not $nonZeroRejected) {
             throw "Self-test failed: non-zero native process exit codes must fail."
         }
+
+        $safeInstallPath = Test-SafeInstallDirectory -Path (Join-Path $testRoot "safe-install")
+        if ($safeInstallPath -ne [IO.Path]::GetFullPath((Join-Path $testRoot "safe-install"))) {
+            throw "Self-test failed: safe install path normalization."
+        }
+        $rootPathRejected = $false
+        try { $null = Test-SafeInstallDirectory -Path ([IO.Path]::GetPathRoot($testRoot)) } catch { $rootPathRejected = $true }
+        if (-not $rootPathRejected) { throw "Self-test failed: filesystem root install paths must be rejected." }
+
+        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+        $validArchive = Join-Path $testRoot "valid.zip"
+        $validZip = [System.IO.Compression.ZipFile]::Open($validArchive, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            $entry = $validZip.CreateEntry("discord-api-trace/pyproject.toml")
+            $writer = New-Object IO.StreamWriter($entry.Open())
+            try { $writer.Write("test project metadata") } finally { $writer.Dispose() }
+        } finally { $validZip.Dispose() }
+        Assert-ReleaseArchive -ArchivePath $validArchive
 
         $originalPath = $env:Path
         try {
@@ -520,6 +631,7 @@ function Start-DesktopApp {
 function Install-DiscordApiTrace {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $ProgressPreference = "SilentlyContinue"
+    $script:InstallDir = Test-SafeInstallDirectory -Path $script:InstallDir
 
     $tagName = Resolve-ReleaseTag
     $python = Ensure-Python
@@ -541,16 +653,17 @@ function Install-DiscordApiTrace {
         New-Item -ItemType Directory -Force -Path $script:TempRoot | Out-Null
 
         Write-Step "Downloading release SHA-256 manifest ..."
-        Invoke-WebRequest -UseBasicParsing -Uri "$assetBase/SHA256SUMS" -OutFile $sumsPath -TimeoutSec 120 -ErrorAction Stop
+        Invoke-DownloadWithRetry -Uri "$assetBase/SHA256SUMS" -OutFile $sumsPath -TimeoutSec 120
         $expectedHash = Get-ExpectedHash -ManifestPath $sumsPath -AssetName $script:ArchiveName
 
         Write-Step "Downloading release archive ..."
-        Invoke-WebRequest -UseBasicParsing -Uri "$assetBase/$($script:ArchiveName)" -OutFile $archivePath -TimeoutSec 180 -ErrorAction Stop
+        Invoke-DownloadWithRetry -Uri "$assetBase/$($script:ArchiveName)" -OutFile $archivePath -TimeoutSec 180
         $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archivePath).Hash.ToLowerInvariant()
         if ($actualHash -ne $expectedHash) {
             throw "SHA-256 verification failed. Expected $expectedHash, received $actualHash. Nothing was installed."
         }
         Write-Ok "SHA-256 verified ($($actualHash.Substring(0, 16))...)"
+        Assert-ReleaseArchive -ArchivePath $archivePath
 
         Write-Step "Extracting release to a temporary directory ..."
         Expand-Archive -LiteralPath $archivePath -DestinationPath $extractPath -Force
@@ -559,7 +672,108 @@ function Install-DiscordApiTrace {
         if (-not (Test-Path -LiteralPath $sourceProjectFile -PathType Leaf)) {
             throw "The release archive does not have the expected project structure (pyproject.toml is missing)."
         }
+        $versionFile = Join-Path $sourceRoot "VERSION"
+        if (-not (Test-Path -LiteralPath $versionFile -PathType Leaf)) { throw "The release archive is missing its VERSION file." }
+        $archiveVersion = [IO.File]::ReadAllText($versionFile).Trim()
+        if ($archiveVersion -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?
+        foreach ($item in Get-ChildItem -LiteralPath $sourceRoot -Force) {
+            if ($item.Name -in @(".git", ".venv", "node_modules", "data", "__pycache__")) {
+                continue
+            }
+            Copy-Item -LiteralPath $item.FullName -Destination $script:InstallDir -Recurse -Force
+        }
 
+        $projectFile = Join-Path $script:InstallDir "pyproject.toml"
+        if (-not (Test-Path -LiteralPath $projectFile -PathType Leaf)) {
+            throw "Project files were not copied correctly: $projectFile is missing."
+        }
+
+        Write-Step "Creating or refreshing the Python virtual environment ..."
+        $venvPath = Join-Path $script:InstallDir ".venv"
+        $pythonArgs = @($python.Args) + @("-m", "venv", $venvPath)
+        Invoke-LoggedCommand -FilePath $python.Exe -ArgumentList $pythonArgs -FailureMessage "Python could not create the virtual environment"
+
+        $venvPython = Join-Path $venvPath "Scripts\python.exe"
+        if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) {
+            throw "The virtual environment Python executable was not created: $venvPython"
+        }
+
+        # pip resolves editable relative paths from the current working directory.
+        # Always run pip from the installed project root, not the caller's directory.
+        Push-Location -LiteralPath $script:InstallDir
+        try {
+            if (-not (Test-Path -LiteralPath ".\pyproject.toml" -PathType Leaf)) {
+                throw "The installer entered '$((Get-Location).Path)', but pyproject.toml is missing there."
+            }
+
+            Write-Step "Installing the Python monitor ..."
+            Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-m", "pip", "install", "--disable-pip-version-check", "--upgrade", "pip") -FailureMessage "Could not upgrade pip in the project virtual environment"
+
+            Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-m", "pip", "install", "--disable-pip-version-check", "--upgrade", ".[quic]") -FailureMessage "Could not install the Python monitor and optional QUIC networking stack from $script:InstallDir"
+
+            Write-Step "Verifying the monitor CLI ..."
+            Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-m", "discord_api_trace", "--version") -FailureMessage "The Python package installed but its CLI verification failed"
+
+            Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-c", "import discord_api_trace, httpx, rich, truststore, websockets; print('Python runtime dependencies verified.')") -FailureMessage "The monitor runtime dependencies could not be imported"
+            Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-c", "from pathlib import Path; import discord_api_trace.gui as gui; assert (Path(gui.__file__).parent / 'web' / 'index.html').is_file(); print('Cross-platform web dashboard assets verified.')") -FailureMessage "The cross-platform dashboard assets were not installed correctly."
+            $windowedPython = Join-Path $venvPath "Scripts\pythonw.exe"
+            if (-not (Test-Path -LiteralPath $windowedPython -PathType Leaf)) {
+                throw "The windowed Python launcher is missing: $windowedPython"
+            }
+        } finally {
+            Pop-Location
+        }
+
+        $launcher = Join-Path $script:InstallDir "discord-api-trace.cmd"
+        @'
+@echo off
+setlocal
+cd /d "%~dp0"
+"%~dp0.venv\Scripts\python.exe" -m discord_api_trace %*
+exit /b %ERRORLEVEL%
+'@ | Set-Content -LiteralPath $launcher -Encoding ASCII
+
+        Add-InstallDirectoryToPath
+
+        Write-Ok "Installed to $script:InstallDir"
+        Write-Ok "Desktop dashboard, network diagnostics and QUIC support are ready"
+        Write-Host ""
+        Write-Host "  Discord API Trace is available from the Desktop and Start Menu." -ForegroundColor Cyan
+        Write-Host "  The main dashboard opens automatically after installation." -ForegroundColor White
+        Write-Host "  Data: $env:LOCALAPPDATA\discord-api-trace" -ForegroundColor DarkGray
+        Write-Host "  Log:  $script:LogPath" -ForegroundColor DarkGray
+        Write-Log -Level INFO -Message "Installation completed successfully"
+        Start-DesktopApp
+    } finally {
+        if ($script:TempRoot -and (Test-Path -LiteralPath $script:TempRoot)) {
+            Remove-Item -LiteralPath $script:TempRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        $script:TempRoot = $null
+    }
+}
+
+try {
+    Write-Log -Level INFO -Message "Installer started"
+    Write-Log -Level INFO -Message "Install directory: $script:InstallDir"
+
+    if ($SelfTest) {
+        Invoke-InstallerSelfTests
+    } else {
+        Install-DiscordApiTrace
+    }
+
+    # Self-tests intentionally execute a failing native process. Restore a
+    # successful script exit status after all checks and installation steps pass.
+    $global:LASTEXITCODE = 0
+} catch {
+    Write-Bad $_.Exception.GetBaseException().Message
+    Write-Log -Level ERROR -Message ("Installer failed: " + $_.Exception.ToString())
+    throw
+}
+ -or "v$archiveVersion" -ne $tagName) {
+            throw "Release tag $tagName does not match the archive version '$archiveVersion'."
+        }
+        Stop-ExistingStartupTask
         New-Item -ItemType Directory -Force -Path $script:InstallDir | Out-Null
         foreach ($item in Get-ChildItem -LiteralPath $sourceRoot -Force) {
             if ($item.Name -in @(".git", ".venv", "node_modules", "data", "__pycache__")) {

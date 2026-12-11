@@ -72,11 +72,21 @@ run_self_tests() {
     expected="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     actual="$(sha256_file "$temp_dir/checksum-input.txt")" \
         || die "No supported SHA-256 utility is available."
-    rm -rf "$temp_dir"
-
     [[ "$actual" == "$expected" ]] || die "SHA-256 helper self-test failed."
+    printf '%s  %s\n%s *%s\n' "$expected" "discord-api-trace.zip" "$expected" "discord-api-trace.zip" > "$temp_dir/SHA256SUMS"
+    parsed="$(expected_sha256 "$temp_dir/SHA256SUMS" "discord-api-trace.zip")" \
+        || die "Checksum manifest parser self-test failed."
+    [[ "$parsed" == "$expected" ]] || die "Checksum manifest parser returned the wrong hash."
+    printf '%064d  %s\n' 0 "discord-api-trace.zip" >> "$temp_dir/SHA256SUMS"
+    if expected_sha256 "$temp_dir/SHA256SUMS" "discord-api-trace.zip" >/dev/null 2>&1; then
+        die "Conflicting checksum entries were not rejected."
+    fi
+    [[ "$(xml_escape 'A&B<test>')" == 'A&amp;B&lt;test&gt;' ]] || die "XML escaping self-test failed."
+    [[ "$(systemd_quote '/tmp/100% test')" == '"/tmp/100%% test"' ]] || die "systemd path escaping self-test failed."
+    [[ "$(absolute_path "/")" == "/" ]] || die "Filesystem root normalization self-test failed."
     [[ "$RELEASE_BASE" == "https://github.com/flashhez777/discord-api-trace/releases/latest/download" ]] \
         || die "Release URL self-test failed."
+    rm -rf "$temp_dir"
     log "self-test passed (no downloads or system changes)."
 }
 
@@ -113,11 +123,106 @@ parse_arguments() {
 }
 
 absolute_path() {
-    local path="$1"
-    case "$path" in
-        /*) printf '%s\n' "$path" ;;
-        *) printf '%s/%s\n' "$PWD" "$path" ;;
-    esac
+    local path="$1" parent name
+    case "$path" in /*) ;; *) path="$PWD/$path" ;; esac
+    if [[ "$path" == "/" ]]; then printf '/\n'; return 0; fi
+    if [[ -d "$path" ]]; then (cd -P "$path" && pwd -P); return $?; fi
+    path="${path%/}"
+    name="$(basename "$path")"
+    parent="$(dirname "$path")"
+    [[ "$name" != "." && "$name" != ".." && -n "$name" ]] || return 1
+    mkdir -p "$parent" || return 1
+    parent="$(cd -P "$parent" && pwd -P)" || return 1
+    printf '%s/%s\n' "$parent" "$name"
+}
+
+validate_install_paths() {
+    [[ "$INSTALL_DIR" != "/" && "$BIN_DIR" != "/" ]] || die "Filesystem root cannot be used as an install or binary directory."
+    [[ "$INSTALL_DIR" != "$HOME" ]] || die "The install directory cannot be HOME itself."
+    [[ "$BIN_DIR" != "$INSTALL_DIR" ]] || die "The CLI bin directory must be separate from the application install directory."
+    case "$BIN_DIR/" in "$INSTALL_DIR/"*) die "The CLI bin directory cannot be inside the application install directory." ;; esac
+    case "$INSTALL_DIR/" in "$BIN_DIR/"*) die "The application install directory cannot be inside the CLI bin directory." ;; esac
+    if [[ -e "$INSTALL_DIR" && ! -d "$INSTALL_DIR" ]]; then die "The install path exists but is not a directory: $INSTALL_DIR"; fi
+    if [[ -d "$INSTALL_DIR" && ! -f "$INSTALL_DIR/pyproject.toml" ]]; then
+        local entry
+        for entry in "$INSTALL_DIR"/* "$INSTALL_DIR"/.[!.]* "$INSTALL_DIR"/..?*; do
+            if [[ -e "$entry" || -L "$entry" ]]; then die "Refusing to overwrite an unrelated non-empty directory: $INSTALL_DIR"; fi
+        done
+    fi
+    if [[ -e "$BIN_DIR" && ! -d "$BIN_DIR" ]]; then die "The CLI bin path exists but is not a directory: $BIN_DIR"; fi
+    mkdir -p "$BIN_DIR" || die "Could not create the CLI bin directory: $BIN_DIR"
+    [[ -w "$BIN_DIR" ]] || die "The CLI bin directory is not writable: $BIN_DIR"
+    [[ -w "$(dirname "$INSTALL_DIR")" ]] || die "The install parent directory is not writable: $(dirname "$INSTALL_DIR")"
+}
+
+expected_sha256() {
+    local manifest="$1" filename="$2"
+    awk -v file="$filename" '
+        NF >= 2 {
+            name = $2
+            sub(/^\*/, "", name)
+            if (name != file) next
+            hash = tolower($1)
+            if (length(hash) != 64 || hash ~ /[^0-9a-f]/) { invalid = 1; next }
+            if (count > 0 && hash != found) conflict = 1
+            found = hash; count++
+        }
+        END {
+            if (invalid) exit 2
+            if (count == 0) exit 1
+            if (conflict) exit 3
+            print found
+        }
+    ' "$manifest"
+}
+
+validate_archive_entries() {
+    local archive="$1"
+    unzip -Z1 "$archive" | awk '
+        {
+            name = $0
+            if (index(name, "discord-api-trace/") != 1) bad = 1
+            if (substr(name, 1, 1) == "/" || name ~ /^[A-Za-z]:/) bad = 1
+            count = split(name, parts, "/")
+            for (i = 1; i <= count; i++) if (parts[i] == "." || parts[i] == "..") bad = 1
+            if (name == "discord-api-trace/pyproject.toml") found = 1
+        }
+        END { if (bad || !found) exit 1 }
+    '
+}
+
+systemd_quote() {
+    local value="$1"
+    value="${value//\\/\\\\}"
+    value="${value//\"/\\\"}"
+    value="${value//%/%%}"
+    value="${value//\$/\$\$}"
+    printf '"%s"' "$value"
+}
+
+xml_escape() {
+    printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&apos;/g"
+}
+
+shell_quote() {
+    local value="$1"
+    value="${value//\'/\'\\\'\'}"
+    printf "'%s'" "$value"
+}
+
+desktop_exec_quote() {
+    local value="$1"
+    value="${value//%/%%}"
+    value="${value//\\/\\\\}"
+    value="${value//\"/\\\"}"
+    printf '"%s"' "$value"
+}
+
+desktop_field_escape() {
+    local value="$1"
+    value="${value//\\/\\\\}"
+    value="${value// /\\s}"
+    printf '%s' "$value"
 }
 
 download_file() {
@@ -126,13 +231,14 @@ download_file() {
 
     if command -v curl >/dev/null 2>&1; then
         curl --fail --location --silent --show-error \
-            --retry 3 --connect-timeout 15 --max-time 300 \
+            --retry 4 --retry-connrefused --connect-timeout 15 --max-time 300 \
             --output "$destination" "$url"
     elif command -v wget >/dev/null 2>&1; then
-        wget --quiet --tries=3 --timeout=30 --output-document="$destination" "$url"
+        wget --quiet --tries=4 --waitretry=2 --timeout=30 --read-timeout=30 --output-document="$destination" "$url"
     else
         die "Install curl or wget, then run this installer again."
     fi
+    [[ -s "$destination" ]] || die "The download from $url completed with an empty file."
 }
 
 find_python() {
@@ -157,7 +263,7 @@ create_desktop_shortcut() {
         local app_bundle="$HOME/Applications/Discord API Trace.app"
         mkdir -p "$app_bundle/Contents/MacOS" "$app_bundle/Contents/Resources"
         cp "$icon_path" "$app_bundle/Contents/Resources/discord-api-trace.svg"
-        cat > "$app_bundle/Contents/Info.plist" <<'PLIST'
+        cat > "$app_bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -165,8 +271,8 @@ create_desktop_shortcut() {
   <key>CFBundleName</key><string>Discord API Trace</string>
   <key>CFBundleDisplayName</key><string>Discord API Trace</string>
   <key>CFBundleIdentifier</key><string>com.flashhez777.discord-api-trace</string>
-  <key>CFBundleVersion</key><string>0.11.1</string>
-  <key>CFBundleShortVersionString</key><string>0.11.1</string>
+  <key>CFBundleVersion</key><string>$(xml_escape "$APP_VERSION")</string>
+  <key>CFBundleShortVersionString</key><string>$(xml_escape "$APP_VERSION")</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleExecutable</key><string>DiscordAPITrace</string>
   <key>LSUIElement</key><true/>
@@ -175,7 +281,7 @@ create_desktop_shortcut() {
 PLIST
         cat > "$app_bundle/Contents/MacOS/DiscordAPITrace" <<LAUNCH
 #!/bin/sh
-exec "$gui_path"
+exec $(shell_quote "$gui_path") "\$@"
 LAUNCH
         chmod 755 "$app_bundle/Contents/MacOS/DiscordAPITrace"
         log "Created macOS app launcher: $app_bundle"
@@ -184,13 +290,16 @@ LAUNCH
 
     local applications="$HOME/.local/share/applications"
     mkdir -p "$applications"
+    local desktop_exec desktop_icon
+    desktop_exec="$(desktop_exec_quote "$gui_path")"
+    desktop_icon="$(desktop_field_escape "$icon_path")"
     cat > "$applications/discord-api-trace.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Discord API Trace
 Comment=Discord service health and cross-platform network diagnostics
-Exec="$gui_path"
-Icon=$icon_path
+Exec=$desktop_exec
+Icon=$desktop_icon
 Terminal=false
 Categories=Network;Utility;Development;
 StartupNotify=true
@@ -216,8 +325,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory="$INSTALL_DIR"
-ExecStart="$gui_path"
+WorkingDirectory=$(systemd_quote "$INSTALL_DIR")
+ExecStart=$(systemd_quote "$gui_path")
 Restart=on-failure
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1
@@ -230,7 +339,7 @@ UNIT
                 SERVICE_KIND="systemd"
                 log "Enabled persistent systemd user service with automatic crash restart."
                 if command -v loginctl >/dev/null 2>&1; then
-                    if loginctl enable-linger "$USER" >/dev/null 2>&1; then
+                    if loginctl enable-linger "${USER:-$(id -un)}" >/dev/null 2>&1; then
                         log "Enabled user lingering so the user service can continue after logout."
                     else
                         log "User lingering could not be enabled without additional permissions; service lifetime may follow the login session."
@@ -266,13 +375,13 @@ DESKTOP
 <dict>
   <key>Label</key><string>com.flashhez777.discord-api-trace</string>
   <key>ProgramArguments</key>
-  <array><string>$gui_path</string></array>
-  <key>WorkingDirectory</key><string>$INSTALL_DIR</string>
+  <array><string>$(xml_escape "$gui_path")</string></array>
+  <key>WorkingDirectory</key><string>$(xml_escape "$INSTALL_DIR")</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ThrottleInterval</key><integer>10</integer>
-  <key>StandardOutPath</key><string>$INSTALL_DIR/logs/agent-stdout.log</string>
-  <key>StandardErrorPath</key><string>$INSTALL_DIR/logs/agent-stderr.log</string>
+  <key>StandardOutPath</key><string>$(xml_escape "$INSTALL_DIR/logs/agent-stdout.log")</string>
+  <key>StandardErrorPath</key><string>$(xml_escape "$INSTALL_DIR/logs/agent-stderr.log")</string>
 </dict>
 </plist>
 PLIST
@@ -326,9 +435,21 @@ launch_desktop_dashboard() {
     return 1
 }
 
+stop_existing_service() {
+    local os_name="$1"
+    if [[ "$os_name" == "Linux" ]]; then
+        if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet discord-api-trace.service; then
+            systemctl --user stop discord-api-trace.service \
+                || die "Could not stop the running Discord API Trace service before updating."
+        fi
+    elif [[ "$os_name" == "Darwin" ]] && command -v launchctl >/dev/null 2>&1; then
+        launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.flashhez777.discord-api-trace.plist" >/dev/null 2>&1 || true
+    fi
+}
+
 install_application() {
     local os_name archive manifest expected_hash actual_hash
-    local extract_root project_root python_command venv_dir cli_path command_path
+    local extract_root project_root python_command venv_dir cli_path command_path gui_link
     local gui_path icon_path
 
     os_name="$(uname -s 2>/dev/null || printf 'unknown')"
@@ -348,8 +469,9 @@ install_application() {
         die "A SHA-256 utility (sha256sum or shasum) is required."
     fi
 
-    INSTALL_DIR="$(absolute_path "$INSTALL_DIR")"
-    BIN_DIR="$(absolute_path "$BIN_DIR")"
+    INSTALL_DIR="$(absolute_path "$INSTALL_DIR")" || die "Could not resolve install directory."
+    BIN_DIR="$(absolute_path "$BIN_DIR")" || die "Could not resolve CLI bin directory."
+    validate_install_paths
     TEMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/discord-api-trace-install.XXXXXX")" \
         || die "Could not create a temporary installation directory."
 
@@ -363,9 +485,9 @@ install_application() {
     download_file "$CHECKSUM_URL" "$manifest" \
         || die "Could not download the release SHA-256 manifest."
 
-    expected_hash="$(awk '$2 == "discord-api-trace.zip" { print tolower($1); exit }' "$manifest")"
+    expected_hash="$(expected_sha256 "$manifest" "discord-api-trace.zip")"
     [[ "$expected_hash" =~ ^[[:xdigit:]]{64}$ ]] \
-        || die "The release manifest does not contain a valid archive checksum."
+        || die "The release manifest is missing the archive checksum or contains invalid/conflicting checksums."
     actual_hash="$(sha256_file "$archive")" \
         || die "Could not calculate the downloaded archive checksum."
     if [[ "$actual_hash" != "$expected_hash" ]]; then
@@ -374,13 +496,19 @@ install_application() {
     log "Release archive SHA-256 verified."
 
     unzip -tq "$archive" >/dev/null || die "The release ZIP failed its integrity check."
+    validate_archive_entries "$archive" || die "The release ZIP contains an unexpected root, unsafe path, or missing project metadata."
     mkdir -p "$extract_root"
     unzip -q "$archive" -d "$extract_root"
     project_root="$extract_root/discord-api-trace"
-    [[ -f "$project_root/pyproject.toml" ]] \
-        || die "The release archive does not contain the expected project files."
+    [[ -f "$project_root/pyproject.toml" && -f "$project_root/VERSION" ]] \
+        || die "The release archive does not contain the expected project metadata."
+
+    APP_VERSION="$(tr -d '[:space:]' < "$project_root/VERSION")"
+    [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]] \
+        || die "The release archive contains an invalid VERSION value: $APP_VERSION"
 
     python_command="$(find_python)"
+    stop_existing_service "$os_name"
     mkdir -p "$INSTALL_DIR"
     cp -R "$project_root/." "$INSTALL_DIR/"
 
@@ -388,8 +516,8 @@ install_application() {
     log "Creating the isolated Python environment."
     "$python_command" -m venv "$venv_dir" \
         || die "Could not create the Python virtual environment."
-    "$venv_dir/bin/python" -m pip install --disable-pip-version-check --upgrade pip
-    "$venv_dir/bin/python" -m pip install --disable-pip-version-check --upgrade "$INSTALL_DIR[quic]"
+    "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade pip
+    "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade "$INSTALL_DIR[quic]"
 
     cli_path="$venv_dir/bin/discord-api-trace"
     [[ -x "$cli_path" ]] || die "The CLI executable was not created by pip."
@@ -402,11 +530,19 @@ install_application() {
 
     mkdir -p "$BIN_DIR"
     command_path="$BIN_DIR/discord-api-trace"
+    gui_link="$BIN_DIR/discord-api-trace-gui"
     if [[ -e "$command_path" && ! -L "$command_path" ]]; then
         die "Refusing to overwrite an existing non-symlink: $command_path"
     fi
-    ln -sfn "$cli_path" "$command_path"
-    ln -sfn "$gui_path" "$BIN_DIR/discord-api-trace-gui"
+    if [[ -e "$gui_link" && ! -L "$gui_link" ]]; then
+        die "Refusing to overwrite an existing non-symlink: $gui_link"
+    fi
+    local cli_tmp="$command_path.tmp.$" gui_tmp="$gui_link.tmp.$"
+    rm -f "$cli_tmp" "$gui_tmp"
+    ln -s "$cli_path" "$cli_tmp" && mv -f "$cli_tmp" "$command_path" \
+        || die "Could not create CLI launcher symlink: $command_path"
+    ln -s "$gui_path" "$gui_tmp" && mv -f "$gui_tmp" "$gui_link" \
+        || die "Could not create dashboard launcher symlink: $gui_link"
 
     icon_path="$INSTALL_DIR/discord_api_trace/web/icons/icon.svg"
     [[ -f "$icon_path" ]] || die "The dashboard app icon was not installed."
