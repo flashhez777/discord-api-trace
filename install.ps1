@@ -561,7 +561,11 @@ function Install-DiscordApiTrace {
             Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-m", "discord_api_trace", "--version") -FailureMessage "The Python package installed but its CLI verification failed"
 
             Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-c", "import discord_api_trace, httpx, rich, websockets; print('Python runtime dependencies verified.')") -FailureMessage "The monitor runtime dependencies could not be imported"
-            Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-c", "import tkinter; import discord_api_trace.gui; print('Desktop UI runtime verified.')") -FailureMessage "Tkinter is required for the desktop dashboard. Repair or reinstall Python with Tcl/Tk support."
+            Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-c", "from pathlib import Path; import discord_api_trace.gui as gui; assert (Path(gui.__file__).parent / 'web' / 'index.html').is_file(); print('Cross-platform web dashboard assets verified.')") -FailureMessage "The cross-platform dashboard assets were not installed correctly."
+            $windowedPython = Join-Path $venvPath "Scripts\pythonw.exe"
+            if (-not (Test-Path -LiteralPath $windowedPython -PathType Leaf)) {
+                throw "The windowed Python launcher is missing: $windowedPython"
+            }
         } finally {
             Pop-Location
         }
