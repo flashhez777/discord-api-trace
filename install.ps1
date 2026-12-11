@@ -343,7 +343,8 @@ function Invoke-DownloadWithRetry {
 
 function Assert-ReleaseArchive {
     param([Parameter(Mandatory = $true)][string]$ArchivePath)
-    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+    Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop
+    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
     $archive = [System.IO.Compression.ZipFile]::OpenRead($ArchivePath)
     try {
         $hasProjectFile = $false
@@ -500,7 +501,8 @@ function Invoke-InstallerSelfTests {
         try { $null = Test-SafeInstallDirectory -Path ([IO.Path]::GetPathRoot($testRoot)) } catch { $rootPathRejected = $true }
         if (-not $rootPathRejected) { throw "Self-test failed: filesystem root install paths must be rejected." }
 
-        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+        Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop
+        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
         $validArchive = Join-Path $testRoot "valid.zip"
         $validZip = [System.IO.Compression.ZipFile]::Open($validArchive, [System.IO.Compression.ZipArchiveMode]::Create)
         try {
