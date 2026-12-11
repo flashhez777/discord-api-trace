@@ -378,6 +378,15 @@ def test_dashboard_http11_keepalive_gzip_and_etag_revalidation(tmp_path):
         assert second.status == 304
         assert second.getheader("ETag") == etag
         assert second.read() == b""
+
+        # Revalidate the versioned app bundle so HTTP caches cannot hold an
+        # older script after the service worker cache namespace is upgraded.
+        connection.request("GET", "/app.js")
+        script = connection.getresponse()
+        assert script.status == 200
+        assert script.getheader("Cache-Control") == "no-cache"
+        assert script.getheader("ETag")
+        script.read()
     finally:
         connection.close()
         server.shutdown()

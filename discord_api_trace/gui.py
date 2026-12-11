@@ -492,7 +492,7 @@ def make_server(
                 content_type = "application/manifest+json"
             if target.suffix == ".js":
                 content_type = "text/javascript"
-            cache = "no-cache" if target.name in {"index.html", "sw.js", "manifest.webmanifest"} else "public, max-age=3600"
+            cache = "no-cache" if target.name in {"index.html", "app.js", "sw.js", "manifest.webmanifest"} else "public, max-age=3600"
             try:
                 stat = target.stat()
                 body, etag = _read_dashboard_asset(str(target), stat.st_mtime_ns, stat.st_size)

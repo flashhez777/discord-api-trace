@@ -1187,12 +1187,17 @@ def test_proxy_configuration_summary_reports_redacted_http_and_websocket_routes(
         "getproxies",
         lambda: {"https": "http://system-user:system-secret@system-proxy.example:8080"},
     )
-    monkeypatch.setenv("HTTPS_PROXY", "http://env-user:env-secret@proxy.example:8080")
-    monkeypatch.setenv("WSS_PROXY", "socks5h://ws-user:ws-secret@ws-proxy.example:1080")
+    # Clear all spellings before setting values: Windows environment keys
+    # are case-insensitive, so deleting a lowercase alias after setenv would
+    # also delete its uppercase counterpart.
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.delenv("https_proxy", raising=False)
+    monkeypatch.delenv("WSS_PROXY", raising=False)
+    monkeypatch.delenv("wss_proxy", raising=False)
     monkeypatch.delenv("ALL_PROXY", raising=False)
     monkeypatch.delenv("all_proxy", raising=False)
-    monkeypatch.delenv("https_proxy", raising=False)
-    monkeypatch.delenv("wss_proxy", raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://env-user:env-secret@proxy.example:8080")
+    monkeypatch.setenv("WSS_PROXY", "socks5h://ws-user:ws-secret@ws-proxy.example:1080")
 
     result = telemetry.proxy_configuration_summary()
 
