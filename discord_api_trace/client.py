@@ -14,9 +14,8 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import __version__
-from .tls import create_verified_ssl_context
 from .dns import is_dns_resolution_error, is_retryable_dns_error
-from .tls import is_certificate_verification_error
+from .tls import create_verified_ssl_context, is_certificate_verification_error
 from .models import FetchResult
 
 logger = logging.getLogger("discord_api_trace.http")
