@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "discord-api-trace"
-version = "0.8.0"
-description = "Advanced Discord network diagnostics across DNS, TCP, UDP, TLS, HTTPS, WebSocket, DNS-over-QUIC and HTTP/3."
+version = "0.9.0"
+description = "Advanced Discord network diagnostics across Happy Eyeballs, route tracing, DNS, TCP, UDP, TLS, HTTP/1.1–3, WebSocket and QUIC."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
