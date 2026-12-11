@@ -4,7 +4,7 @@ Discord API Trace keeps TLS hostname checking and certificate validation enabled
 
 ## TLS: `CERTIFICATE_VERIFY_FAILED` / self-signed certificate in chain
 
-The telemetry HTTP client and Gateway WebSocket now validate using the native operating-system CA store through Truststore:
+All application HTTPX clients (live telemetry, diagnostics, API catalog, GitHub source fetching, GitHub authorization and agent uploads), the direct TLS/DoT probes, and the Discord Gateway WebSocket now share a verified TLS context backed by the native operating-system CA store through Truststore:
 
 - Windows: Windows CryptoAPI certificate stores.
 - macOS: the macOS Security certificate store.
@@ -17,7 +17,7 @@ If the error remains, the presented certificate chain is not trusted by the oper
 1. Open the failing Discord URL in a normal browser on the same machine and inspect the certificate issuer.
 2. Obtain the issuing **root CA certificate** and its fingerprint from the network/security administrator or the security product's official documentation.
 3. Verify that fingerprint through an independent trusted channel before installing it.
-4. Install only that approved root CA in the appropriate system Trusted Root CA store, or provide an approved PEM CA bundle through `SSL_CERT_FILE` or the application-specific `DISCORD_API_TRACE_CA_FILE`. An optional OpenSSL-hashed CA directory can be configured with `SSL_CERT_DIR`. These locations are added to the native OS store; they do not replace certificate validation.
+4. Install only that approved root CA in the appropriate system Trusted Root CA store, or provide an approved PEM CA bundle through `SSL_CERT_FILE` or the application-specific `DISCORD_API_TRACE_CA_FILE`. An optional OpenSSL-hashed CA directory can be configured with `SSL_CERT_DIR`. These locations are loaded into each application's verified TLS context alongside native OS roots; they are not imported into the machine-wide store and never replace certificate validation.
 5. Restart Discord API Trace and run `discord-api-trace doctor --json`. Its `tls` section confirms which configured CA sources exist without exposing their local paths, then run a fresh telemetry sample.
 
 Do not import an unknown certificate, do not install a server/leaf certificate as a root, and do not set `verify=False` or disable certificate checks.
@@ -30,7 +30,7 @@ $env:DISCORD_API_TRACE_CA_FILE = 'C:\Path\To\Approved-Network-Root-CA.pem'
 & 'C:\Path\To\discord-api-trace.cmd' trace
 ```
 
-For a persistent setting, configure `DISCORD_API_TRACE_CA_FILE` or `SSL_CERT_FILE` in the user's environment and restart the application/service so the background process inherits the updated setting. The variable must point to a PEM-encoded CA certificate or CA bundle, not a private key or an arbitrary HTTPS server certificate. `DISCORD_API_TRACE_CA_FILE` is application-specific; `SSL_CERT_FILE` and `SSL_CERT_DIR` retain their standard Python/OpenSSL meanings. Multiple configured CA sources are loaded additively alongside the system trust store.
+For a persistent setting, configure `DISCORD_API_TRACE_CA_FILE` or `SSL_CERT_FILE` in the user's environment and restart the application/service so the background process inherits the updated setting. The variable must point to a PEM-encoded CA certificate or CA bundle, not a private key or an arbitrary HTTPS server certificate. `DISCORD_API_TRACE_CA_FILE` is application-specific; `SSL_CERT_FILE` and `SSL_CERT_DIR` retain their standard Python/OpenSSL meanings. Multiple configured CA files/directories are loaded additively alongside the system trust store. The optional aioquic QUIC probes use certifi's public CA bundle as their baseline and append the same approved custom CA file/directory; they still require certificate-chain and hostname validation.
 
 ## DNS: `[Errno 11001] getaddrinfo failed`
 
@@ -51,10 +51,11 @@ A DNS failure and a TLS certificate failure can occur together, but they are sep
 
 ## What the fix changes
 
-- Uses the native system trust store for HTTP and Gateway WebSocket TLS.
+- Uses the native system trust store for HTTPX, direct TLS/DoT, and Gateway WebSocket TLS across the application.
 - Preserves mandatory hostname and certificate validation; certificate-verification errors are never retried as if they were transient network errors.
 - Adds `SSL_CERT_FILE`, `SSL_CERT_DIR` and `DISCORD_API_TRACE_CA_FILE` as additional CA locations.
 - Reports missing or invalid additional CA paths before starting network operations.
 - Requests IPv4/IPv6 resolution with `AF_UNSPEC` and retries transient `getaddrinfo` failures with a bounded backoff.
 - Retries transient DNS errors surfaced by the WebSocket client as well as by the standalone resolver.
+- Uses certifi plus configured additional CA locations for the optional aioquic QUIC probes, without changing their mandatory certificate verification.
 - Preserves configured HTTP/HTTPS proxy handling and never exposes proxy credentials or private CA filesystem paths in the doctor summary.
