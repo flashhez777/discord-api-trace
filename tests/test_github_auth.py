@@ -112,7 +112,7 @@ def test_polling_honors_pending_slow_down_and_returns_bearer_token():
         )
 
     assert token == "ghu_example-token"
-    assert waits == [2.0, 7.0]
+    assert waits == [2.0, 2.0, 7.0]
 
 
 def test_polling_honors_http_429_retry():
