@@ -213,14 +213,16 @@ def test_community_status_surfaces_missing_star_permissions():
 
 
 
-def test_repository_owner_is_exempt_from_self_star_and_self_follow():
+def test_repository_owner_still_gets_star_checked_but_self_follow_is_exempt():
     calls = []
 
     def handler(request):
         calls.append(request.url.path)
         if request.url.path == "/user":
             return httpx.Response(200, json={"login": "FLASHHEZ777"})
-        raise AssertionError("The repository owner cannot star its own repository or follow itself")
+        if request.url.path == "/user/starred/flashhez777/discord-api-trace":
+            return httpx.Response(204)
+        raise AssertionError("The maintainer must not be queried as following themselves")
 
     with _client(handler) as client:
         status = check_community_status(client, "ghu_example-token")
@@ -228,7 +230,6 @@ def test_repository_owner_is_exempt_from_self_star_and_self_follow():
     assert status.login == "FLASHHEZ777"
     assert status.repository_starred is True
     assert status.maintainer_followed is True
-    assert status.repository_star_exempt is True
     assert status.maintainer_follow_exempt is True
     assert status.complete is True
-    assert calls == ["/user"]
+    assert calls == ["/user", "/user/starred/flashhez777/discord-api-trace"]
