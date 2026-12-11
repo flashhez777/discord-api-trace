@@ -38,6 +38,7 @@ def is_dns_resolution_error(exc: BaseException) -> bool:
             "name or service not known",
             "nodename nor servname provided",
             "wsa host not found",
+            "wsahost_not_found",
         )):
             return True
     return False
@@ -60,6 +61,7 @@ def is_retryable_dns_error(exc: BaseException) -> bool:
             or ("temporary failure" in message and "name resolution" in message)
             or "getaddrinfo failed" in message
             or "wsa host not found" in message
+            or "wsahost_not_found" in message
         ):
             return True
     return False
