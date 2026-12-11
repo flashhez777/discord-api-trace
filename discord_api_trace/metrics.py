@@ -137,6 +137,8 @@ def render_prometheus(state: dict[str, Any]) -> str:
             "# TYPE discord_api_trace_probe_tcp_packet_loss_percent gauge",
             "# HELP discord_api_trace_gateway_ping_rtt_ms Gateway WebSocket Ping/Pong round-trip in milliseconds.",
             "# TYPE discord_api_trace_gateway_ping_rtt_ms gauge",
+            "# HELP discord_api_trace_probe_retry_after_seconds Upstream-requested delay after an HTTP rate limit response.",
+            "# TYPE discord_api_trace_probe_retry_after_seconds gauge",
         ]
     )
     for probe in latest.get("probes", []):
@@ -170,6 +172,17 @@ def render_prometheus(state: dict[str, Any]) -> str:
         ping_rtt = probe.get("ping_rtt_ms")
         if isinstance(ping_rtt, (int, float)) and math.isfinite(float(ping_rtt)):
             lines.append(f"discord_api_trace_gateway_ping_rtt_ms {_number(ping_rtt)}")
+        retry_after = probe.get("retry_after_seconds")
+        if (
+            isinstance(retry_after, (int, float))
+            and not isinstance(retry_after, bool)
+            and math.isfinite(float(retry_after))
+            and retry_after >= 0
+        ):
+            lines.append(
+                f'discord_api_trace_probe_retry_after_seconds{{probe="{probe_id}"}} '
+                f'{_number(retry_after)}'
+            )
 
     status_page = latest.get("status_page") or {}
     indicator = str((status_page.get("status") or {}).get("indicator", "unknown"))

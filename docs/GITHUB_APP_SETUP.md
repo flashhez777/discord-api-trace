@@ -45,7 +45,7 @@ $clientId = "Iv23YOUR_GITHUB_APP_CLIENT_ID"
 $env:DISCORD_API_TRACE_GITHUB_CLIENT_ID = $clientId
 ```
 
-Open a new PowerShell window after setting the persistent user variable, or set the current session variable as shown above. When the installer launches the live-monitor window, it runs this GitHub check before `watch` if the Client ID is configured. If no Client ID is set, monitoring starts normally and you can run `discord-api-trace auth` later.
+Open a new PowerShell window after setting the persistent user variable, or set the current session variable as shown above. When the installer launches the live-monitor window, it runs this GitHub check before `watch` if the Client ID is configured. If no Client ID is set, monitoring starts normally and you can run `discord-api-trace auth` later. The Linux/macOS `install.sh` installer follows the same behavior in the terminal it opens.
 
 For Linux and macOS, add this to your shell profile:
 

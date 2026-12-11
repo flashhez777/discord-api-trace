@@ -1,6 +1,6 @@
 # Discord API research notes
 
-**Monitoring architecture update:** 10 December 2026  
+**Monitoring architecture update:** 11 December 2026  
 **Scope:** Public Discord Developer Platform API, Gateway, interactions, OAuth2, permissions, and source-monitoring strategy.
 
 This document is a technical research index, not a promise that Discord's API behavior remains unchanged. Discord's live official documentation and changelog should be checked before shipping API-facing changes.
@@ -12,7 +12,7 @@ This document is a technical research index, not a promise that Discord's API be
 3. Discord's `discord-api-spec` repository contains a standard OpenAPI file and a separate preview file. The repository warns that the public preview may change without notice and directs developers to follow the docs when they disagree.
 4. Wrapper libraries, community posts, and issue threads can help find edge cases but are not authoritative statements of platform behavior.
 
-## Publication scanner behavior retained in version 0.4.0
+## Current publication scanner behavior (v0.7.1)
 
 Discord API Trace performs read-only GET requests to public source material and stores compact local state.
 
@@ -23,7 +23,7 @@ Discord API Trace performs read-only GET requests to public source material and 
 - **Change classification:** Added, removed, or changed definitions are emitted as events. Removed routes and selected reusable components receive a `potentially-breaking` review priority; added definitions are `new-surface`; other modifications are `review`. These labels are heuristics, not formal semantic-versioning or compatibility guarantees.
 - **State:** Stores source validators, heads, fingerprints, health, and bounded event history. State schema v1, v2 and v3 migrate to v4 without discarding the previous changelog IDs, repository heads, validators, or event history.
 - **Logging:** Console diagnostics go to stderr. Structured JSON records are written to a rotating log file by default; HTTP retries, rate limits, source errors, and scan summaries are recorded.
-- **Installer:** PowerShell verifies the published SHA-256 checksum, installs Python 3.11+ into an isolated virtual environment, checks the installed CLI, and writes a timestamped installer log. Node.js/npm are development tooling only, not monitor runtime prerequisites.
+- **Installers:** Windows PowerShell and the Linux/macOS Bash installer verify the published ZIP SHA-256 manifest, create an isolated Python 3.11+ environment, install and validate the CLI, and can launch GitHub onboarding followed by the live monitor. Node.js/npm are development tooling only, not monitor runtime prerequisites.
 
 ### Publication scanner detection boundaries
 
@@ -31,28 +31,29 @@ The changelog/docs/OpenAPI scanner monitors public artifacts, not a complete Dis
 
 A history-gap warning is emitted when a saved documentation/spec commit head is outside the 100-commit fetch window. A source's validators and baseline advance only after that source fetch and parse succeeds.
 
-## Live telemetry behavior in version 0.4.0
+## Current live telemetry behavior (v0.7.1)
 
 Live telemetry is separate from the publication scanner:
 
 - **Web/API:** Checks Discord Web and the documented unauthenticated Get Gateway REST endpoint.
 - **Gateway:** Measures direct TCP/443 connection RTT to the returned Gateway host, times the WebSocket connect call separately from the Hello wait (opcode 10), validates the advertised heartbeat interval, measures one WebSocket Ping/Pong RTT, and closes without sending Identify.
-- **Documentation/CDN/media/invites:** Measures local HTTPS/DNS/TLS reachability for the public Discord sites and direct TCP/443 handshake RTT to the resolved service edge.
-- **Continuous ping:** Adds a `ping` command with a one-second default cadence, target selection (Gateway, REST host, Web, CDN, media proxy, invite edge, Statuspage, docs or all), optional finite count, JSON-lines output and rolling min/average/median/max/jitter/failed-sample statistics. The measurement is direct TCP connect RTT, not ICMP.
+- **Documentation/CDN/media/invites:** Measures local HTTPS/DNS/TLS reachability for the public Discord sites and direct TCP/443 handshake RTT to the resolved service edge. A dedicated CDN probe also requests the documented AVIF output at `cdn.discordapp.com/embed/avatars/0.avif` and verifies the returned `image/avif` content type.
+- **Continuous ping:** Provides true ICMP Echo measurements with a one-second default cadence, target selection (Gateway, REST host, Web, CDN, media proxy, invite edge, Statuspage, docs or all), optional finite count, JSON-lines output and rolling min/average/median/max/jitter/failed-sample statistics. Windows IPv4 uses the native IP Helper API; Windows IPv6 and Linux/macOS use the native ping utility. Auto mode uses clearly labelled direct TCP-connect RTT fallback when ICMP is unavailable or blocked; forced ICMP does not silently fall back.
 - **Statuspage:** Reads the public Statuspage summary endpoint and dynamically enumerates status components, groups, Voice-region children, active incidents and upcoming maintenance. It also polls the documented incidents and scheduled-maintenance history endpoints every five minutes to retain resolved incidents and completed maintenance.
 - **Change detection:** Detects local probe transitions, Statuspage rollup/component transitions, and new or updated incident/maintenance entries.
-- **Metrics:** Stores HTTP request latency, TTFB, body-download duration, direct TCP connect RTT and Gateway Ping/Pong RTT independently in rolling samples. Status reports p50/p95, packet-loss percentage and historical RTT. Prometheus exports the new network metrics.
+- **Multi-vantage:** Optional remote agents reuse the same ICMP-first/TCP-fallback probe engine and send HMAC-authenticated samples to a loopback-only collector behind an HTTPS reverse proxy. Per-agent keys are unique, timestamp/nonce replay protection is persistent, and SQLite retention is bounded. Agent-reported region labels are never presented as verified geolocation.
+- **Metrics:** Stores HTTP request latency, TTFB, body-download duration, direct TCP connect RTT and Gateway Ping/Pong RTT independently in rolling samples. Status reports p50/p95, packet-loss percentage and historical RTT. Prometheus exports local and remote-vantage metrics plus upstream rate-limit retry delays.
 - **State:** Schema v4 stores telemetry, history-feed baselines, Gateway cache and scanner state. Cross-process locking and merge-safe atomic writes prevent concurrent scanner/telemetry processes from clobbering each other's changes.
 
 ### Reliability and diagnostics
 
-HTTP response bodies are bounded by per-target byte caps. JSON payloads are parsed only when complete; truncated or malformed responses are marked degraded. HTTP 429 responses retain a rate-limited classification, Retry-After value and remaining quota header. Redirect metadata is reduced to status code and destination host to avoid persisting query strings or credentials.
+HTTP response bodies are bounded by per-target byte caps. JSON payloads are parsed only when complete; truncated or malformed responses are marked degraded. HTTP 429 responses retain a rate-limited classification, `Retry-After` seconds (falling back to the documented JSON `retry_after` field), and route bucket/scope/global/reset metadata including fractional `X-RateLimit-Reset-After` seconds. Redirect metadata is reduced to status code and destination host to avoid persisting query strings or credentials.
 
 The optional `doctor` command checks the local Python runtime, state read/write access, DNS and proxy configuration. It reports proxy schemes and bypass decisions only, never proxy URLs, usernames or passwords. JSON watch output is one compact object per sample on stdout, while operator notices remain on stderr. The sample interval is measured start-to-start rather than adding probe execution time to the configured interval.
 
 ### Worldwide telemetry boundary
 
-Voice-region states come from Discord's own public Statuspage. DNS, direct TCP/443 connect RTT, HTTP timings, TLS and Gateway WebSocket Ping/Pong RTT are measured from the machine running the monitor. ICMP Echo RTT is measured when Windows IP Helper is available. If it is unavailable or receives no reply, auto mode falls back to a separately labelled TCP connect handshake; Linux/macOS use TCP fallback in this release. TCP connect RTT is not an ICMP Echo measurement and does not include application/server processing time.
+Voice-region states come from Discord's own public Statuspage. DNS, direct TCP/443 connect RTT, HTTP timings, TLS and Gateway WebSocket Ping/Pong RTT are measured from the machine running the monitor. ICMP Echo RTT uses the native Windows IP Helper path for IPv4, the native ping utility for Windows IPv6 and Linux/macOS, and a separately labelled direct TCP-connect fallback in auto mode when ICMP is unavailable or blocked. TCP connect RTT is not an ICMP Echo measurement and does not include application/server processing time.
 
 A single PC cannot directly measure the latency of every Discord point of presence. The public Statuspage component list does not expose a probeable host per voice region. A live voice endpoint is returned only after a voice-state update and is tied to a voice session identifier and temporary server token; connecting to it requires the voice protocol's Identify handshake. This monitor does not claim per-region voice-server RTT. Independent multi-vantage edge RTT requires agents in remote locations; genuine voice-region RTT would require a separately designed authenticated voice-session probe and explicit session lifecycle handling.
 
@@ -111,6 +112,27 @@ These are slower history sources, not health probes. They refresh every five min
 - Discord API payloads are evolving JSON models. Treat optional and unknown fields defensively.
 - Components, embeds, attachments, activities, and interaction payloads may have independent feature and version constraints.
 - Distinguish public documentation changes from actual platform rollout dates: a docs update may clarify existing behavior or document a staged rollout.
+
+## Upstream Discord documentation and API-spec audit (11 December 2026)
+
+The current audit uses the official [`discord/discord-api-docs`](https://github.com/discord/discord-api-docs) repository for behavior and changelog announcements, and [`discord/discord-api-spec`](https://github.com/discord/discord-api-spec) for stable and preview OpenAPI structure.
+
+### Current source contracts verified
+
+- The API reference continues to identify API v10 as the currently documented OpenAPI version. The official spec repository contains separate `specs/openapi.json` (stable) and `specs/openapi_preview.json` (preview) files. The repository explicitly warns that the public preview can change without notice and that developer documentation takes precedence when the two disagree.
+- The current rate-limit guide defines `X-RateLimit-Reset` as an epoch timestamp in seconds; `X-RateLimit-Reset-After` and JSON `retry_after` as delays in seconds that can include fractions; and the `Retry-After` header as the preferred retry signal. The monitor now captures the route bucket, scope, global flag, limit, remaining count, reset epoch, reset-after delay, and JSON fallback when a response is HTTP 429.
+- The December 4, 2026 changelog documents AVIF image output on Discord's CDN, including animated AVIF when `?animated=true` is requested. The monitor checks a regular user-avatar AVIF path shown in Discord's own documentation and verifies the returned media type rather than treating a generic CDN root response as proof that AVIF delivery works. The current CDN reference lists default user avatars as PNG-only, so that endpoint is deliberately not used for this probe.
+- The December 10, 2026 changelog introduces age-restricted application labels and retires the separate Activities age-gate toggle. This is a Developer Portal/application-policy change, not a public unauthenticated telemetry endpoint; the publication scanner is the appropriate way to surface it.
+- The November 16, 2026 channel-obfuscation rollout documents that HTTP `GET /guilds/{guild.id}/channels` omits channels the bot cannot view, while Gateway dispatches can contain obfuscated channel fields and the `CHANNEL_OBFUSCATED` flag. This affects authenticated bot/application consumers and does not change this monitor's unauthenticated Get Gateway probe.
+- The documentation scanner continues to treat changelog, documentation commits, stable OpenAPI, and preview OpenAPI as independent source feeds. Preview-only changes must not be presented as stable API behavior, and documentation announcements must not be mistaken for proof of rollout completion.
+
+### Applied implementation improvements
+
+- Parse the body of a bounded HTTP 429 response only to recover Discord's documented `retry_after` fallback when the header is absent.
+- Validate rate-limit numeric values as finite and non-negative before storing them.
+- Export the measured retry delay as `discord_api_trace_probe_retry_after_seconds` for Prometheus.
+- Add a dedicated CDN AVIF probe with expected-content-type validation.
+- Add a Linux/macOS installer that mirrors Windows first-run GitHub authorization and monitor launch behavior without storing GitHub access tokens.
 
 ## Primary references
 

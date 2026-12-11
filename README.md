@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml)
 
-- **Version:** `0.7.0`
+- **Version:** `0.7.1`
 - **Runtime:** Python 3.11+
 - **Windows installer:** PowerShell 5.1+
 - **Platforms:** Windows, Linux, and macOS
@@ -26,6 +26,24 @@ The installer installs the monitor under:
 It verifies the downloaded ZIP against the release SHA-256 manifest, checks for Python 3.11+ (and can install Python 3.12 through `winget`), creates an isolated `.venv`, installs the Python runtime dependencies, verifies the CLI and writes a timestamped installer log.
 
 Node.js/npm are development-only tools for Markdown formatting and linting. They are not required by the monitor.
+
+## Install on Linux and macOS
+
+Open a terminal and run:
+
+```bash
+curl -fsSL https://github.com/flashhez777/discord-api-trace/releases/latest/download/install.sh | bash
+```
+
+To install without opening a separate terminal for the live monitor:
+
+```bash
+curl -fsSL https://github.com/flashhez777/discord-api-trace/releases/latest/download/install.sh | bash -s -- --no-launch
+```
+
+The installer verifies the release ZIP against the published SHA-256 manifest, creates an isolated Python 3.11+ virtual environment, installs the CLI, and adds a launcher under `~/.local/bin`. Application files are stored under `~/.local/share/discord-api-trace` by default. You can override these paths with `--install-dir` and `--bin-dir`, or the `DISCORD_API_TRACE_INSTALL_DIR` and `DISCORD_API_TRACE_BIN_DIR` environment variables.
+
+On macOS, the installer opens Terminal with the live monitor. On Linux, it detects common terminal emulators in a graphical session. On a headless system or when no supported terminal is available, installation still completes and you can start the monitor manually with `discord-api-trace watch`. Add `~/.local/bin` to your `PATH` when the installer reports that it is missing.
 
 ## Live Discord telemetry
 
@@ -89,6 +107,7 @@ discord-api-trace history --json
 | Gateway | Direct TCP/443 samples, opens the returned WSS URL, validates Hello (opcode 10), then sends one WebSocket Ping | TCP connect RTT, connect-to-Hello duration, advertised heartbeat interval and separate WebSocket Ping/Pong RTT |
 | Developer documentation | HTTPS request to `docs.discord.com` | Reachability, HTTP status, latency and TLS details |
 | CDN | HTTPS request to `cdn.discordapp.com` | CDN edge reachability, DNS results, HTTP status and TLS details |
+| CDN AVIF | Range request to a documented public user-avatar `.avif` image | AVIF delivery and `image/avif` content type, independently of generic CDN reachability |
 | Media Proxy | HTTPS request to `media.discordapp.net` | Media edge reachability, DNS results, HTTP status and TLS details |
 | Invite edge | HTTPS request to `discord.gg` | Redirect/edge reachability and latency |
 | Direct service-edge RTT | Repeated TCP connection handshakes to resolved public service hosts on port 443 | Per-edge connect RTT samples, min/average/max/jitter and failed-sample percentage; direct socket path, not ICMP and not the HTTP proxy path |
@@ -201,7 +220,7 @@ npm run lint:md
 
 See [telemetry architecture](docs/TELEMETRY.md), [multi-vantage deployment](docs/MULTI_VANTAGE.md), [source policy](docs/SOURCES.md), and [Discord API research notes](docs/DISCORD_API_RESEARCH.md).
 
-On Windows, the installer opens a separate PowerShell window after installation. When `DISCORD_API_TRACE_GITHUB_CLIENT_ID` is configured, that window runs GitHub sign-in and the read-only star/follow checks before starting `discord-api-trace watch`; without a Client ID, it starts the monitor directly. Pass `-NoLaunch` to a locally downloaded installer script to suppress the window.
+On Windows, the installer opens a separate PowerShell window after installation. When `DISCORD_API_TRACE_GITHUB_CLIENT_ID` is configured, that window runs GitHub sign-in and the read-only star/follow checks before starting `discord-api-trace watch`; without a Client ID, it starts the monitor directly. Pass `-NoLaunch` to a locally downloaded installer script to suppress the window. On Linux and macOS, `install.sh` follows the same onboarding order in the terminal it opens; pass `--no-launch` to skip automatic startup.
 
 ## License
 

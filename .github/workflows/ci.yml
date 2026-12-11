@@ -49,6 +49,12 @@ jobs:
       - name: Check Markdown
         run: npm run lint:md
 
+      - name: Validate shell installer with Bash
+        if: runner.os != 'Windows'
+        run: |
+          bash -n install.sh
+          bash install.sh --self-test
+
       - name: Validate installer with PowerShell 7
         if: runner.os == 'Windows'
         shell: pwsh

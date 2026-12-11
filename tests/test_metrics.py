@@ -146,3 +146,31 @@ def test_prometheus_vantage_labels_are_escaped():
 
     assert 'node="node-\\\"one\\\""' in output
     assert 'reported_region="EU\\\\West\\nFrankfurt"' in output
+
+
+
+def test_prometheus_export_exposes_latest_discord_rate_limit_retry_delay():
+    state = {
+        "telemetry_latest": {
+            "overall": "degraded",
+            "timestamp": "2026-12-11T00:00:00+00:00",
+            "probes": [
+                {
+                    "id": "discord-api",
+                    "status": "degraded",
+                    "retry_after_seconds": 4.25,
+                    "rate_limit": {
+                        "bucket": "api-bucket",
+                        "scope": "global",
+                        "reset_after_seconds": 64.57,
+                    },
+                }
+            ],
+            "status_page": {"status": {"indicator": "none"}, "components": []},
+        },
+        "telemetry_history": [],
+    }
+
+    output = render_prometheus(state)
+
+    assert 'discord_api_trace_probe_retry_after_seconds{probe="discord-api"} 4.25' in output

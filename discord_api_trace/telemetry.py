@@ -42,6 +42,8 @@ class HttpTarget:
     allow_client_error: bool = False
     parse_json: bool = False
     max_body_bytes: int = 256_000
+    expected_content_type: str | None = None
+    measure_tcp_connect: bool = True
 
     def __post_init__(self) -> None:
         if self.max_body_bytes < 1:
@@ -70,6 +72,15 @@ HTTP_TARGETS = (
         "cdn",
         "https://cdn.discordapp.com/",
         allow_client_error=True,
+    ),
+    HttpTarget(
+        "discord-cdn-avif",
+        "Discord CDN AVIF Image Output",
+        "cdn",
+        "https://cdn.discordapp.com/avatars/155607406007681024/8ab559b8286e48270c04471ae382cd9d.avif",
+        max_body_bytes=64_000,
+        expected_content_type="image/avif",
+        measure_tcp_connect=False,
     ),
     HttpTarget(
         "discord-media-proxy",
@@ -160,11 +171,25 @@ def _tls_metadata(response: httpx.Response) -> dict[str, Any]:
     return result
 
 
+def _parse_nonnegative_float(value: Any) -> float | None:
+    """Parse a finite, non-negative numeric HTTP value."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(parsed) or parsed < 0:
+        return None
+    return parsed
+
+
 def _parse_retry_after(value: str | None) -> float | None:
     if not value:
         return None
     try:
-        return max(0.0, float(value.strip()))
+        parsed = float(value.strip())
+        return parsed if math.isfinite(parsed) and parsed >= 0 else None
     except ValueError:
         try:
             expiry = parsedate_to_datetime(value)
@@ -187,7 +212,12 @@ def _probe_http(
     # Direct TCP connect probes are intentionally kept separate from the
     # configured HTTP client's path (which may use a proxy). The history API
     # shares the Statuspage host and is not sampled again on every watch tick.
-    if target.category == "status-history":
+    if target.category == "status-history" or not target.measure_tcp_connect:
+        shared_host_reason = (
+            "Shared Statuspage host was measured by the summary probe"
+            if target.category == "status-history"
+            else "Primary CDN probe already measured this host"
+        )
         tcp_connect = {
             "status": "skipped",
             "transport": "direct_tcp_connect",
@@ -198,7 +228,7 @@ def _probe_http(
             "packet_loss_pct": None,
             "samples_ms": [],
             "avg_ms": None,
-            "error": "Shared Statuspage host was measured by the summary probe",
+            "error": shared_host_reason,
         }
     else:
         tcp_connect = probe_tcp_connect(
@@ -282,7 +312,59 @@ def _probe_http(
                     classification = "invalid_json"
                     error = f"Invalid JSON/status response: {exc}"
 
+            if target.expected_content_type and code < 400:
+                actual_content_type = (
+                    response.headers.get("content-type", "").split(";", 1)[0].strip().casefold()
+                )
+                expected_content_type = target.expected_content_type.strip().casefold()
+                if actual_content_type != expected_content_type:
+                    state = "degraded"
+                    classification = "unexpected_content_type"
+                    error = (
+                        f"Expected content type {expected_content_type!r}, "
+                        f"received {actual_content_type or 'missing'}"
+                    )
+
             retry_after = _parse_retry_after(response.headers.get("retry-after"))
+            rate_limit_body: dict[str, Any] = {}
+            if code == 429 and not body_truncated:
+                try:
+                    parsed_rate_limit_body = json.loads(bytes(body))
+                    if isinstance(parsed_rate_limit_body, dict):
+                        rate_limit_body = parsed_rate_limit_body
+                except (ValueError, json.JSONDecodeError):
+                    pass
+
+            # Discord documents Retry-After as the preferred signal, with
+            # retry_after (seconds, possibly fractional) as the JSON fallback.
+            if retry_after is None:
+                retry_after = _parse_retry_after(
+                    str(rate_limit_body.get("retry_after"))
+                    if isinstance(rate_limit_body.get("retry_after"), (int, float, str))
+                    and not isinstance(rate_limit_body.get("retry_after"), bool)
+                    else None
+                )
+
+            global_header = (response.headers.get("x-ratelimit-global") or "").strip().casefold()
+            if global_header in {"true", "1"}:
+                rate_limit_global: bool | None = True
+            elif global_header in {"false", "0"}:
+                rate_limit_global = False
+            else:
+                body_global = rate_limit_body.get("global")
+                rate_limit_global = body_global if isinstance(body_global, bool) else None
+
+            rate_limit = {
+                "limit": response.headers.get("x-ratelimit-limit"),
+                "remaining": response.headers.get("x-ratelimit-remaining"),
+                "reset_epoch": _parse_nonnegative_float(response.headers.get("x-ratelimit-reset")),
+                "reset_after_seconds": _parse_nonnegative_float(
+                    response.headers.get("x-ratelimit-reset-after")
+                ),
+                "bucket": response.headers.get("x-ratelimit-bucket"),
+                "scope": response.headers.get("x-ratelimit-scope"),
+                "global": rate_limit_global,
+            }
             safe_headers = {
                 "server": response.headers.get("server"),
                 "cf_ray": response.headers.get("cf-ray"),
@@ -318,6 +400,7 @@ def _probe_http(
                 "content_type": response.headers.get("content-type"),
                 "headers": {key: value for key, value in safe_headers.items() if value is not None},
                 "retry_after_seconds": retry_after,
+                "rate_limit": rate_limit,
                 "rate_limit_remaining": response.headers.get("x-ratelimit-remaining"),
                 "bytes_received": len(body),
                 "body_truncated": body_truncated,
@@ -364,6 +447,7 @@ def _probe_http(
             "content_type": None,
             "headers": {},
             "retry_after_seconds": None,
+            "rate_limit": {},
             "rate_limit_remaining": None,
             "bytes_received": len(body),
             "body_truncated": body_truncated,

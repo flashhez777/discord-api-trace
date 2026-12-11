@@ -121,6 +121,13 @@ def make_http_client(*, outage=False, status=None):
             return httpx.Response(200, json={"page": status["page"], "scheduled_maintenances": []}, request=request)
         if outage and request.url.host == "discord.com" and request.url.path == "/":
             return httpx.Response(503, text="unavailable", request=request)
+        if request.url.host == "cdn.discordapp.com" and request.url.path.endswith(".avif"):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "image/avif"},
+                content=b"test-avif-image",
+                request=request,
+            )
         return httpx.Response(200, text="ok", request=request)
 
     return httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
@@ -156,7 +163,8 @@ def test_trace_saves_live_baseline_and_gateway_hello_without_identifying(tmp_pat
     assert result["initial_baseline"] is True
     assert result["overall"] == "operational"
     assert result["status_page"]["component_counts"]["regions"] == 2
-    assert len(result["probes"]) == 10
+    assert len(result["probes"]) == 11
+    assert any(item["id"] == "discord-cdn-avif" for item in result["probes"])
     gateway_result = next(item for item in result["probes"] if item["id"] == "discord-gateway")
     assert gateway_result["status"] == "up"
     assert gateway_result["hello_received"] is True
@@ -259,6 +267,13 @@ def test_api_probe_does_not_send_a_discord_token(tmp_path):
             return httpx.Response(200, json={"page": status_payload()["page"], "incidents": []}, request=request)
         if request.url.path == "/api/v2/scheduled-maintenances.json":
             return httpx.Response(200, json={"page": status_payload()["page"], "scheduled_maintenances": []}, request=request)
+        if request.url.host == "cdn.discordapp.com" and request.url.path.endswith(".avif"):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "image/avif"},
+                content=b"test-avif-image",
+                request=request,
+            )
         return httpx.Response(200, text="ok", request=request)
 
     http = httpx.Client(transport=httpx.MockTransport(handler))
@@ -337,6 +352,13 @@ def test_gateway_url_is_cached_between_live_samples(tmp_path):
             return httpx.Response(200, json={"url": "wss://gateway.discord.gg/"}, request=request)
         if request.url.path == "/api/v2/summary.json":
             return httpx.Response(200, json=status_payload(), request=request)
+        if request.url.host == "cdn.discordapp.com" and request.url.path.endswith(".avif"):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "image/avif"},
+                content=b"test-avif-image",
+                request=request,
+            )
         return httpx.Response(200, text="ok", request=request)
 
     http = httpx.Client(transport=httpx.MockTransport(handler))
@@ -378,6 +400,13 @@ def test_failed_cached_gateway_connection_refreshes_url_once(tmp_path):
             )
         if request.url.path == "/api/v2/summary.json":
             return httpx.Response(200, json=status_payload(), request=request)
+        if request.url.host == "cdn.discordapp.com" and request.url.path.endswith(".avif"):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "image/avif"},
+                content=b"test-avif-image",
+                request=request,
+            )
         return httpx.Response(200, text="ok", request=request)
 
     def connect(uri, **_kwargs):
@@ -570,6 +599,13 @@ def test_status_history_endpoints_capture_resolved_incidents_and_completed_maint
             return httpx.Response(200, json={"page": status_payload()["page"], "incidents": [incident]}, request=request)
         if request.url.path == "/api/v2/scheduled-maintenances.json":
             return httpx.Response(200, json={"page": status_payload()["page"], "scheduled_maintenances": [maintenance]}, request=request)
+        if request.url.host == "cdn.discordapp.com" and request.url.path.endswith(".avif"):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "image/avif"},
+                content=b"test-avif-image",
+                request=request,
+            )
         return httpx.Response(200, text="ok", request=request)
 
     result = collect_telemetry(
@@ -599,6 +635,13 @@ def test_status_history_is_throttled_between_deep_refreshes(tmp_path):
         if request.url.path == "/api/v2/scheduled-maintenances.json":
             calls["maintenances"] += 1
             return httpx.Response(200, json={"page": status_payload()["page"], "scheduled_maintenances": []}, request=request)
+        if request.url.host == "cdn.discordapp.com" and request.url.path.endswith(".avif"):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "image/avif"},
+                content=b"test-avif-image",
+                request=request,
+            )
         return httpx.Response(200, text="ok", request=request)
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
@@ -628,6 +671,13 @@ def test_history_feed_failure_does_not_change_live_service_rollup(tmp_path):
             return httpx.Response(200, json=status_payload(), request=request)
         if request.url.path in ("/api/v2/incidents.json", "/api/v2/scheduled-maintenances.json"):
             return httpx.Response(503, text="history temporarily unavailable", request=request)
+        if request.url.host == "cdn.discordapp.com" and request.url.path.endswith(".avif"):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "image/avif"},
+                content=b"test-avif-image",
+                request=request,
+            )
         return httpx.Response(200, text="ok", request=request)
 
     result = collect_telemetry(
@@ -685,6 +735,13 @@ def test_resolved_incident_is_logged_once_with_final_state(tmp_path):
                 return httpx.Response(200, json={"page": summary["page"], "incidents": [history_incident]}, request=request)
             if request.url.path == "/api/v2/scheduled-maintenances.json":
                 return httpx.Response(200, json={"page": summary["page"], "scheduled_maintenances": []}, request=request)
+            if request.url.host == "cdn.discordapp.com" and request.url.path.endswith(".avif"):
+                return httpx.Response(
+                    200,
+                    headers={"Content-Type": "image/avif"},
+                    content=b"test-avif-image",
+                    request=request,
+                )
             return httpx.Response(200, text="ok", request=request)
         return httpx.Client(transport=httpx.MockTransport(handler))
 
@@ -760,3 +817,111 @@ def test_summarize_history_keeps_tcp_success_when_http_probe_is_down():
 
     assert metrics["discord-web"]["availability_pct"] == 0.0
     assert metrics["discord-web"]["tcp_connect_ms_p50"] == 18.0
+
+
+
+def test_http_probe_uses_retry_after_json_fallback_and_records_bucket_metadata():
+    target = HttpTarget(
+        "discord-api",
+        "Discord API",
+        "api",
+        "https://discord.com/api/v10/gateway",
+    )
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                429,
+                headers={
+                    "X-RateLimit-Limit": "10",
+                    "X-RateLimit-Remaining": "0",
+                    "X-RateLimit-Reset": "1796900000.125",
+                    "X-RateLimit-Reset-After": "64.57",
+                    "X-RateLimit-Bucket": "discord-api-bucket",
+                    "X-RateLimit-Scope": "global",
+                    "X-RateLimit-Global": "true",
+                },
+                json={"message": "rate limited", "retry_after": 4.25, "global": True},
+                request=request,
+            )
+        )
+    )
+
+    probe, _payload = _probe_http(client, target, fake_resolver)
+
+    assert probe["status"] == "degraded"
+    assert probe["http_classification"] == "rate_limited"
+    assert probe["retry_after_seconds"] == pytest.approx(4.25)
+    assert probe["rate_limit"] == {
+        "limit": "10",
+        "remaining": "0",
+        "reset_epoch": pytest.approx(1796900000.125),
+        "reset_after_seconds": pytest.approx(64.57),
+        "bucket": "discord-api-bucket",
+        "scope": "global",
+        "global": True,
+    }
+
+
+def test_http_probe_prefers_retry_after_header_over_json_body():
+    target = HttpTarget(
+        "discord-api",
+        "Discord API",
+        "api",
+        "https://discord.com/api/v10/gateway",
+    )
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                429,
+                headers={"Retry-After": "17"},
+                json={"message": "rate limited", "retry_after": 4.25, "global": False},
+                request=request,
+            )
+        )
+    )
+
+    probe, _payload = _probe_http(client, target, fake_resolver)
+
+    assert probe["retry_after_seconds"] == 17.0
+
+
+
+def test_discord_cdn_avif_probe_validates_documented_image_output():
+    target = next(item for item in telemetry.HTTP_TARGETS if item.id == "discord-cdn-avif")
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                headers={"Content-Type": "image/avif"},
+                content=b"avif-image-sample",
+                request=request,
+            )
+        )
+    )
+
+    probe, _payload = _probe_http(client, target, fake_resolver)
+
+    assert target.url == "https://cdn.discordapp.com/avatars/155607406007681024/8ab559b8286e48270c04471ae382cd9d.avif"
+    assert probe["status"] == "up"
+    assert probe["content_type"] == "image/avif"
+    assert probe["tcp_connect"]["status"] == "skipped"
+
+
+def test_discord_cdn_avif_probe_degrades_on_unexpected_content_type():
+    target = next(item for item in telemetry.HTTP_TARGETS if item.id == "discord-cdn-avif")
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                headers={"Content-Type": "text/html"},
+                content=b"unexpected proxy page",
+                request=request,
+            )
+        )
+    )
+
+    probe, _payload = _probe_http(client, target, fake_resolver)
+
+    assert probe["status"] == "degraded"
+    assert probe["http_classification"] == "unexpected_content_type"
+    assert "image/avif" in probe["error"]
