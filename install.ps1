@@ -38,15 +38,17 @@ function Write-Log {
         [Parameter(Mandatory = $true)]
         [AllowNull()]
         [AllowEmptyString()]
-        [string]$Message
+        [object]$Message
     )
 
     if ($null -eq $Message) {
         $Message = "<null message>"
-    } elseif ($Message.Length -eq 0) {
+    } elseif (($Message -is [string]) -and $Message.Length -eq 0) {
         # Native processes may emit blank output lines. Keep them visible in
         # the log without allowing parameter binding to abort installation.
         $Message = "<empty message>"
+    } else {
+        $Message = [string]$Message
     }
 
     $line = "{0} [{1}] {2}" -f ([DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")), $Level, $Message

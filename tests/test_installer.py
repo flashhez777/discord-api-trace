@@ -399,5 +399,8 @@ def test_windows_installer_logger_accepts_empty_native_output_lines():
 
     assert "[AllowEmptyString()]" in installer
     assert "[AllowNull()]" in installer
+    assert "[object]$Message" in installer
+    assert "$Message = [string]$Message" in installer
     assert 'Write-Log -Level INFO -Message ""' in installer
+    assert 'Write-Log -Level INFO -Message $null' in installer
     assert "empty message self-test" in installer
