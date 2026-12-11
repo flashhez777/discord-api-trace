@@ -231,7 +231,7 @@ def test_windows_python_selection_smoke_tests_real_venv_launchers_before_install
     assert "'-m', 'pip', '--version'" in installer
     assert 'Scripts\\pythonw.exe' in installer
     assert 'could not create a working Windows venv' in installer
-    assert 'install the standard Python 3.12 distribution' in installer
+    assert 'standard Python 3.12 distribution' in installer
 
 
 def test_posix_installers_keep_errors_visible_and_smoke_test_python_venvs():
