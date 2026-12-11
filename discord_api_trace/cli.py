@@ -41,6 +41,7 @@ from .github_auth import (
 )
 from .metrics import render_prometheus, render_vantage_prometheus
 from .network import probe_icmp_echo, probe_tcp_connect
+from .diagnostics import run_network_diagnostics
 from .state import StateStore
 from .telemetry import _gateway_uri, collect_telemetry, resolve_host, summarize_history
 from .tracker import scan
@@ -1057,6 +1058,74 @@ def _add_ping_arguments(ping_parser: argparse.ArgumentParser) -> None:
     ping_parser.add_argument("--json", action="store_true", help="Emit newline-delimited JSON samples")
 
 
+def cmd_netdiag(args: argparse.Namespace) -> int:
+    """Run focused, layered DNS/TCP/UDP/TLS/HTTP/WebSocket diagnostics."""
+    result = run_network_diagnostics(
+        args.host,
+        timeout=args.timeout,
+        samples=args.samples,
+        include_udp=not args.no_stun,
+        include_doh=not args.no_doh,
+        include_dot=not args.no_dot,
+        include_websocket=not args.no_websocket,
+        include_http3=not args.no_http3,
+    )
+    if args.json:
+        print(json.dumps(result, indent=2))
+        return 0
+
+    table = Table(title=f"Discord API Trace · Network diagnostics · {args.host}", box=box.SIMPLE)
+    table.add_column("Probe", style="bold")
+    table.add_column("Protocol")
+    table.add_column("Status")
+    table.add_column("Measured RTT / details")
+    for probe in result["probes"]:
+        status = probe.get("status", "unknown")
+        color = {"up": "green", "degraded": "yellow", "down": "red"}.get(status, "dim")
+        values = []
+        for key, label in (
+            ("rtt_ms", "RTT"), ("avg_ms", "avg"), ("tcp_connect_ms", "TCP"),
+            ("tls_handshake_ms", "TLS"), ("query_rtt_ms", "DNS"), ("ping_rtt_ms", "WS"),
+            ("request_rtt_ms", "H3"), ("connect_ms", "connect"),
+        ):
+            value = probe.get(key)
+            if isinstance(value, (int, float)):
+                values.append(f"{label} {value:.2f} ms")
+        if probe.get("http_version"):
+            values.append(str(probe["http_version"]))
+        if probe.get("http_status") is not None:
+            values.append(f"HTTP {probe['http_status']}")
+        if probe.get("rcode_name"):
+            values.append(str(probe["rcode_name"]))
+        if probe.get("tls_version"):
+            values.append(str(probe["tls_version"]))
+        if probe.get("alpn"):
+            values.append(f"ALPN {probe['alpn']}")
+        if probe.get("mapped_endpoint"):
+            values.append(f"NAT {probe['mapped_endpoint'].get('mapped_address')}:{probe['mapped_endpoint'].get('mapped_port')}")
+        if probe.get("error"):
+            values.append(str(probe["error"]))
+        if probe.get("reason"):
+            values.append(str(probe["reason"]))
+        table.add_row(
+            probe.get("name", "Probe"),
+            probe.get("protocol", ""),
+            f"[{color}]{status}[/{color}]",
+            " · ".join(values) or "—",
+        )
+    console.print(table)
+    summary = result["summary"]
+    console.print(
+        f"[bold]Completed:[/bold] {summary['up']} up · {summary['degraded']} degraded · "
+        f"{summary['down']} down · {summary['unavailable']} unavailable"
+    )
+    console.print(
+        "[dim]Direct socket probes bypass HTTP proxy settings; HTTPS probes honour HTTPX proxy settings. "
+        "HTTP/3 is optional and uses QUIC over UDP/443.[/dim]"
+    )
+    return 0
+
+
 def cmd_auth(args: argparse.Namespace) -> int:
     """Authorize this CLI as a GitHub App and verify the requested community actions."""
     client_id = args.client_id or os.environ.get("DISCORD_API_TRACE_GITHUB_CLIENT_ID", "")
@@ -1215,6 +1284,21 @@ def build_parser() -> argparse.ArgumentParser:
     doctor_parser.add_argument("--json", action="store_true", help="Print diagnostics as JSON")
     doctor_parser.set_defaults(func=cmd_doctor)
 
+    netdiag_parser = subparsers.add_parser(
+        "netdiag",
+        help="Run advanced DNS, TCP, UDP, TLS, HTTPS, WebSocket and HTTP/3 RTT diagnostics",
+    )
+    netdiag_parser.add_argument("--host", default="discord.com", help="Hostname to test (default: discord.com)")
+    netdiag_parser.add_argument("--timeout", type=float, default=3.0, help="Per-probe timeout in seconds (0.2–30)")
+    netdiag_parser.add_argument("--samples", type=int, default=3, help="TCP and STUN samples (1–10)")
+    netdiag_parser.add_argument("--no-stun", action="store_true", help="Skip UDP STUN/NAT probes")
+    netdiag_parser.add_argument("--no-doh", action="store_true", help="Skip DNS-over-HTTPS probes")
+    netdiag_parser.add_argument("--no-dot", action="store_true", help="Skip DNS-over-TLS probes")
+    netdiag_parser.add_argument("--no-websocket", action="store_true", help="Skip Discord Gateway WebSocket Ping/Pong")
+    netdiag_parser.add_argument("--no-http3", action="store_true", help="Skip optional HTTP/3 over QUIC probe")
+    netdiag_parser.add_argument("--json", action="store_true", help="Print the complete diagnostic report as JSON")
+    netdiag_parser.set_defaults(func=cmd_netdiag)
+
     metrics_parser = subparsers.add_parser(
         "metrics",
         help="Export the latest telemetry and local 24-hour rollups in Prometheus text format",
@@ -1237,6 +1321,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if getattr(args, "limit", 1) < 1:
         parser.error("--limit must be at least 1")
+    if args.command == "netdiag" and (
+        not math.isfinite(args.timeout) or not 0.2 <= args.timeout <= 30
+        or not 1 <= args.samples <= 10
+    ):
+        parser.error("netdiag timeout must be 0.2–30 seconds and samples must be 1–10")
     if args.command == "watch" and args.interval < 1:
         parser.error("--interval must be at least 1 for watch")
     if args.command in ("ping", "agent") and args.interval < 0.25:

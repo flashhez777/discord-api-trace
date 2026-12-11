@@ -106,3 +106,29 @@ Attach the output of `discord-api-trace doctor --json` only after checking that 
 - [Discord official Statuspage API](https://discordstatus.com/api)
 - [Discord brand guidelines](https://discord.com/branding)
 - [Simple Icons Discord source artwork](https://github.com/simple-icons/simple-icons/blob/develop/icons/discord.svg)
+
+
+## Advanced protocol diagnostics
+
+Run the full, bounded network matrix from the affected machine:
+
+\`\`\`powershell
+discord-api-trace netdiag
+discord-api-trace netdiag --host gateway.discord.gg --samples 5
+discord-api-trace netdiag --json
+\`\`\`
+
+The report keeps each layer separate:
+
+- **System DNS** measures the operating-system A/AAAA resolution path.
+- **DNS/UDP and DNS/TCP** query Cloudflare and Google directly on port 53. HTTPS/SVCB type 65 checks modern service-binding records; EDNS(0) advertises a 1232-byte UDP payload and sets the DNSSEC OK bit.
+- **DoT** uses TLS on port 853 with hostname verification. **DoH** uses HTTPS and HTTP/2 where negotiated. Resolver AD is reported as metadata only; this client does not validate DNSSEC signatures and trust chains locally.
+- **TCP/TLS** are direct connections. TCP connect time and TLS handshake time are independent measurements; TLS uses the system trust store, hostname verification, and TLS 1.2 or newer.
+- **HTTP/1.1 and HTTP/2** are independent HTTPS requests and honour HTTPX proxy and CA environment variables.
+- **STUN** sends standards-compliant UDP Binding requests to public test services, measuring real UDP request/response RTT, loss and jitter. Its mapped endpoint reflects the public NAT-facing address and port; it is displayed locally and is not uploaded.
+- **WSS** checks the public Discord Gateway handshake, Hello and Ping/Pong control frame without sending Identify.
+- **HTTP/3** uses QUIC over UDP/443 and is optional. Install it with python -m pip install "discord-api-trace[quic]". An unavailable status means the extra is not installed; a failed probe can indicate UDP/443 filtering or a server that does not offer HTTP/3.
+
+A UDP timeout is inconclusive about arbitrary UDP traffic: a useful UDP RTT measurement needs an application protocol that replies. This tool uses DNS and STUN rather than sending empty datagrams or generating unsolicited traffic. Direct UDP/TCP/TLS probes bypass configured HTTP proxies; use that distinction when comparing them with HTTPX results.
+
+All requests have bounded timeouts and sample counts. The diagnostic suite is not a load test, port scanner, packet sniffer, or firewall bypass. It does not disable certificate verification, install a root certificate, alter DNS settings, or change the machine network configuration.

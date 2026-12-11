@@ -411,3 +411,40 @@ def test_discord_ico_is_bundled_as_a_valid_windows_icon():
 
     assert data[:4] == bytes((0, 0, 1, 0))
     assert data[4] >= 1
+
+
+def test_netdiag_parser_exposes_protocol_controls():
+    args = build_parser().parse_args([
+        "netdiag", "--host", "gateway.discord.gg", "--samples", "5",
+        "--no-stun", "--no-http3", "--json",
+    ])
+
+    assert args.command == "netdiag"
+    assert args.host == "gateway.discord.gg"
+    assert args.samples == 5
+    assert args.no_stun is True
+    assert args.no_http3 is True
+    assert args.json is True
+
+
+def test_netdiag_json_emits_complete_report(monkeypatch, capsys):
+    report = {
+        "host": "discord.com",
+        "summary": {"up": 1, "degraded": 0, "down": 0, "unavailable": 0},
+        "probes": [{"name": "DNS", "protocol": "DNS/UDP", "status": "up", "rtt_ms": 4.2}],
+    }
+    observed = {}
+
+    def fake_run(host, **kwargs):
+        observed["host"] = host
+        observed.update(kwargs)
+        return report
+
+    monkeypatch.setattr(cli, "run_network_diagnostics", fake_run)
+    args = build_parser().parse_args(["netdiag", "--json"])
+
+    assert cli.cmd_netdiag(args) == 0
+    assert json.loads(capsys.readouterr().out) == report
+    assert observed["host"] == "discord.com"
+    assert observed["include_udp"] is True
+    assert observed["include_http3"] is True

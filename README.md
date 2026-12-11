@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml)
 
-- **Version:** `0.7.3`
+- **Version:** `0.8.0`
 - **Runtime:** Python 3.11+
 - **Windows installer:** PowerShell 5.1+
 - **Platforms:** Windows, Linux, and macOS
@@ -88,6 +88,13 @@ discord-api-trace doctor --json
 # Diagnose TLS, proxy CONNECT, DNS and network timeout issues
 # See docs/NETWORKING_TROUBLESHOOTING.md
 
+# Deep network stack: DNS UDP/TCP/DoT/DoH, TCP/TLS, HTTP/1.1/2, WSS, STUN UDP and optional HTTP/3 QUIC
+discord-api-trace netdiag
+discord-api-trace netdiag --host gateway.discord.gg --samples 5 --json
+
+# Install the optional QUIC/HTTP/3 implementation
+python -m pip install "discord-api-trace[quic]"
+
 # Prometheus text exposition for local and remote-vantage metrics
 discord-api-trace metrics
 
@@ -118,6 +125,23 @@ discord-api-trace history --json
 | Deep status history | `/api/v2/incidents.json` and `/api/v2/scheduled-maintenances.json` | Recent resolved incidents, completed maintenance and their latest public updates; refreshed every five minutes |
 
 The Gateway check is intentionally read-only. It records direct TCP/443 connect samples, measures the WebSocket connect-to-Hello duration, measures one WebSocket Ping/Pong round-trip separately, then closes cleanly. A Ping timeout is recorded separately and does not erase a successful Hello. Discord’s returned Gateway URL is cached and requested again only when a connection using the cached URL fails. It does not send Identify, authenticate, subscribe to guild events, or require a bot/user token.
+
+### Advanced network diagnostics
+
+The dedicated \`netdiag\` command runs a bounded protocol matrix independently of the continuous dashboard. It separates name resolution, transport establishment, encryption, and application response timing rather than collapsing them into one latency number.
+
+| Layer | Measurements |
+|---|---|
+| DNS | OS resolver A/AAAA answers and latency; classic DNS over UDP and TCP; EDNS(0), DNSSEC DO/AD signals; AAAA and HTTPS/SVCB (type 65) records |
+| Encrypted DNS | Cloudflare DNS-over-TLS (DoT) and Cloudflare/Google DNS-over-HTTPS (DoH), including negotiated HTTP version and resolver RTT |
+| TCP | Direct TCP connect handshake RTT, repeated samples, loss and jitter, with the existing address failover logic |
+| UDP | DNS request/response RTT plus STUN Binding RTT, loss, jitter and NAT-mapped endpoint |
+| TLS | Separate TCP and TLS handshake timings, TLS version, cipher, ALPN, certificate expiry and SHA-256 fingerprint; system certificate and hostname verification remain enabled |
+| HTTPS | Independent HTTP/1.1 and HTTP/2 requests with negotiated protocol, response code, RTT and available TLS metadata |
+| WebSocket | Discord Gateway WSS upgrade timing, Hello wait and application Ping/Pong RTT; does not Identify or authenticate |
+| HTTP/3 / QUIC | Optional HTTP/3 request over UDP/443 using aioquic; install with \`python -m pip install "discord-api-trace[quic]"\` |
+
+Direct socket probes do not use HTTP proxy settings. HTTPS and DoH use HTTPX and honour its environment proxy and CA configuration. A blocked UDP path can make STUN/QUIC fail while HTTPS remains healthy; those are separate findings, not proof that the whole network is down. STUN reports the public mapped endpoint locally; diagnostic output is not uploaded. DNSSEC AD is the resolver's assertion and is not a local cryptographic DNSSEC validation result.
 
 ### Worldwide status versus local network measurements
 

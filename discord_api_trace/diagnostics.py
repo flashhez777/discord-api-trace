@@ -1,0 +1,669 @@
+"""Layered, opt-in network diagnostics for Discord service connectivity.
+
+All probes are bounded, read-only client requests. Direct TCP/TLS/UDP probes bypass
+HTTP proxy settings; HTTP(S) probes honour the user's normal HTTPX environment.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import ipaddress
+import json
+import secrets
+import socket
+import ssl
+import statistics
+import struct
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from typing import Any, Callable
+from urllib.parse import urlsplit
+
+import httpx
+
+from .network import probe_tcp_connect
+
+DNS_RESOLVERS = (
+    {"name": "Cloudflare", "ip": "1.1.1.1", "tls_name": "one.one.one.one"},
+    {"name": "Google", "ip": "8.8.8.8", "tls_name": "dns.google"},
+)
+DOH_RESOLVERS = (
+    {"name": "Cloudflare DoH", "url": "https://cloudflare-dns.com/dns-query"},
+    {"name": "Google DoH", "url": "https://dns.google/resolve"},
+)
+STUN_SERVERS = (
+    ("Cloudflare STUN", "stun.cloudflare.com", 3478),
+    ("Google STUN", "stun.l.google.com", 19302),
+)
+DNS_TYPES = {"A": 1, "AAAA": 28, "HTTPS": 65}
+DNS_TYPE_NAMES = {value: key for key, value in DNS_TYPES.items()}
+DNS_RCODE_NAMES = {
+    0: "NOERROR", 1: "FORMERR", 2: "SERVFAIL", 3: "NXDOMAIN",
+    4: "NOTIMP", 5: "REFUSED",
+}
+STUN_COOKIE = 0x2112A442
+
+
+def _encode_qname(name: str) -> bytes:
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("DNS name must be a non-empty hostname")
+    normalized = name.rstrip(".")
+    if len(normalized) > 253:
+        raise ValueError("DNS name is too long")
+    labels = normalized.encode("idna").split(b".")
+    if any(not label or len(label) > 63 for label in labels):
+        raise ValueError("DNS name contains an invalid label")
+    return b"".join(bytes((len(label),)) + label for label in labels) + b"\x00"
+
+
+def build_dns_query(name: str, record_type: str = "A", *, dnssec_ok: bool = True) -> tuple[bytes, int]:
+    """Build a bounded EDNS(0) recursive query, optionally setting the DO bit."""
+    qtype = DNS_TYPES.get(record_type.upper()) if isinstance(record_type, str) else None
+    if qtype is None:
+        raise ValueError("record_type must be A, AAAA, or HTTPS")
+    transaction_id = int.from_bytes(secrets.token_bytes(2), "big")
+    header = struct.pack("!HHHHHH", transaction_id, 0x0100, 1, 0, 0, 1)
+    question = _encode_qname(name) + struct.pack("!HH", qtype, 1)
+    edns_flags = 0x8000 if dnssec_ok else 0
+    opt = b"\x00" + struct.pack("!HHIH", 41, 1232, edns_flags, 0)
+    return header + question + opt, transaction_id
+
+
+def _decode_dns_name(packet: bytes, offset: int) -> tuple[str, int]:
+    labels: list[str] = []
+    cursor = offset
+    end_offset: int | None = None
+    visited: set[int] = set()
+    for _ in range(128):
+        if cursor >= len(packet):
+            raise ValueError("DNS name extends beyond response")
+        length = packet[cursor]
+        if length & 0xC0 == 0xC0:
+            if cursor + 1 >= len(packet):
+                raise ValueError("Truncated DNS compression pointer")
+            pointer = ((length & 0x3F) << 8) | packet[cursor + 1]
+            if pointer in visited or pointer >= len(packet):
+                raise ValueError("Invalid DNS compression pointer")
+            visited.add(pointer)
+            if end_offset is None:
+                end_offset = cursor + 2
+            cursor = pointer
+            continue
+        if length & 0xC0:
+            raise ValueError("Unsupported DNS label encoding")
+        cursor += 1
+        if length == 0:
+            return ".".join(labels), end_offset if end_offset is not None else cursor
+        if length > 63 or cursor + length > len(packet):
+            raise ValueError("Invalid DNS label length")
+        labels.append(packet[cursor:cursor + length].decode("ascii", "replace"))
+        cursor += length
+    raise ValueError("DNS name pointer loop or excessive labels")
+
+
+def parse_dns_response(packet: bytes, transaction_id: int) -> dict[str, Any]:
+    """Validate a DNS response and decode common address answers and DNSSEC AD."""
+    if len(packet) < 12:
+        raise ValueError("DNS response header is truncated")
+    response_id, flags, questions, answers, authorities, additional = struct.unpack("!HHHHHH", packet[:12])
+    if response_id != transaction_id:
+        raise ValueError("DNS transaction ID does not match")
+    if not flags & 0x8000:
+        raise ValueError("DNS packet is not a response")
+    if flags & 0x0200:
+        raise ValueError("DNS response was truncated; retry over TCP")
+    cursor = 12
+    for _ in range(questions):
+        _name, cursor = _decode_dns_name(packet, cursor)
+        if cursor + 4 > len(packet):
+            raise ValueError("DNS question is truncated")
+        cursor += 4
+    decoded: list[dict[str, Any]] = []
+    for _ in range(answers):
+        owner, cursor = _decode_dns_name(packet, cursor)
+        if cursor + 10 > len(packet):
+            raise ValueError("DNS answer header is truncated")
+        rtype, rclass, ttl, rdlength = struct.unpack("!HHIH", packet[cursor:cursor + 10])
+        cursor += 10
+        end = cursor + rdlength
+        if end > len(packet):
+            raise ValueError("DNS answer data is truncated")
+        value: str | None = None
+        if rtype == 1 and rdlength == 4:
+            value = socket.inet_ntop(socket.AF_INET, packet[cursor:end])
+        elif rtype == 28 and rdlength == 16:
+            value = socket.inet_ntop(socket.AF_INET6, packet[cursor:end])
+        elif rtype == 5:
+            value, _ = _decode_dns_name(packet, cursor)
+        decoded.append({
+            "name": owner, "type": DNS_TYPE_NAMES.get(rtype, str(rtype)),
+            "class": rclass, "ttl": ttl, "value": value,
+            "value_hex": packet[cursor:end].hex() if rtype == 65 else None,
+        })
+        cursor = end
+    return {
+        "rcode": flags & 0x000F,
+        "rcode_name": DNS_RCODE_NAMES.get(flags & 0x000F, f"RCODE_{flags & 0x000F}"),
+        "authenticated_data": bool(flags & 0x0020),
+        "recursion_available": bool(flags & 0x0080),
+        "answer_count": answers,
+        "authority_count": authorities,
+        "additional_count": additional,
+        "answers": decoded[:16],
+    }
+
+
+def _socket_family(address: str) -> int:
+    return socket.AF_INET6 if ipaddress.ip_address(address).version == 6 else socket.AF_INET
+
+
+def _recv_exact(sock: Any, length: int) -> bytes:
+    chunks = bytearray()
+    while len(chunks) < length:
+        block = sock.recv(length - len(chunks))
+        if not block:
+            raise OSError("Connection closed before the DNS response was complete")
+        chunks.extend(block)
+    return bytes(chunks)
+
+
+def probe_dns_server(
+    server: str, name: str, *, transport: str = "udp", record_type: str = "A",
+    timeout: float = 3.0, socket_factory: Callable[..., Any] = socket.socket,
+) -> dict[str, Any]:
+    """Measure a DNS wire-format exchange over classic UDP or TCP port 53."""
+    query, transaction_id = build_dns_query(name, record_type)
+    family = _socket_family(server)
+    sock_type = socket.SOCK_DGRAM if transport == "udp" else socket.SOCK_STREAM
+    started = time.perf_counter()
+    with socket_factory(family, sock_type) as sock:
+        sock.settimeout(timeout)
+        sock.connect((server, 53))
+        if transport == "udp":
+            sock.send(query)
+            response = sock.recv(4096)
+        elif transport == "tcp":
+            sock.sendall(struct.pack("!H", len(query)) + query)
+            length = struct.unpack("!H", _recv_exact(sock, 2))[0]
+            if not 12 <= length <= 65535:
+                raise ValueError("DNS-over-TCP response length is invalid")
+            response = _recv_exact(sock, length)
+        else:
+            raise ValueError("DNS transport must be udp or tcp")
+    elapsed = round((time.perf_counter() - started) * 1000, 2)
+    decoded = parse_dns_response(response, transaction_id)
+    return {
+        "status": "up", "transport": f"dns_{transport}", "server": server,
+        "port": 53, "query": name, "record_type": record_type.upper(),
+        "rtt_ms": elapsed, **decoded,
+    }
+
+
+def probe_dns_over_tls(
+    server: str, server_name: str, name: str, *, record_type: str = "A", timeout: float = 3.0,
+    connector: Callable[..., Any] = socket.create_connection,
+    context_factory: Callable[[], ssl.SSLContext] = ssl.create_default_context,
+) -> dict[str, Any]:
+    """Send one length-prefixed DNS query over verified DNS-over-TLS (RFC 7858)."""
+    query, transaction_id = build_dns_query(name, record_type)
+    started = time.perf_counter()
+    raw = connector((server, 853), timeout=timeout)
+    tcp_ms = round((time.perf_counter() - started) * 1000, 2)
+    context = context_factory()
+    context.set_alpn_protocols(["dot"])
+    tls_started = time.perf_counter()
+    with context.wrap_socket(raw, server_hostname=server_name) as secure:
+        tls_ms = round((time.perf_counter() - tls_started) * 1000, 2)
+        secure.settimeout(timeout)
+        request_started = time.perf_counter()
+        secure.sendall(struct.pack("!H", len(query)) + query)
+        length = struct.unpack("!H", _recv_exact(secure, 2))[0]
+        if not 12 <= length <= 65535:
+            raise ValueError("DNS-over-TLS response length is invalid")
+        response = _recv_exact(secure, length)
+        query_ms = round((time.perf_counter() - request_started) * 1000, 2)
+        tls_version = secure.version()
+        cipher = secure.cipher()
+    decoded = parse_dns_response(response, transaction_id)
+    return {
+        "status": "up", "transport": "dns_over_tls", "server": server,
+        "server_name": server_name, "port": 853, "tcp_ms": tcp_ms,
+        "tls_handshake_ms": tls_ms, "query_rtt_ms": query_ms,
+        "tls_version": tls_version, "cipher": cipher[0] if cipher else None,
+        **decoded,
+    }
+
+
+def probe_dns_over_https(
+    endpoint: str, provider: str, name: str, *, record_type: str = "A", timeout: float = 3.0,
+    client_factory: Callable[..., Any] = httpx.Client,
+) -> dict[str, Any]:
+    """Measure a DNS-over-HTTPS JSON query using verified HTTPX TLS."""
+    parsed = urlsplit(endpoint)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("DoH endpoint must be an HTTPS URL")
+    started = time.perf_counter()
+    with client_factory(timeout=httpx.Timeout(timeout), http2=True, trust_env=True) as client:
+        response = client.get(
+            endpoint, params={"name": name, "type": DNS_TYPES[record_type.upper()]},
+            headers={"Accept": "application/dns-json"},
+        )
+        response.raise_for_status()
+        payload = response.json()
+    elapsed = round((time.perf_counter() - started) * 1000, 2)
+    answers = payload.get("Answer") or []
+    return {
+        "status": "up", "transport": "dns_over_https", "provider": provider,
+        "endpoint": endpoint, "rtt_ms": elapsed, "http_version": response.http_version,
+        "http_status": response.status_code, "rcode": payload.get("Status"),
+        "dnssec_ad": payload.get("AD"), "answer_count": len(answers),
+        "answers": answers[:16],
+    }
+
+
+def _build_stun_request(transaction_id: bytes | None = None) -> tuple[bytes, bytes]:
+    transaction_id = transaction_id or secrets.token_bytes(12)
+    if len(transaction_id) != 12:
+        raise ValueError("STUN transaction ID must contain 12 bytes")
+    return struct.pack("!HHI12s", 0x0001, 0, STUN_COOKIE, transaction_id), transaction_id
+
+
+def parse_stun_response(packet: bytes, transaction_id: bytes) -> dict[str, Any]:
+    """Validate RFC 5389/8489 Binding Success and decode XOR-MAPPED-ADDRESS."""
+    if len(packet) < 20:
+        raise ValueError("STUN response header is truncated")
+    message_type, message_length, cookie, response_id = struct.unpack("!HHI12s", packet[:20])
+    if message_type != 0x0101 or cookie != STUN_COOKIE or response_id != transaction_id:
+        raise ValueError("STUN response type, magic cookie, or transaction ID is invalid")
+    if message_length % 4 or 20 + message_length > len(packet):
+        raise ValueError("STUN attribute length is invalid")
+    cursor, end = 20, 20 + message_length
+    mapped: str | None = None
+    mapped_port: int | None = None
+    while cursor + 4 <= end:
+        attr_type, attr_length = struct.unpack("!HH", packet[cursor:cursor + 4])
+        cursor += 4
+        if cursor + attr_length > end:
+            raise ValueError("STUN attribute is truncated")
+        value = packet[cursor:cursor + attr_length]
+        if attr_type == 0x0020 and attr_length >= 8:
+            family = value[1]
+            mapped_port = struct.unpack("!H", value[2:4])[0] ^ (STUN_COOKIE >> 16)
+            if family == 1 and attr_length == 8:
+                mask = struct.pack("!I", STUN_COOKIE)
+                address = bytes(a ^ b for a, b in zip(value[4:8], mask))
+                mapped = socket.inet_ntop(socket.AF_INET, address)
+            elif family == 2 and attr_length == 20:
+                mask = struct.pack("!I", STUN_COOKIE) + transaction_id
+                address = bytes(a ^ b for a, b in zip(value[4:20], mask))
+                mapped = socket.inet_ntop(socket.AF_INET6, address)
+        elif attr_type == 0x0001 and attr_length >= 8 and mapped is None:
+            family = value[1]
+            mapped_port = struct.unpack("!H", value[2:4])[0]
+            if family == 1 and attr_length == 8:
+                mapped = socket.inet_ntop(socket.AF_INET, value[4:8])
+            elif family == 2 and attr_length == 20:
+                mapped = socket.inet_ntop(socket.AF_INET6, value[4:20])
+        cursor += attr_length + ((4 - attr_length % 4) % 4)
+    if mapped is None or mapped_port is None:
+        raise ValueError("STUN response did not contain a supported mapped address")
+    return {"mapped_address": mapped, "mapped_port": mapped_port}
+
+
+def probe_stun(
+    host: str, port: int, *, timeout: float = 3.0, samples: int = 3,
+    socket_factory: Callable[..., Any] = socket.socket,
+) -> dict[str, Any]:
+    """Measure UDP request/response RTT and NAT-mapped endpoint with STUN Binding."""
+    addresses = socket.getaddrinfo(host, port, type=socket.SOCK_DGRAM)
+    candidates = list(dict.fromkeys((item[0], item[4][0]) for item in addresses))
+    if not candidates:
+        raise OSError("STUN hostname did not resolve")
+    timings: list[float] = []
+    mapped: dict[str, Any] | None = None
+    errors: list[str] = []
+    for _ in range(samples):
+        sample_ok = False
+        for family, address in candidates:
+            request, transaction_id = _build_stun_request()
+            started = time.perf_counter()
+            try:
+                with socket_factory(family, socket.SOCK_DGRAM) as sock:
+                    sock.settimeout(timeout)
+                    sock.connect((address, port))
+                    sock.send(request)
+                    response = sock.recv(2048)
+                parsed = parse_stun_response(response, transaction_id)
+                timings.append(round((time.perf_counter() - started) * 1000, 2))
+                mapped = parsed
+                sample_ok = True
+                break
+            except (OSError, TimeoutError, ValueError) as exc:
+                errors.append(type(exc).__name__)
+        if not sample_ok:
+            timings.append(float("nan"))
+    successful = [value for value in timings if value == value]
+    return {
+        "status": "up" if successful else "down", "transport": "stun_udp",
+        "server": host, "port": port, "samples_ms": successful,
+        "attempts": samples, "successes": len(successful),
+        "packet_loss_pct": round((samples - len(successful)) / samples * 100, 2),
+        "min_ms": min(successful) if successful else None,
+        "avg_ms": round(statistics.mean(successful), 2) if successful else None,
+        "median_ms": round(statistics.median(successful), 2) if successful else None,
+        "max_ms": max(successful) if successful else None,
+        "jitter_ms": round(statistics.mean(
+            abs(b - a) for a, b in zip(successful, successful[1:])
+        ), 2) if len(successful) > 1 else (0.0 if successful else None),
+        "mapped_endpoint": mapped,
+        "errors": errors[:3],
+    }
+
+
+def probe_tls_handshake(host: str, *, port: int = 443, timeout: float = 3.0) -> dict[str, Any]:
+    """Measure direct TCP and verified TLS handshake time, plus negotiated metadata."""
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.set_alpn_protocols(["h2", "http/1.1"])
+    started = time.perf_counter()
+    raw = socket.create_connection((host, port), timeout=timeout)
+    tcp_ms = round((time.perf_counter() - started) * 1000, 2)
+    tls_started = time.perf_counter()
+    with context.wrap_socket(raw, server_hostname=host) as secure:
+        tls_ms = round((time.perf_counter() - tls_started) * 1000, 2)
+        certificate = secure.getpeercert()
+        cert_der = secure.getpeercert(binary_form=True)
+        not_after = certificate.get("notAfter")
+        expiry = (
+            datetime.fromtimestamp(ssl.cert_time_to_seconds(not_after), timezone.utc).isoformat()
+            if not_after else None
+        )
+        return {
+            "status": "up", "transport": "tls_over_tcp", "host": host, "port": port,
+            "tcp_connect_ms": tcp_ms, "tls_handshake_ms": tls_ms,
+            "total_ms": round((time.perf_counter() - started) * 1000, 2),
+            "tls_version": secure.version(), "cipher": secure.cipher()[0] if secure.cipher() else None,
+            "alpn": secure.selected_alpn_protocol(), "certificate_expires_at": expiry,
+            "certificate_sha256": hashlib.sha256(cert_der).hexdigest() if cert_der else None,
+            "verification": "system trust store; hostname verification enabled",
+        }
+
+
+def probe_http(host: str, *, http2: bool, timeout: float = 3.0) -> dict[str, Any]:
+    """Measure an HTTPS GET and report the negotiated HTTP version and response RTT."""
+    path = "/api/v10/gateway" if host.lower() == "discord.com" else "/"
+    url = f"https://{host}{path}"
+    started = time.perf_counter()
+    with httpx.Client(
+        timeout=httpx.Timeout(timeout), http2=http2, trust_env=True, follow_redirects=True,
+        headers={"User-Agent": "Discord API Trace network diagnostics"},
+    ) as client:
+        response = client.get(url)
+        elapsed = round((time.perf_counter() - started) * 1000, 2)
+        return {
+            "status": "up" if response.status_code < 500 else "degraded",
+            "transport": "https", "host": host, "requested_http": "2" if http2 else "1.1",
+            "http_version": response.http_version, "http_status": response.status_code,
+            "rtt_ms": elapsed, "content_bytes": len(response.content),
+            "tls": _httpx_tls_metadata(response),
+        }
+
+
+def _httpx_tls_metadata(response: httpx.Response) -> dict[str, Any]:
+    try:
+        stream = response.extensions.get("network_stream")
+        ssl_object = stream.get_extra_info("ssl_object") if stream else None
+        if ssl_object is None:
+            return {}
+        cipher = ssl_object.cipher()
+        return {
+            "version": ssl_object.version(),
+            "cipher": cipher[0] if cipher else None,
+            "alpn": ssl_object.selected_alpn_protocol(),
+        }
+    except (AttributeError, OSError, ssl.SSLError):
+        return {}
+
+
+def probe_gateway_websocket(*, timeout: float = 3.0) -> dict[str, Any]:
+    """Measure Discord Gateway WSS upgrade, Hello, and application Ping/Pong RTT."""
+    from websockets.sync.client import connect
+
+    uri = "wss://gateway.discord.gg/?v=10&encoding=json"
+    started = time.perf_counter()
+    with connect(uri, open_timeout=timeout, close_timeout=1, max_size=65536) as websocket:
+        connected_ms = round((time.perf_counter() - started) * 1000, 2)
+        hello_started = time.perf_counter()
+        message = websocket.recv(timeout=timeout)
+        hello_wait_ms = round((time.perf_counter() - hello_started) * 1000, 2)
+        hello = json.loads(message)
+        if not isinstance(hello, dict) or hello.get("op") != 10:
+            raise ValueError("Gateway did not send the expected Hello (opcode 10)")
+        ping_started = time.perf_counter()
+        pong_waiter = websocket.ping()
+        if not pong_waiter.wait(timeout):
+            raise TimeoutError("Gateway WebSocket Ping/Pong timed out")
+        ping_ms = round((time.perf_counter() - ping_started) * 1000, 2)
+        return {
+            "status": "up", "transport": "wss", "host": "gateway.discord.gg",
+            "connect_ms": connected_ms, "hello_wait_ms": hello_wait_ms,
+            "ping_rtt_ms": ping_ms, "heartbeat_interval_ms": hello.get("d", {}).get("heartbeat_interval"),
+        }
+
+
+def probe_http3(host: str, *, timeout: float = 3.0) -> dict[str, Any]:
+    """Attempt a verified HTTP/3 request over QUIC; aioquic is an optional extra."""
+    try:
+        from aioquic.asyncio.client import connect
+        from aioquic.h3.connection import H3_ALPN, H3Connection
+        from aioquic.h3.events import DataReceived, HeadersReceived
+        from aioquic.asyncio.protocol import QuicConnectionProtocol
+        from aioquic.quic.configuration import QuicConfiguration
+    except ImportError:
+        return {
+            "status": "unavailable", "transport": "http3_quic",
+            "reason": "Install HTTP/3 support with: pip install discord-api-trace[quic]",
+        }
+
+    class Http3Protocol(QuicConnectionProtocol):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self.http = H3Connection(self._quic)
+            self.pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
+            self.responses: dict[int, dict[str, Any]] = {}
+
+        def quic_event_received(self, event: Any) -> None:
+            for h3_event in self.http.handle_event(event):
+                if isinstance(h3_event, (HeadersReceived, DataReceived)):
+                    stream_id = h3_event.stream_id
+                    state = self.responses.setdefault(stream_id, {"headers": [], "body_bytes": 0})
+                    if isinstance(h3_event, HeadersReceived):
+                        state["headers"] = [(k.decode("ascii", "replace"), v.decode("utf-8", "replace")) for k, v in h3_event.headers]
+                    else:
+                        state["body_bytes"] += len(h3_event.data)
+                    if h3_event.stream_ended:
+                        future = self.pending.pop(stream_id, None)
+                        if future is not None and not future.done():
+                            future.set_result(state)
+
+        async def get(self, request_host: str, request_path: str) -> dict[str, Any]:
+            stream_id = self._quic.get_next_available_stream_id()
+            future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+            self.pending[stream_id] = future
+            self.responses[stream_id] = {"headers": [], "body_bytes": 0}
+            headers = [
+                (b":method", b"GET"), (b":scheme", b"https"),
+                (b":authority", request_host.encode("ascii")),
+                (b":path", request_path.encode("ascii")),
+                (b"user-agent", b"Discord API Trace network diagnostics"),
+            ]
+            self.http.send_headers(stream_id=stream_id, headers=headers, end_stream=True)
+            self.transmit()
+            return await asyncio.wait_for(future, timeout=timeout)
+
+    async def perform() -> dict[str, Any]:
+        from urllib.parse import urlsplit as split_url
+        path = "/api/v10/gateway" if host.lower() == "discord.com" else "/"
+        configuration = QuicConfiguration(is_client=True, alpn_protocols=H3_ALPN)
+        configuration.verify_mode = ssl.CERT_REQUIRED
+        started = time.perf_counter()
+        async with connect(
+            host, port=443, configuration=configuration,
+            create_protocol=Http3Protocol, wait_connected=True,
+        ) as protocol:
+            connected_ms = round((time.perf_counter() - started) * 1000, 2)
+            request_started = time.perf_counter()
+            response = await protocol.get(host, path)
+            request_ms = round((time.perf_counter() - request_started) * 1000, 2)
+            status_header = next((v for k, v in response["headers"] if k == ":status"), None)
+            protocol.close()
+        return {
+            "status": "up" if status_header and int(status_header) < 500 else "degraded",
+            "transport": "http3_quic", "host": host, "http_version": "HTTP/3",
+            "http_status": int(status_header) if status_header else None,
+            "quic_connect_ms": connected_ms, "request_rtt_ms": request_ms,
+            "content_bytes": response["body_bytes"], "alpn": "h3",
+        }
+
+    try:
+        result = asyncio.run(asyncio.wait_for(perform(), timeout=timeout * 3 + 1))
+        return result
+    except Exception as exc:
+        return {
+            "status": "down", "transport": "http3_quic", "host": host,
+            "error_type": type(exc).__name__,
+            "error": "HTTP/3 over UDP/443 failed or timed out; UDP may be blocked or HTTP/3 unavailable.",
+        }
+
+
+def _safe_probe(name: str, protocol: str, operation: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    try:
+        result = operation()
+        return {"name": name, "protocol": protocol, **result}
+    except Exception as exc:
+        import re
+        message = re.sub(
+            r"(?i)(https?|socks5h?)://[^/@\s]+@",
+            r"\1://[redacted]@",
+            str(exc),
+        )
+        return {
+            "name": name, "protocol": protocol, "status": "down",
+            "error_type": type(exc).__name__, "error": message[:240],
+        }
+
+def run_network_diagnostics(
+    host: str = "discord.com", *, timeout: float = 3.0, samples: int = 3,
+    include_udp: bool = True, include_doh: bool = True, include_dot: bool = True,
+    include_websocket: bool = True, include_http3: bool = True,
+) -> dict[str, Any]:
+    """Run bounded DNS, TCP, UDP, TLS, HTTPS, WSS and optional QUIC diagnostics."""
+    if not host or any(char.isspace() for char in host) or "/" in host:
+        raise ValueError("host must be a hostname, not a URL or path")
+    if not 0.2 <= timeout <= 30 or not 1 <= samples <= 10:
+        raise ValueError("timeout must be 0.2–30 seconds and samples 1–10")
+
+    def system_dns() -> dict[str, Any]:
+        started = time.perf_counter()
+        answers = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        ipv4 = list(dict.fromkeys(item[4][0] for item in answers if item[0] == socket.AF_INET))
+        ipv6 = list(dict.fromkeys(item[4][0] for item in answers if item[0] == socket.AF_INET6))
+        return {
+            "status": "up" if ipv4 or ipv6 else "down", "transport": "system_dns",
+            "rtt_ms": round((time.perf_counter() - started) * 1000, 2),
+            "ipv4": ipv4, "ipv6": ipv6,
+        }
+
+    jobs: list[tuple[str, str, Callable[[], dict[str, Any]]]] = [
+        ("System DNS", "DNS", system_dns),
+        ("TCP connect", "TCP", lambda: probe_tcp_connect(
+            host, addresses=[item[4][0] for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)],
+            port=443, samples=samples, timeout=timeout,
+        )),
+        ("TLS handshake", "TLS", lambda: probe_tls_handshake(host, timeout=timeout)),
+        ("HTTPS · HTTP/1.1", "HTTPS", lambda: probe_http(host, http2=False, timeout=timeout)),
+        ("HTTPS · HTTP/2", "HTTPS", lambda: probe_http(host, http2=True, timeout=timeout)),
+    ]
+    for resolver in DNS_RESOLVERS:
+        jobs.append((
+            f"DNS · {resolver['name']} UDP", "DNS/UDP",
+            lambda item=resolver: probe_dns_server(item["ip"], host, transport="udp", timeout=timeout),
+        ))
+        jobs.append((
+            f"DNS · {resolver['name']} TCP", "DNS/TCP",
+            lambda item=resolver: probe_dns_server(item["ip"], host, transport="tcp", timeout=timeout),
+        ))
+    # Explicitly test modern AAAA and HTTPS/SVCB (type 65) records as well as A.
+    jobs.extend([
+        ("DNS · Cloudflare AAAA UDP", "DNS/UDP",
+         lambda: probe_dns_server("1.1.1.1", host, transport="udp", record_type="AAAA", timeout=timeout)),
+        ("DNS · Cloudflare HTTPS/SVCB UDP", "DNS/UDP",
+         lambda: probe_dns_server("1.1.1.1", host, transport="udp", record_type="HTTPS", timeout=timeout)),
+    ])
+    if include_dot:
+        resolver = DNS_RESOLVERS[0]
+        jobs.append((
+            "DNS · Cloudflare DoT", "DNS/TLS",
+            lambda item=resolver: probe_dns_over_tls(
+                item["ip"], item["tls_name"], host, timeout=timeout,
+            ),
+        ))
+    if include_doh:
+        for resolver in DOH_RESOLVERS:
+            jobs.append((
+                resolver["name"], "DNS/HTTPS",
+                lambda item=resolver: probe_dns_over_https(
+                    item["url"], item["name"], host, timeout=timeout,
+                ),
+            ))
+        jobs.append((
+            "DNS · Cloudflare DoH HTTPS/SVCB", "DNS/HTTPS",
+            lambda: probe_dns_over_https(
+                DOH_RESOLVERS[0]["url"], DOH_RESOLVERS[0]["name"], host,
+                record_type="HTTPS", timeout=timeout,
+            ),
+        ))
+    if include_udp:
+        for label, stun_host, stun_port in STUN_SERVERS:
+            jobs.append((
+                label, "UDP/STUN",
+                lambda h=stun_host, p=stun_port: probe_stun(
+                    h, p, timeout=timeout, samples=samples,
+                ),
+            ))
+    if include_websocket:
+        jobs.append((
+            "Discord Gateway WebSocket", "WSS",
+            lambda: probe_gateway_websocket(timeout=timeout),
+        ))
+    if include_http3:
+        jobs.append((
+            "HTTPS · HTTP/3 (QUIC)", "HTTP/3",
+            lambda: probe_http3(host, timeout=timeout),
+        ))
+
+    with ThreadPoolExecutor(max_workers=min(12, len(jobs))) as executor:
+        probes = list(executor.map(
+            lambda job: _safe_probe(job[0], job[1], job[2]), jobs,
+        ))
+    for result in probes:
+        if result.get("status") == "up":
+            result["status"] = "up"
+    return {
+        "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "host": host, "timeout_seconds": timeout, "samples": samples,
+        "probes": probes,
+        "summary": {
+            "up": sum(item.get("status") == "up" for item in probes),
+            "degraded": sum(item.get("status") == "degraded" for item in probes),
+            "down": sum(item.get("status") == "down" for item in probes),
+            "unavailable": sum(item.get("status") == "unavailable" for item in probes),
+        },
+        "notes": [
+            "Direct TCP/TLS/DNS/UDP probes bypass HTTP proxy settings; HTTP(S) probes honour HTTPX environment proxy settings.",
+            "DNSSEC AD is reported from the resolver; this tool does not perform local DNSSEC chain validation.",
+            "UDP RTT requires an application response and is measured with DNS or STUN, not arbitrary empty UDP datagrams.",
+            "HTTP/3 uses QUIC over UDP/443 and requires the optional aioquic extra.",
+        ],
+    }
