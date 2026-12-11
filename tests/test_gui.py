@@ -196,14 +196,16 @@ def test_pwa_is_packaged_and_declares_installable_mobile_metadata():
     html = (web_dir / "index.html").read_text(encoding="utf-8")
     manifest = json.loads((web_dir / "manifest.webmanifest").read_text(encoding="utf-8"))
     worker = (web_dir / "sw.js").read_text(encoding="utf-8")
+    app_script = (web_dir / "app.js").read_text(encoding="utf-8")
 
     assert 'rel="manifest"' in html
     assert 'name' in manifest and manifest["name"] == "Discord API Trace"
     assert manifest["display"] == "standalone"
     assert manifest["start_url"] == "./"
     assert 'apple-mobile-web-app-capable' in html
-    assert "serviceWorker.register" in html
-    assert "addEventListener('fetch'" in worker
+    assert "serviceWorker" in html
+    assert "serviceWorker.register" in app_script
+    assert 'addEventListener("fetch"' in worker
 
 
 def test_browser_capabilities_distinguish_web_checks_from_os_level_probes():
