@@ -1,6 +1,6 @@
 {
   "name": "discord-api-trace",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "description": "Optional Node.js-managed documentation quality tooling for Discord API Trace (Python application with live network telemetry).",
   "scripts": {

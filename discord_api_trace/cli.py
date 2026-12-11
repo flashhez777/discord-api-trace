@@ -12,6 +12,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+import webbrowser
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -28,6 +29,12 @@ from rich.table import Table
 
 from . import __version__
 from .logging_config import configure_logging
+from .github_auth import (
+    GitHubAuthError,
+    check_community_status,
+    poll_for_access_token,
+    request_device_authorization,
+)
 from .metrics import render_prometheus, render_vantage_prometheus
 from .network import probe_icmp_echo, probe_tcp_connect
 from .state import StateStore
@@ -964,6 +971,69 @@ def _add_ping_arguments(ping_parser: argparse.ArgumentParser) -> None:
     ping_parser.add_argument("--json", action="store_true", help="Emit newline-delimited JSON samples")
 
 
+def cmd_auth(args: argparse.Namespace) -> int:
+    """Authorize this CLI as a GitHub App and verify the requested community actions."""
+    client_id = args.client_id or os.environ.get("DISCORD_API_TRACE_GITHUB_CLIENT_ID", "")
+    if not client_id.strip():
+        stderr_console.print(
+            "[red]GitHub App Client ID is not configured.[/red] Create the app and enable "
+            "Device Flow (see docs/GITHUB_APP_SETUP.md), then set "
+            "DISCORD_API_TRACE_GITHUB_CLIENT_ID."
+        )
+        return 2
+
+    try:
+        with httpx.Client(timeout=15.0, follow_redirects=False) as client:
+            device = request_device_authorization(client, client_id)
+            console.print("\n[bold cyan]Discord API Trace · GitHub authorization[/bold cyan]")
+            console.print(f"Open: [link={device.verification_uri}]{device.verification_uri}[/link]")
+            console.print(f"Enter code: [bold yellow]{device.user_code}[/bold yellow]")
+            console.print("Approve the Discord API Trace GitHub App in your browser.")
+            try:
+                opened = webbrowser.open(device.verification_uri)
+            except Exception:
+                opened = False
+            if not opened:
+                console.print("The browser could not be opened automatically; use the URL above.")
+            console.print("Waiting for GitHub authorization. Press Ctrl+C to cancel.")
+            access_token = poll_for_access_token(client, client_id, device)
+            status = check_community_status(client, access_token)
+    except GitHubAuthError as exc:
+        stderr_console.print(f"[red]GitHub authorization failed:[/red] {exc}")
+        return 2
+    except KeyboardInterrupt:
+        stderr_console.print("\nGitHub authorization cancelled.")
+        return 130
+
+    console.print(f"Signed in as [bold]{status.login}[/bold].")
+    if status.repository_starred:
+        console.print("[green]Repository star verified.[/green]")
+    else:
+        console.print(
+            "[yellow]Star the repository:[/yellow] "
+            "https://github.com/flashhez777/discord-api-trace"
+        )
+    if status.maintainer_follow_exempt:
+        console.print("[green]Maintainer account — self-follow check exempt.[/green]")
+    elif status.maintainer_followed:
+        console.print("[green]Maintainer follow verified.[/green]")
+    else:
+        console.print(
+            "[yellow]Follow the maintainer:[/yellow] https://github.com/flashhez777"
+        )
+
+    if not status.complete:
+        console.print(
+            "After completing the missing GitHub actions, run "
+            "[bold]discord-api-trace auth[/bold] again."
+        )
+        return 1
+
+    console.print("[bold green]GitHub authorization and community checks completed.[/bold green]")
+    console.print("The access token was kept in memory and discarded; no token file was created.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="discord-api-trace",
@@ -1064,6 +1134,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Export the latest telemetry and local 24-hour rollups in Prometheus text format",
     )
     metrics_parser.set_defaults(func=cmd_metrics)
+
+    auth_parser = subparsers.add_parser("auth", help="Authorize with GitHub and check repository star/follow status")
+    auth_parser.add_argument("--client-id", help="GitHub App Client ID (or DISCORD_API_TRACE_GITHUB_CLIENT_ID)")
+    auth_parser.set_defaults(func=cmd_auth)
 
     history_parser = subparsers.add_parser("history", help="Show previously detected service/API events")
     history_parser.add_argument("--limit", type=int, default=25, help="Maximum number of events to show")

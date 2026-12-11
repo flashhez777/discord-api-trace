@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml)
 
-- **Version:** `0.6.0`
+- **Version:** `0.7.0`
 - **Runtime:** Python 3.11+
 - **Windows installer:** PowerShell 5.1+
 - **Platforms:** Windows, Linux, and macOS
@@ -125,6 +125,12 @@ Each sample records:
 
 `ping` produces continuous ICMP Echo RTT samples across Windows, Linux and macOS when the platform ping facility is available, with explicit TCP-connect fallback. Ping rolling statistics are in-memory for that command session, independently of `watch`. `status` calculates sample availability and p50/p95 for request latency, direct TCP-connect RTT, packet loss and Gateway Ping/Pong RTT over retained telemetry samples. `metrics` exports local telemetry and stored multi-vantage node rollups in Prometheus text format. `doctor` checks the local Python runtime, state read/write access, DNS and proxy configuration; it reports proxy schemes/bypass decisions only and never prints proxy URLs or credentials. These are sample-based measurements from the monitor's own network path, not Discord's internal metrics.
 
+## GitHub App authorization
+
+The optional `discord-api-trace auth` command uses GitHub App Device Flow. It verifies the signed-in GitHub identity, whether the account starred this repository, and whether it follows `flashhez777`. It never modifies stars or follows: complete missing actions yourself on GitHub, then run `discord-api-trace auth` again. The temporary access token remains in memory and is discarded when the command exits.
+
+Create and configure your own GitHub App Client ID by following [GitHub App setup](docs/GITHUB_APP_SETUP.md). Discord API Trace does not use a Discord account, bot token, or Discord OAuth. GitHub authorization is separate from network telemetry.
+
 ## Public API change tracking
 
 The original publication/specification scanner remains available separately:
@@ -146,7 +152,7 @@ Use `scan` for published API changes. Use `trace` or `watch` for full service te
 
 ## State, safety and diagnostics
 
-The v0.6.0 local state schema remains version 4. Older v1/v2/v3 state files migrate additively. Multi-vantage measurements are stored separately in `vantages.sqlite3` with bounded retention. A cross-process lock plus merge-safe atomic writes protect the shared state when `scan` and `watch` run at the same time; scanner baselines, telemetry samples and event history are retained independently.
+The v0.7.0 local state schema remains version 4. Older v1/v2/v3 state files migrate additively. Multi-vantage measurements are stored separately in `vantages.sqlite3` with bounded retention. A cross-process lock plus merge-safe atomic writes protect the shared state when `scan` and `watch` run at the same time; scanner baselines, telemetry samples and event history are retained independently.
 
 HTTP bodies have per-target size caps, and JSON endpoints reject truncated or malformed payloads instead of parsing partial data. HTTP 429 responses are labelled as rate-limited with Retry-After details. Optional incident-history feeds refresh every five minutes; failed refreshes back off for at least 60 seconds and do not mark Discord's live service health as degraded.
 
@@ -194,6 +200,8 @@ npm run lint:md
 ```
 
 See [telemetry architecture](docs/TELEMETRY.md), [multi-vantage deployment](docs/MULTI_VANTAGE.md), [source policy](docs/SOURCES.md), and [Discord API research notes](docs/DISCORD_API_RESEARCH.md).
+
+On Windows, the installer opens a separate PowerShell window after installation. When `DISCORD_API_TRACE_GITHUB_CLIENT_ID` is configured, that window runs GitHub sign-in and the read-only star/follow checks before starting `discord-api-trace watch`; without a Client ID, it starts the monitor directly. Pass `-NoLaunch` to a locally downloaded installer script to suppress the window.
 
 ## License
 

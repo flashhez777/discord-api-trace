@@ -334,3 +334,20 @@ def test_cli_exposes_agent_collector_and_vantages_commands():
     assert vantages.command == "vantages"
     assert vantages.hours == 6
     assert vantages.json is True
+
+
+
+def test_cli_exposes_github_app_device_authentication():
+    args = build_parser().parse_args(["auth", "--client-id", "Iv23exampleClientId"])
+
+    assert args.command == "auth"
+    assert args.client_id == "Iv23exampleClientId"
+
+
+
+def test_cmd_auth_requires_client_id_without_network(monkeypatch, capsys):
+    monkeypatch.delenv("DISCORD_API_TRACE_GITHUB_CLIENT_ID", raising=False)
+    args = build_parser().parse_args(["auth"])
+
+    assert cli.cmd_auth(args) == 2
+    assert "DISCORD_API_TRACE_GITHUB_CLIENT_ID" in capsys.readouterr().err
