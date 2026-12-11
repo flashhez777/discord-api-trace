@@ -159,6 +159,31 @@ def test_doctor_json_reports_safe_runtime_proxy_dns_and_state_details(
     assert "proxy.example" not in output
 
 
+
+def test_doctor_json_reports_safe_tls_trust_sources(monkeypatch, capsys, tmp_path):
+    import discord_api_trace.cli as cli
+
+    ca_file = tmp_path / "private-ca.pem"
+    ca_file.write_text("test CA", encoding="ascii")
+    monkeypatch.setenv("DISCORD_API_TRACE_CA_FILE", str(ca_file))
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    monkeypatch.setattr(cli, "resolve_host", lambda _host: (["203.0.113.8"], 1.25, None))
+    args = build_parser().parse_args(["doctor", "--json"])
+    args.data_dir = tmp_path / "state"
+
+    assert cli.cmd_doctor(args) == 0
+    output = capsys.readouterr().out
+    report = json.loads(output)
+
+    assert report["tls"]["verification"] == "required"
+    assert report["tls"]["system_trust_store"] is True
+    assert report["tls"]["additional_ca_sources"]["DISCORD_API_TRACE_CA_FILE"] == {
+        "configured": True,
+        "available": True,
+    }
+    assert str(tmp_path) not in output
+
 def test_cli_exposes_doctor_json_command():
     args = build_parser().parse_args(["doctor", "--json"])
     assert args.command == "doctor"
