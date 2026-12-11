@@ -233,3 +233,37 @@ def test_repository_owner_still_gets_star_checked_but_self_follow_is_exempt():
     assert status.maintainer_follow_exempt is True
     assert status.complete is True
     assert calls == ["/user", "/user/starred/flashhez777/discord-api-trace"]
+
+
+
+def test_polling_honors_server_slow_down_interval_above_sixty_seconds():
+    responses = iter(
+        [
+            {"error": "slow_down", "interval": 75},
+            {"access_token": "ghu_delayed-token", "token_type": "bearer"},
+        ]
+    )
+    waits = []
+    clock = [0.0]
+
+    def handler(_request):
+        return httpx.Response(200, json=next(responses))
+
+    def sleep(seconds):
+        waits.append(seconds)
+        clock[0] += seconds
+
+    device = DeviceAuthorization(
+        device_code="private-device-code",
+        user_code="ABCD-EFGH",
+        verification_uri="https://github.com/login/device",
+        expires_in=120,
+        interval=5,
+    )
+    with _client(handler) as client:
+        token = poll_for_access_token(
+            client, "client-id", device, sleep=sleep, monotonic=lambda: clock[0]
+        )
+
+    assert token == "ghu_delayed-token"
+    assert waits == [5.0, 75.0]
