@@ -411,7 +411,13 @@ def probe_stun(
     socket_factory: Callable[..., Any] = socket.socket,
 ) -> dict[str, Any]:
     """Measure UDP request/response RTT and NAT-mapped endpoint with STUN Binding."""
-    addresses = socket.getaddrinfo(host, port, type=socket.SOCK_DGRAM)
+    addresses, dns_ms, dns_error, dns_attempts = resolve_address_info(
+        host,
+        port,
+        socktype=socket.SOCK_DGRAM,
+    )
+    if dns_error is not None:
+        raise dns_error
     candidates = list(dict.fromkeys((item[0], item[4][0]) for item in addresses))
     if not candidates:
         raise OSError("STUN hostname did not resolve")
@@ -442,6 +448,7 @@ def probe_stun(
     return {
         "status": "up" if successful else "down", "transport": "stun_udp",
         "server": host, "port": port, "samples_ms": successful,
+        "dns_ms": dns_ms, "dns_attempts": dns_attempts,
         "attempts": samples, "successes": len(successful),
         "packet_loss_pct": round((samples - len(successful)) / samples * 100, 2),
         "min_ms": min(successful) if successful else None,
