@@ -479,8 +479,9 @@ def test_windows_icon_messages_use_pointer_sized_lparam_without_truncation():
     _send_windows_icon_messages(user32, window, icon_handle)
 
     send_message = user32.SendMessageW
-    assert send_message.argtypes[-1].__name__ == "c_long" or send_message.argtypes[-1] == cli.ctypes.c_ssize_t
-    assert send_message.calls[0][3].value == icon_handle
-    assert send_message.calls[1][3].value == icon_handle
+    assert send_message.argtypes[-1] == cli.ctypes.c_ssize_t
+    pointer_mask = (1 << (cli.ctypes.sizeof(cli.ctypes.c_void_p) * 8)) - 1
+    assert send_message.calls[0][3].value & pointer_mask == icon_handle
+    assert send_message.calls[1][3].value & pointer_mask == icon_handle
     assert send_message.calls[0][2].value == 0
     assert send_message.calls[1][2].value == 1
