@@ -281,3 +281,23 @@ def test_installers_install_optional_socks_proxy_support():
     assert 'websockets>=15,<18' in project
     assert 'python-socks[asyncio]' in project
     assert 'socksio' in project
+
+def test_windows_installer_stops_installed_venv_processes_even_without_a_running_task():
+    installer = Path("install.ps1").read_text(encoding="utf-8")
+
+    assert "function Stop-ExistingDashboardProcesses" in installer
+    assert "Get-CimInstance -ClassName Win32_Process" in installer
+    assert "ExecutablePath" in installer
+    assert "Stop-Process -Id" in installer
+    assert "Stop-ExistingDashboardProcesses" in installer
+
+
+def test_windows_installer_smoke_tests_destination_filesystem_and_falls_back_to_supported_python():
+    installer = Path("install.ps1").read_text(encoding="utf-8")
+
+    assert "[string]$ProbeParent" in installer
+    assert "-ProbeParent $parent" in installer
+    assert "Find-Python -SupportedOnly -ExcludeVersion" in installer
+    assert "Python.Python.3.12" in installer
+    assert "Removing incomplete virtual environment" in installer
+    assert "Could not create a working venv in the installation directory" in installer

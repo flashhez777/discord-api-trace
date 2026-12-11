@@ -196,9 +196,23 @@ function Refresh-Path {
 function Test-PythonVenvSupport {
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
-        [string[]]$ArgumentList = @()
+        [string[]]$ArgumentList = @(),
+        [string]$ProbeParent
     )
-    $probePath = Join-Path ([IO.Path]::GetTempPath()) ('discord-api-trace-python-probe-' + [Guid]::NewGuid().ToString('N'))
+    $probeRoot = if ([string]::IsNullOrWhiteSpace($ProbeParent)) {
+        [IO.Path]::GetTempPath()
+    } else {
+        [IO.Path]::GetFullPath($ProbeParent)
+    }
+    if (-not (Test-Path -LiteralPath $probeRoot -PathType Container)) {
+        try {
+            New-Item -ItemType Directory -Force -Path $probeRoot -ErrorAction Stop | Out-Null
+        } catch {
+            Write-Log -Level WARN -Message ("Could not create Python venv probe directory '{0}': {1}" -f $probeRoot, $_.Exception.GetBaseException().Message)
+            return $false
+        }
+    }
+    $probePath = Join-Path $probeRoot ('.discord-api-trace-python-probe-' + [Guid]::NewGuid().ToString('N'))
     $probePython = Join-Path $probePath 'Scripts\python.exe'
     $probePythonw = Join-Path $probePath 'Scripts\pythonw.exe'
     $result = $null
@@ -213,27 +227,35 @@ function Test-PythonVenvSupport {
         $details = @($result.Output | ForEach-Object { [string]$_ })
         if ($null -ne $check) { $details += @($check.Output | ForEach-Object { [string]$_ }) }
         $detailText = @($details | Select-Object -Last 10) -join ' | '
-        Write-Log -Level WARN -Message ("Rejected Python runtime '{0}' because it could not create a working Windows venv. Output: {1}" -f $FilePath, $detailText)
+        Write-Log -Level WARN -Message ("Rejected Python runtime '{0}' because it could not create a working Windows venv under '{1}'. Output: {2}" -f $FilePath, $probeRoot, $detailText)
         return $false
     } catch {
-        Write-Log -Level WARN -Message ("Python venv smoke test failed for '{0}': {1}" -f $FilePath, $_.Exception.GetBaseException().Message)
+        Write-Log -Level WARN -Message ("Python venv smoke test failed for '{0}' under '{1}': {2}" -f $FilePath, $probeRoot, $_.Exception.GetBaseException().Message)
         return $false
     } finally {
-        if (Test-Path -LiteralPath $probePath) { Remove-Item -LiteralPath $probePath -Recurse -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $probePath) {
+            Remove-Item -LiteralPath $probePath -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 function Find-Python {
+    param(
+        [switch]$SupportedOnly,
+        [string]$ExcludeVersion
+    )
     $candidates = @(
-        # Prefer runtimes covered by the project's Windows CI matrix. The
-        # generic launcher remains a fallback for newer/older valid runtimes.
         @{ Exe = "py"; Args = @("-3.12") },
         @{ Exe = "py"; Args = @("-3.11") },
-        @{ Exe = "py"; Args = @("-3") },
         @{ Exe = "python3.12"; Args = @() },
-        @{ Exe = "python3.11"; Args = @() },
-        @{ Exe = "python"; Args = @() },
-        @{ Exe = "python3"; Args = @() }
+        @{ Exe = "python3.11"; Args = @()}
     )
+    if (-not $SupportedOnly) {
+        $candidates += @(
+            @{ Exe = "py"; Args = @("-3") },
+            @{ Exe = "python"; Args = @() },
+            @{ Exe = "python3"; Args = @() }
+        )
+    }
 
     foreach ($candidate in $candidates) {
         $application = Get-Command $candidate.Exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -249,6 +271,12 @@ function Find-Python {
 
         if ($probe.ExitCode -eq 0) {
             $version = [string]($probe.Output | Select-Object -Last 1)
+            $versionParts = @($version -split '\.')
+            $versionKey = if ($versionParts.Count -ge 2) { "$($versionParts[0]).$($versionParts[1])" } else { $version }
+            if (-not [string]::IsNullOrWhiteSpace($ExcludeVersion) -and $versionKey -eq $ExcludeVersion) {
+                Write-Log -Level DEBUG -Message ("Skipping Python {0} because recovery excludes that runtime." -f $version)
+                continue
+            }
             if (Test-PythonVenvSupport -FilePath $application.Source -ArgumentList @($candidate.Args)) {
                 Write-Log -Level INFO -Message ("Selected Python {0} from {1}; Windows venv launcher smoke test passed." -f $version, $application.Source)
                 return @{
@@ -308,40 +336,97 @@ function New-PythonVirtualEnvironment {
         New-Item -ItemType Directory -Force -Path $parent -ErrorAction Stop | Out-Null
     }
 
-    Write-Step 'Checking Python venv and ensurepip support ...'
-    $runtimeArgs = @($Python.Args) + @('-c', "import sys, venv, ensurepip; print('Interpreter:', sys.executable); print('Version:', sys.version.replace(chr(10), ' ')); print('Base prefix:', sys.base_prefix)")
-    Invoke-LoggedCommand -FilePath $Python.Exe -ArgumentList $runtimeArgs -FailureMessage 'The selected Python runtime cannot import venv and ensurepip'
+    $pythonCandidates = New-Object 'System.Collections.Generic.List[object]'
+    $pythonCandidates.Add($Python)
+    $lastFailure = $null
+    $fallbackAttempted = $false
 
-    if (Test-Path -LiteralPath $fullVenvPath) {
-        $existingVenv = Get-Item -LiteralPath $fullVenvPath -Force
-        if (($existingVenv.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-            throw "Refusing to clear a virtual-environment path that is a reparse point: $fullVenvPath"
+    while ($pythonCandidates.Count -gt 0) {
+        $candidate = $pythonCandidates[0]
+        $pythonCandidates.RemoveAt(0)
+        Write-Step ("Checking Python {0} against the installation filesystem ..." -f $candidate.Version)
+
+        $runtimeArgs = @($candidate.Args) + @('-c', "import sys, venv, ensurepip; print('Interpreter:', sys.executable); print('Version:', sys.version.replace(chr(10), ' ')); print('Base prefix:', sys.base_prefix)")
+        $runtimeCheck = Invoke-NativeProcess -FilePath $candidate.Exe -ArgumentList $runtimeArgs -FailureMessage 'The selected Python runtime cannot import venv and ensurepip' -AllowFailure -ShowOutput
+        if ($runtimeCheck.ExitCode -ne 0) {
+            $lastFailure = "Python $($candidate.Version) cannot import venv/ensurepip."
+        } elseif (-not (Test-PythonVenvSupport -FilePath $candidate.Exe -ArgumentList @($candidate.Args) -ProbeParent $parent)) {
+            $lastFailure = "Python $($candidate.Version) cannot create python.exe, pythonw.exe and pip in the installation directory."
+        } else {
+            if (Test-Path -LiteralPath $fullVenvPath) {
+                $existingVenv = Get-Item -LiteralPath $fullVenvPath -Force
+                if (($existingVenv.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    throw "Refusing to replace a virtual-environment path that is a reparse point: $fullVenvPath"
+                }
+                if (-not $existingVenv.PSIsContainer) {
+                    throw "The virtual-environment path exists but is not a directory: $fullVenvPath"
+                }
+                Write-Step "Removing incomplete virtual environment from the previous installation ..."
+                Remove-Item -LiteralPath $fullVenvPath -Recurse -Force -ErrorAction Stop
+                if (Test-Path -LiteralPath $fullVenvPath) {
+                    throw "Could not remove the previous virtual environment at '$fullVenvPath'. Close any process using it and retry."
+                }
+            }
+
+            Write-Step "Creating the isolated Python environment at $fullVenvPath ..."
+            $venvArguments = @($candidate.Args) + @('-m', 'venv', $fullVenvPath)
+            $createResult = Invoke-NativeProcess -FilePath $candidate.Exe -ArgumentList $venvArguments -FailureMessage "Python failed while creating the virtual environment at '$fullVenvPath'" -AllowFailure -ShowOutput
+
+            if (
+                $createResult.ExitCode -eq 0
+                -and (Test-Path -LiteralPath $expectedPython -PathType Leaf)
+                -and (Test-Path -LiteralPath $expectedPythonw -PathType Leaf)
+            ) {
+                $verifyCode = "import sys; print('Virtual environment:', sys.executable); print('Prefix:', sys.prefix); assert sys.prefix != sys.base_prefix, 'Python did not enter the virtual environment'"
+                $verify = Invoke-NativeProcess -FilePath $expectedPython -ArgumentList @('-c', $verifyCode) -FailureMessage 'The new virtual-environment Python failed its startup check' -AllowFailure -ShowOutput
+                $pipCheck = Invoke-NativeProcess -FilePath $expectedPython -ArgumentList @('-m', 'pip', '--version') -FailureMessage 'The new virtual-environment pip bootstrap check failed' -AllowFailure -ShowOutput
+                if ($verify.ExitCode -eq 0 -and $pipCheck.ExitCode -eq 0) {
+                    Write-Ok ("Python {0} virtual environment created and verified." -f $candidate.Version)
+                    return $expectedPython
+                }
+                $lastFailure = "Python $($candidate.Version) created the venv files, but interpreter startup or pip bootstrap failed."
+            } else {
+                $outputTail = @($createResult.Output | ForEach-Object { [string]$_ } | Select-Object -Last 12) -join ' | '
+                $lastFailure = "Python $($candidate.Version) failed to create the venv files (exit $($createResult.ExitCode)). $outputTail"
+            }
+
+            if (Test-Path -LiteralPath $fullVenvPath) {
+                Write-Log -Level WARN -Message "Removing incomplete virtual environment after failed creation attempt."
+                try {
+                    Remove-Item -LiteralPath $fullVenvPath -Recurse -Force -ErrorAction Stop
+                } catch {
+                    Write-Log -Level WARN -Message ("Could not completely remove the partial venv: {0}" -f $_.Exception.GetBaseException().Message)
+                }
+            }
         }
-        if (-not $existingVenv.PSIsContainer) {
-            throw "The virtual-environment path exists but is not a directory: $fullVenvPath"
+
+        Write-Log -Level WARN -Message $lastFailure
+        if (-not $fallbackAttempted) {
+            $fallbackAttempted = $true
+            $versionParts = @(([string]$candidate.Version) -split '\.')
+            $excludeVersion = if ($versionParts.Count -ge 2) { "$($versionParts[0]).$($versionParts[1])" } else { "" }
+            $fallback = Find-Python -SupportedOnly -ExcludeVersion $excludeVersion
+
+            if ($null -eq $fallback -and $excludeVersion -ne "3.12") {
+                $winget = Get-Command "winget" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($null -ne $winget) {
+                    Write-Step "Installing supported Python 3.12 as a recovery runtime ..."
+                    Invoke-LoggedCommand -FilePath $winget.Source -ArgumentList @("install", "--exact", "--id", "Python.Python.3.12", "--silent", "--accept-package-agreements", "--accept-source-agreements") -FailureMessage "Could not install supported Python 3.12 after the selected runtime failed at the installation path"
+                    Refresh-Path
+                    $fallback = Find-Python -SupportedOnly -ExcludeVersion $excludeVersion
+                }
+            }
+
+            if ($null -ne $fallback) {
+                Write-Log -Level INFO -Message ("Retrying venv creation with supported Python {0} from {1}." -f $fallback.Version, $fallback.Exe)
+                $pythonCandidates.Add($fallback)
+            } else {
+                Write-Log -Level WARN -Message "No alternate CI-tested Python 3.11/3.12 runtime is available for venv recovery."
+            }
         }
     }
 
-    Write-Step "Creating the isolated Python environment at $fullVenvPath ..."
-    $venvArguments = @($Python.Args) + @('-m', 'venv', '--clear', $fullVenvPath)
-    Invoke-LoggedCommand -FilePath $Python.Exe -ArgumentList $venvArguments -FailureMessage "Python failed while creating the virtual environment at '$fullVenvPath'"
-
-    if (-not (Test-Path -LiteralPath $expectedPython -PathType Leaf)) {
-        $diagnosticCode = "import os, sys; p=sys.argv[1]; print('Interpreter:', sys.executable); print('Base prefix:', sys.base_prefix); print('Venv path:', p); print('Venv exists:', os.path.isdir(p)); print('Scripts exists:', os.path.isdir(os.path.join(p, 'Scripts'))); print('python.exe exists:', os.path.isfile(os.path.join(p, 'Scripts', 'python.exe')))"
-        $diagnosticArgs = @($Python.Args) + @('-c', $diagnosticCode, $fullVenvPath)
-        $diagnostic = Invoke-NativeProcess -FilePath $Python.Exe -ArgumentList $diagnosticArgs -FailureMessage 'Could not inspect the incomplete virtual environment' -AllowFailure -ShowOutput
-        $diagnosticText = @($diagnostic.Output | ForEach-Object { [string]$_ }) -join '; '
-        throw "Python returned from venv creation but did not create '$expectedPython'. Selected interpreter: $($Python.Exe) ($($Python.Version)). Diagnostic: $diagnosticText. Check folder permissions, antivirus/Controlled Folder Access, and available disk space. See installer log: $script:LogPath"
-    }
-
-    if (-not (Test-Path -LiteralPath $expectedPythonw -PathType Leaf)) {
-        throw "The virtual environment created python.exe but not pythonw.exe: $expectedPythonw. Reinstall Python using the standard python.org Windows installer and enable the windowed interpreter."
-    }
-
-    $verifyCode = "import sys; print('Virtual environment:', sys.executable); print('Prefix:', sys.prefix); assert sys.prefix != sys.base_prefix, 'Python did not enter the virtual environment'"
-    Invoke-LoggedCommand -FilePath $expectedPython -ArgumentList @('-c', $verifyCode) -FailureMessage 'The new virtual-environment Python failed its startup check'
-    Write-Ok 'Python virtual environment created and verified'
-    return $expectedPython
+    throw "Could not create a working venv in the installation directory '$parent'. $lastFailure Selected Python runtime: $($Python.Exe) ($($Python.Version)). The installer checked the destination filesystem, removed incomplete venv files and tried a supported Python fallback. Close any remaining Discord API Trace process, check antivirus/Controlled Folder Access and folder permissions, or install standard Python 3.12 from https://www.python.org/downloads/. See installer log: $script:LogPath"
 }
 function Resolve-ReleaseTag {
     param(
@@ -507,28 +592,80 @@ function Assert-ReleaseArchive {
     } finally { $archive.Dispose() }
 }
 
+function Stop-ExistingDashboardProcesses {
+    $scriptsDirectory = Join-Path $script:InstallDir ".venv\Scripts"
+    if (-not (Test-Path -LiteralPath $scriptsDirectory -PathType Container)) { return }
+
+    $scriptsRoot = [IO.Path]::GetFullPath($scriptsDirectory).TrimEnd('\') + '\'
+    $foundProcesses = @()
+    try {
+        $foundProcesses = @(
+            Get-CimInstance -ClassName Win32_Process -Filter "Name = 'python.exe' OR Name = 'pythonw.exe'" -ErrorAction Stop |
+                Where-Object {
+                    $executable = [string]$_.ExecutablePath
+                    if ([string]::IsNullOrWhiteSpace($executable)) { return $false }
+                    try {
+                        $fullExecutable = [IO.Path]::GetFullPath($executable)
+                        $fullExecutable.StartsWith($scriptsRoot, [StringComparison]::OrdinalIgnoreCase)
+                    } catch { $false }
+                }
+        )
+    } catch {
+        Write-Log -Level WARN -Message ("Could not enumerate installed Python processes through WMI/CIM: {0}" -f $_.Exception.GetBaseException().Message)
+        return
+    }
+
+    $processIds = @($foundProcesses | ForEach-Object { [int]$_.ProcessId })
+    foreach ($process in $foundProcesses) {
+        try {
+            Write-Step ("Stopping existing Discord API Trace Python process {0} ..." -f $process.ProcessId)
+            Stop-Process -Id ([int]$process.ProcessId) -Force -ErrorAction Stop
+        } catch {
+            if (Get-Process -Id ([int]$process.ProcessId) -ErrorAction SilentlyContinue) {
+                throw "Could not stop Discord API Trace process $($process.ProcessId) using '$($process.ExecutablePath)'. Close the dashboard and retry. Details: $($_.Exception.GetBaseException().Message)"
+            }
+        }
+    }
+
+    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+        $remaining = @($processIds | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+        if ($remaining.Count -eq 0) {
+            if ($processIds.Count -gt 0) { Write-Ok "Existing Discord API Trace processes stopped" }
+            return
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    throw "Discord API Trace still has a Python process using the installation virtual environment. Close it and retry."
+}
+
 function Stop-ExistingStartupTask {
     $taskName = "Discord API Trace Dashboard"
-    if (-not (Get-Command -Name "Get-ScheduledTask" -ErrorAction SilentlyContinue)) { return }
-    $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-    if ($null -eq $task) { return }
-    $taskState = [string]$task.State
-    if ($taskState -ne "Running") { return }
-
-    Write-Step "Stopping the existing dashboard before updating its files ..."
-    try {
-        Stop-ScheduledTask -TaskName $taskName -ErrorAction Stop
-        for ($attempt = 0; $attempt -lt 15; $attempt++) {
-            Start-Sleep -Milliseconds 500
-            $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-            if ($null -eq $task) { Write-Ok "Existing dashboard task stopped"; return }
-            $taskState = [string]$task.State
-            if ($taskState -ne "Running") { Write-Ok "Existing dashboard task stopped"; return }
-        }
-        throw "The task is still running after the stop request."
-    } catch {
-        throw "Could not stop the existing dashboard task before updating. Close Discord API Trace and retry. Details: $($_.Exception.GetBaseException().Message)"
+    $task = $null
+    if (Get-Command -Name "Get-ScheduledTask" -ErrorAction SilentlyContinue) {
+        $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
     }
+
+    if ($null -ne $task -and [string]$task.State -eq "Running") {
+        Write-Step "Stopping the existing dashboard startup task ..."
+        try {
+            Stop-ScheduledTask -TaskName $taskName -ErrorAction Stop
+            for ($attempt = 0; $attempt -lt 15; $attempt++) {
+                Start-Sleep -Milliseconds 500
+                $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+                if ($null -eq $task -or [string]$task.State -ne "Running") {
+                    Write-Ok "Existing dashboard task stopped"
+                    break
+                }
+            }
+            if ($null -ne $task -and [string]$task.State -eq "Running") {
+                throw "The task is still running after the stop request."
+            }
+        } catch {
+            throw "Could not stop the existing dashboard task before updating. Details: $($_.Exception.GetBaseException().Message)"
+        }
+    }
+
+    Stop-ExistingDashboardProcesses
 }
 
 function Add-InstallDirectoryToPath {
