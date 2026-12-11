@@ -114,6 +114,37 @@ def test_polling_honors_pending_slow_down_and_returns_bearer_token():
     assert waits == [2.0, 7.0]
 
 
+def test_polling_honors_http_429_retry():
+    statuses = iter([429, 200])
+    waits = []
+    clock = [0.0]
+
+    def handler(_request):
+        status = next(statuses)
+        if status == 429:
+            return httpx.Response(429, json={"message": "rate limited"})
+        return httpx.Response(200, json={"access_token": "ghu_token", "token_type": "bearer"})
+
+    def sleep(seconds):
+        waits.append(seconds)
+        clock[0] += seconds
+
+    device = DeviceAuthorization(
+        device_code="private-device-code",
+        user_code="ABCD-EFGH",
+        verification_uri="https://github.com/login/device",
+        expires_in=60,
+        interval=2,
+    )
+    with _client(handler) as client:
+        token = poll_for_access_token(
+            client, "client-id", device, sleep=sleep, monotonic=lambda: clock[0]
+        )
+
+    assert token == "ghu_token"
+    assert waits == [2.0, 7.0]
+
+
 def test_polling_stops_when_user_denies_authorization():
     device = DeviceAuthorization(
         device_code="private-device-code",
@@ -129,7 +160,7 @@ def test_polling_stops_when_user_denies_authorization():
             )
 
 
-def test_community_status_reports_star_and_follow_and_uses_read_only_gets():
+def test_community_status_checks_star_and_follow_using_get_only():
     calls = []
 
     def handler(request):
@@ -138,7 +169,7 @@ def test_community_status_reports_star_and_follow_and_uses_read_only_gets():
             return httpx.Response(200, json={"login": "test-user"})
         if request.url.path == "/user/starred/flashhez777/discord-api-trace":
             return httpx.Response(204)
-        if request.url.path == "/user/following/flashhez777":
+        if request.url.path == "/users/test-user/following/flashhez777":
             return httpx.Response(404)
         raise AssertionError(f"Unexpected endpoint: {request.url}")
 
@@ -152,30 +183,28 @@ def test_community_status_reports_star_and_follow_and_uses_read_only_gets():
     assert all(method == "GET" for method, _path in calls)
 
 
-def test_community_status_exempts_repository_maintainer_from_self_star_follow():
-    calls = []
-
+def test_community_status_reports_both_requirements_satisfied():
     def handler(request):
-        calls.append(request.url.path)
         if request.url.path == "/user":
-            return httpx.Response(200, json={"login": "FLASHHEZ777"})
-        raise AssertionError("Maintainer account must not call self-star or self-follow endpoints")
+            return httpx.Response(200, json={"login": "test-user"})
+        if request.url.path == "/user/starred/flashhez777/discord-api-trace":
+            return httpx.Response(204)
+        if request.url.path == "/users/test-user/following/flashhez777":
+            return httpx.Response(204)
+        raise AssertionError(f"Unexpected endpoint: {request.url}")
 
     with _client(handler) as client:
         status = check_community_status(client, "ghu_example-token")
 
-    assert status.login == "FLASHHEZ777"
     assert status.complete is True
-    assert status.maintainer_exempt is True
-    assert calls == ["/user"]
 
 
-def test_community_status_surfaces_missing_app_permissions():
+def test_community_status_surfaces_missing_star_permissions():
     def handler(request):
         if request.url.path == "/user":
             return httpx.Response(200, json={"login": "test-user"})
         return httpx.Response(403)
 
     with _client(handler) as client:
-        with pytest.raises(GitHubAuthError, match="missing the required read permission"):
+        with pytest.raises(GitHubAuthError, match="Metadata"):
             check_community_status(client, "ghu_example-token")
