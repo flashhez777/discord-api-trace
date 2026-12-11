@@ -6,6 +6,7 @@ reported exactly as Discord publishes it on its Statuspage component tree.
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import math
@@ -963,6 +964,63 @@ def _default_websocket_connect(uri: str, **kwargs: Any) -> Any:
     return connect(uri, **kwargs)
 
 
+def _is_retryable_gateway_connect_error(exc: BaseException) -> bool:
+    """Recognize transient connection/TLS timeouts, including wrapped OSErrors.
+
+    The WebSocket and proxy stacks may expose the same OpenSSL timeout as a
+    TimeoutError, ssl.SSLError, or a more generic OSError with a chained cause.
+    Certificate-verification failures are deliberately excluded.
+    """
+    chain: list[BaseException] = []
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen and len(chain) < 8:
+        chain.append(current)
+        seen.add(id(current))
+        current = current.__cause__ if current.__cause__ is not None else current.__context__
+
+    certificate_failure_markers = (
+        "certificate_verify_failed",
+        "certificate verify failed",
+        "self-signed certificate",
+        "hostname mismatch",
+        "certificate has expired",
+        "certificate is not yet valid",
+    )
+    for item in chain:
+        message = str(item).casefold()
+        if (
+            isinstance(item, ssl.SSLCertVerificationError)
+            or any(marker in message for marker in certificate_failure_markers)
+        ):
+            return False
+
+    handshake_timeout_markers = (
+        "handshake operation timed out",
+        "tls handshake timed out",
+        "ssl handshake timed out",
+        "timed out during opening handshake",
+        "connection timed out",
+        "connect timed out",
+        "operation timed out",
+    )
+    for item in chain:
+        if isinstance(item, (TimeoutError, socket.timeout, httpx.ConnectTimeout)):
+            return True
+        message = str(item).casefold()
+        if isinstance(item, ssl.SSLError) and "timed out" in message:
+            return True
+        if isinstance(item, OSError):
+            if getattr(item, "errno", None) == errno.ETIMEDOUT:
+                return True
+            if getattr(item, "winerror", None) == 10060:
+                return True
+            if any(marker in message for marker in handshake_timeout_markers):
+                return True
+
+    return False
+
+
 def _probe_gateway(
     gateway_url: str | None,
     resolver: Callable[[str], tuple[list[str], float, str | None]],
@@ -1045,12 +1103,7 @@ def _probe_gateway(
                 except Exception as exc:
                     # Retry only transient socket / TLS-handshake timeouts. Never
                     # retry certificate validation failures or protocol rejections.
-                    timed_out_ssl = isinstance(exc, ssl.SSLError) and "timed out" in str(exc).casefold()
-                    retryable_socket_error = (
-                        not isinstance(exc, ssl.SSLError)
-                        and isinstance(exc, (TimeoutError, socket.timeout, httpx.ConnectTimeout))
-                    )
-                    if attempt >= 1 or not (timed_out_ssl or retryable_socket_error):
+                    if attempt >= 1 or not _is_retryable_gateway_connect_error(exc):
                         raise
                     logger.info(
                         "Retrying Gateway WebSocket connection after transient setup failure (%d/2): %s",
@@ -1132,7 +1185,12 @@ def _probe_gateway(
             if connect_ms is not None
             else None
         )
-        logger.warning("Gateway WebSocket probe failed after %.2f ms: %s", probe_duration_ms, message)
+        logger.warning(
+            "Gateway WebSocket probe failed after %.2f ms (%d connection attempt(s)): %s",
+            probe_duration_ms,
+            connect_attempts,
+            message,
+        )
         # Only resolve a host after _gateway_uri has validated the official domain.
         return {
             "id": "discord-gateway",
