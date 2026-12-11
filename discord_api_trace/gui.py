@@ -25,6 +25,7 @@ from . import __version__
 from .diagnostics import run_network_diagnostics
 from .logging_config import configure_logging
 from .telemetry import collect_telemetry
+from .state import StateStore
 
 logger = logging.getLogger("discord_api_trace.gui")
 WEB_ROOT = Path(__file__).resolve().parent / "web"
@@ -151,6 +152,110 @@ def _default_data_dir() -> Path:
     return Path(base) / "discord-api-trace"
 
 
+
+class BackgroundTelemetryMonitor:
+    """Collect Discord telemetry continuously, independent of browser activity."""
+
+    def __init__(self, data_dir: str | os.PathLike[str], *, interval_seconds: int = 30,
+                 collector: Any = collect_telemetry) -> None:
+        if isinstance(interval_seconds, bool) or interval_seconds < 5:
+            raise ValueError("interval_seconds must be at least 5")
+        self.data_dir = Path(data_dir).expanduser()
+        self.interval_seconds = int(interval_seconds)
+        self.collector = collector
+        self._stop_event = threading.Event()
+        self._ready_event = threading.Event()
+        self._lock = threading.Lock()
+        self._latest: dict[str, Any] | None = None
+        self._last_error: str | None = None
+        self._last_sample_at: str | None = None
+        self._thread = threading.Thread(
+            target=self._run, name="discord-api-trace-telemetry", daemon=True
+        )
+
+    def start(self) -> None:
+        if not self._thread.is_alive():
+            self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                result = self.collector(str(self.data_dir))
+                with self._lock:
+                    self._latest = result
+                    self._last_sample_at = str(result.get("timestamp") or "")
+                    self._last_error = None
+            except Exception as exc:
+                with self._lock:
+                    self._last_error = f"{type(exc).__name__}: {str(exc)[:240]}"
+                logger.exception("Background Discord telemetry cycle failed")
+            finally:
+                self._ready_event.set()
+            if self._stop_event.wait(self.interval_seconds):
+                break
+
+    def snapshot(self, *, wait_seconds: float = 0.0) -> dict[str, Any] | None:
+        if wait_seconds > 0:
+            self._ready_event.wait(wait_seconds)
+        with self._lock:
+            if self._latest is not None:
+                return dict(self._latest)
+        try:
+            cached = StateStore(self.data_dir / "state.json").load().get("telemetry_latest")
+            return dict(cached) if isinstance(cached, dict) and cached else None
+        except (OSError, ValueError):
+            return None
+
+    def health(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "enabled": True,
+                "running": self._thread.is_alive() and not self._stop_event.is_set(),
+                "interval_seconds": self.interval_seconds,
+                "last_sample_at": self._last_sample_at,
+                "last_error": self._last_error,
+            }
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def join(self, timeout: float | None = None) -> None:
+        if self._thread.is_alive():
+            self._thread.join(timeout)
+
+
+def read_dashboard_logs(data_dir: str | os.PathLike[str], *, limit: int = 120) -> dict[str, Any]:
+    """Return bounded recent monitor logs and persisted Discord events for the UI."""
+    root = Path(data_dir).expanduser()
+    log_path = root / "logs" / "monitor.log"
+    log_records: list[dict[str, Any]] = []
+    if log_path.is_file():
+        try:
+            lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-limit:]
+        except OSError:
+            lines = []
+        for line in lines:
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                record = {"message": line, "level": "INFO", "logger": "monitor"}
+            if not isinstance(record, dict):
+                continue
+            log_records.append({
+                "timestamp": record.get("timestamp"),
+                "level": str(record.get("level") or "INFO").upper(),
+                "source": str(record.get("logger") or "monitor"),
+                "message": str(record.get("message") or ""),
+                "exception": record.get("exception"),
+                "raw": line,
+            })
+    try:
+        state = StateStore(root / "state.json").load()
+        events = [item for item in state.get("events", []) if isinstance(item, dict)][:limit]
+    except (OSError, ValueError):
+        events = []
+    return {"logs": log_records, "events": events, "limit": limit}
+
 def make_server(
     data_dir: str | os.PathLike[str] | None = None,
     *,
@@ -246,15 +351,36 @@ def make_server(
                     "full_network_diagnostics": True,
                     "capabilities": browser_capabilities(agent_available=True),
                     "data_dir": str(resolved_data_dir),
+                    "monitor": (
+                        self.server.telemetry_worker.health()
+                        if getattr(self.server, "telemetry_worker", None)
+                        else {"enabled": False, "running": False}
+                    ),
                 })
                 return
             if path == "/api/v1/telemetry":
                 try:
-                    result = collect_telemetry(str(resolved_data_dir))
+                    worker = getattr(self.server, "telemetry_worker", None)
+                    result = worker.snapshot(wait_seconds=2.0) if worker else None
+                    if result is None and worker is None:
+                        result = collect_telemetry(str(resolved_data_dir))
+                    if result is None:
+                        result = {
+                            "version": __version__, "timestamp": None, "overall": "checking",
+                            "vantage": "local", "probes": [], "status_page": None,
+                            "status_history": {}, "errors": [], "new_events": [],
+                        }
                     self._send_json(result)
                 except Exception as exc:
                     logger.exception("Desktop telemetry request failed")
                     self._json_error(f"Telemetry collection failed: {type(exc).__name__}: {str(exc)[:240]}", status=502)
+                return
+            if path == "/api/v1/logs":
+                try:
+                    self._send_json(read_dashboard_logs(resolved_data_dir))
+                except Exception as exc:
+                    logger.exception("Dashboard activity log read failed")
+                    self._json_error(f"Log retrieval failed: {type(exc).__name__}: {str(exc)[:200]}", status=500)
                 return
             if path == "/api/v1/capabilities":
                 self._send_json(browser_capabilities(agent_available=True))
@@ -297,6 +423,9 @@ def make_server(
             path = urlsplit(self.path).path
             if path == "/api/v1/shutdown":
                 self._send_json({"status": "shutting_down"})
+                worker = getattr(self.server, "telemetry_worker", None)
+                if worker:
+                    worker.stop()
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
                 return
             if path != "/api/v1/diagnostics":
@@ -415,6 +544,10 @@ def main() -> int:
         logger.exception("Could not start the local Discord API Trace agent")
         return 2
 
+    monitor = BackgroundTelemetryMonitor(data_dir, interval_seconds=30)
+    server.telemetry_worker = monitor  # type: ignore[attr-defined]
+    monitor.start()
+
     server_thread = threading.Thread(
         target=server.serve_forever,
         name="discord-api-trace-local-agent",
@@ -431,6 +564,8 @@ def main() -> int:
     except KeyboardInterrupt:
         logger.info("Stopping the local dashboard agent")
     finally:
+        monitor.stop()
+        monitor.join(timeout=5)
         server.shutdown()
         server.server_close()
     return 0

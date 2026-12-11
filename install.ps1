@@ -430,6 +430,31 @@ function New-DesktopShortcut {
     $shortcut.Save()
 }
 
+
+function Register-StartupTask {
+    $pythonw = Join-Path $script:InstallDir ".venv\Scripts\pythonw.exe"
+    if (-not (Test-Path -LiteralPath $pythonw -PathType Leaf)) {
+        throw "The background dashboard executable is missing: $pythonw"
+    }
+
+    $taskName = "Discord API Trace Dashboard"
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    try {
+        $action = New-ScheduledTaskAction -Execute $pythonw -Argument "-m discord_api_trace.gui" -WorkingDirectory $script:InstallDir
+        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $identity
+        $principal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
+        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 99 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description "Starts Discord API Trace's loopback-only local dashboard and telemetry monitor at user logon; restarts it after failures." -Force | Out-Null
+        Write-Ok "Automatic startup configured (sign-in trigger with restart-on-failure)"
+        return $taskName
+    } catch {
+        $detail = $_.Exception.GetBaseException().Message
+        Write-Log -Level WARN -Message "Could not register the persistent startup task: $detail"
+        Write-Warning "Automatic background startup could not be configured: $detail"
+        return $null
+    }
+}
+
 function Start-DesktopApp {
     $pythonw = Join-Path $script:InstallDir ".venv\Scripts\pythonw.exe"
     if (-not (Test-Path -LiteralPath $pythonw -PathType Leaf)) {
@@ -463,18 +488,32 @@ function Start-DesktopApp {
         Write-Warning "One or more shortcuts could not be created. The app is still installed."
     }
 
+    $startupTask = Register-StartupTask
     if ($NoLaunch) {
-        Write-Log -Level INFO -Message "Skipping automatic desktop app launch because -NoLaunch was requested"
+        Write-Log -Level INFO -Message "Skipping immediate dashboard launch because -NoLaunch was requested; the logon task remains enabled"
         return
     }
 
-    try {
-        Start-Process -FilePath $pythonw -ArgumentList @("-m", "discord_api_trace.gui") -WorkingDirectory $script:InstallDir -ErrorAction Stop | Out-Null
-        Write-Ok "Discord API Trace desktop dashboard opened"
-    } catch {
-        $detail = $_.Exception.GetBaseException().Message
-        Write-Log -Level ERROR -Message "Could not open the desktop app: $detail"
-        throw "The app is installed, but the desktop window could not be opened: $detail"
+    $startedByTask = $false
+    if ($startupTask) {
+        try {
+            Start-ScheduledTask -TaskName $startupTask -ErrorAction Stop
+            $startedByTask = $true
+            Write-Ok "Background dashboard started; Windows will restart it after failures"
+        } catch {
+            Write-Log -Level WARN -Message ("Scheduled task start failed; using direct launch: " + $_.Exception.GetBaseException().Message)
+        }
+    }
+
+    if (-not $startedByTask) {
+        try {
+            Start-Process -FilePath $pythonw -ArgumentList @("-m", "discord_api_trace.gui") -WorkingDirectory $script:InstallDir -ErrorAction Stop | Out-Null
+            Write-Ok "Discord API Trace dashboard opened"
+        } catch {
+            $detail = $_.Exception.GetBaseException().Message
+            Write-Log -Level ERROR -Message "Could not open the desktop app: $detail"
+            throw "The app is installed, but the desktop window could not be opened: $detail"
+        }
     }
 }
 

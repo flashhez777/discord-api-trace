@@ -90,3 +90,14 @@ def test_installer_launches_single_browser_dashboard_without_a_console_window():
     assert "Start Menu and Desktop shortcuts created" in installer
     assert "Start-MonitorWindow" not in installer
     assert '"-NoExit"' not in installer
+
+
+
+def test_windows_installer_registers_always_running_logon_task():
+    installer = Path("install.ps1").read_text(encoding="utf-8")
+
+    assert "Register-StartupTask" in installer
+    assert "New-ScheduledTaskTrigger -AtLogOn" in installer
+    assert "-RestartCount 99" in installer
+    assert "Start-ScheduledTask -TaskName" in installer
+    assert "Skipping immediate dashboard launch" in installer

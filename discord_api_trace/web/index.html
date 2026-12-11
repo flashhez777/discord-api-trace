@@ -33,7 +33,7 @@
       <div class="sidebar-bottom">
         <div class="agent-indicator"><span class="pulse" id="agent-pulse"></span><span id="agent-mode">Detecting local agent</span></div>
         <p>Browser-first · cross-platform</p>
-        <p class="version" id="version-text">Version 0.10.0</p>
+        <p class="version" id="version-text">Version 0.11.0</p>
       </div>
     </aside>
 
@@ -82,7 +82,10 @@
 
         <div class="section-heading">
           <div><span class="eyebrow">PUBLIC EDGE HEALTH</span><h2>Service connectivity</h2></div>
-          <span class="section-caption" id="service-caption">Waiting for measurements</span>
+          <div class="status-heading-actions">
+            <span class="section-caption" id="service-caption">Waiting for measurements</span>
+            <button class="hint-button" type="button" data-help="These are direct network measurements from the computer running the local agent. Response time, TCP connect time, DNS answers, WebSocket heartbeat RTT, and TLS metadata are separate measurements; click a row to inspect the full probe result.">?</button>
+          </div>
         </div>
         <div class="table-wrap">
           <table>
@@ -90,6 +93,44 @@
             <tbody id="service-rows"><tr><td colspan="8" class="empty-state">Collecting first service sample…</td></tr></tbody>
           </table>
         </div>
+
+        <section class="global-status-panel">
+          <div class="section-heading">
+            <div><span class="eyebrow">DISCORD GLOBAL SERVER STATUS</span><h2>Worldwide service and region health</h2></div>
+            <div class="status-heading-actions">
+              <span class="section-caption" id="global-status-updated">Waiting for official Statuspage</span>
+              <button class="hint-button" type="button" data-help="This view displays Discord's published Statuspage components, including service categories and Voice regions. It is not a measurement from every geographic network; local edge probes are shown separately above.">?</button>
+              <a class="text-button" href="https://discordstatus.com/" target="_blank" rel="noopener noreferrer">Official status ↗</a>
+            </div>
+          </div>
+          <div class="global-count-grid" id="global-status-counts">
+            <div class="global-count"><strong>—</strong><span>Components</span></div>
+            <div class="global-count"><strong>—</strong><span>Operational</span></div>
+            <div class="global-count"><strong>—</strong><span>Degraded / outage</span></div>
+            <div class="global-count"><strong>—</strong><span>Voice regions</span></div>
+          </div>
+          <div class="status-subheading"><h3>Service groups and components</h3><span>Click any item for published details</span></div>
+          <div class="status-component-grid" id="global-status-groups"></div>
+          <div class="status-component-grid" id="global-status-components"></div>
+          <div class="status-subheading"><h3>Worldwide Voice regions</h3><span id="global-region-caption">Statuspage region components</span></div>
+          <div class="status-component-grid region-grid" id="global-status-regions"></div>
+        </section>
+
+        <section class="activity-panel panel">
+          <div class="panel-heading">
+            <div><span class="eyebrow">LIVE ACTIVITY</span><h2>Monitor logs and event history</h2></div>
+            <div class="status-heading-actions">
+              <span class="section-caption" id="activity-caption">Latest records</span>
+              <button class="hint-button" type="button" data-help="Activity combines the local monitor's structured log records with persisted Discord incident, maintenance, and detected-change events. Select any row to inspect the full record, timestamps, source and diagnostic context.">?</button>
+            </div>
+          </div>
+          <div class="table-wrap activity-table-wrap">
+            <table class="activity-table">
+              <thead><tr><th>Time</th><th>Level</th><th>Source</th><th>Message / event</th></tr></thead>
+              <tbody id="activity-rows"><tr><td colspan="4" class="empty-state">Waiting for monitor activity…</td></tr></tbody>
+            </table>
+          </div>
+        </section>
 
         <div class="lower-grid">
           <article class="panel">
@@ -106,6 +147,10 @@
 
       <section class="view" id="view-diagnostics" aria-labelledby="page-title">
         <div class="panel diagnostics-controls">
+          <div class="panel-heading">
+            <div><span class="eyebrow">TRANSPORT DIAGNOSTICS</span><h2>Choose target and probe settings</h2></div>
+            <button class="hint-button" type="button" data-help="A lower timeout can make a failed probe appear faster but can also create false negatives on high-latency routes. Samples improve measurement stability. Browser-only mode cannot execute raw TCP, UDP, ICMP, route tracing or peer-certificate inspection.">?</button>
+          </div>
           <div class="control-grid">
             <label>Target host<input id="target-host" type="text" value="discord.com" spellcheck="false" autocomplete="off"></label>
             <label>Per-probe timeout<select id="target-timeout"><option value="2">2 seconds</option><option value="3" selected>3 seconds</option><option value="5">5 seconds</option><option value="10">10 seconds</option></select></label>
@@ -148,6 +193,10 @@
         <div class="settings-grid">
           <article class="panel settings-panel">
             <span class="eyebrow">LIVE MONITORING</span><h2>Refresh preferences</h2>
+            <div class="status-heading-actions">
+              <span class="muted">The background agent continues independently of this page.</span>
+              <button class="hint-button" type="button" data-help="Automatic refresh updates the open dashboard view. It is separate from the installed background telemetry monitor, which continues collecting at the configured 30-second interval when the browser is closed.">?</button>
+            </div>
             <label class="toggle-row"><span><strong>Automatic refresh</strong><small>Refresh telemetry while the dashboard is open.</small></span><input type="checkbox" id="auto-refresh" checked><i></i></label>
             <label class="field-row"><span>Refresh interval</span><select id="refresh-interval"><option value="15">15 seconds</option><option value="30" selected>30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option></select></label>
           </article>
@@ -173,6 +222,15 @@
         </div>
       </section>
 
+      <div class="detail-backdrop" id="detail-backdrop" hidden>
+        <section class="detail-dialog" role="dialog" aria-modal="true" aria-labelledby="detail-title" aria-describedby="detail-subtitle">
+          <div class="detail-dialog-header">
+            <div><span class="eyebrow" id="detail-category">RECORD DETAILS</span><h2 id="detail-title">Details</h2><p id="detail-subtitle" class="muted">Full diagnostic context</p></div>
+            <button type="button" class="detail-close" id="detail-close" aria-label="Close details">×</button>
+          </div>
+          <pre class="detail-json" id="detail-json"></pre>
+        </section>
+      </div>
       <footer class="app-footer">
         <span>Discord API Trace <span id="footer-version">0.10.0</span></span>
         <span>Browser-first · no Discord account token required</span>

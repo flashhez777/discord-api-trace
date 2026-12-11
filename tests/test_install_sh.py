@@ -76,3 +76,15 @@ def test_shell_installer_does_not_embed_or_persist_github_access_tokens():
     assert "gho_" not in installer
     assert "ghu_" not in installer
     assert '"$CLI" auth' not in installer
+
+
+
+def test_shell_installer_installs_persistent_restart_services():
+    installer = INSTALLER.read_text(encoding="utf-8")
+
+    assert "Restart=on-failure" in installer
+    assert "RestartSec=5" in installer
+    assert "systemctl --user enable discord-api-trace.service" in installer
+    assert "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>" in installer
+    assert "<key>RunAtLoad</key><true/>" in installer
+    assert "launchctl bootstrap" in installer

@@ -9,7 +9,8 @@
     autoTimer: null,
     installPrompt: null,
     running: false,
-    currentView: "dashboard"
+    currentView: "dashboard",
+    activity: null
   };
 
   const pages = {
@@ -73,6 +74,38 @@
     row.append(td);
   }
 
+
+  function showDetail(title, category, payload) {
+    const backdrop = $("detail-backdrop");
+    $("detail-title").textContent = title || "Record details";
+    $("detail-category").textContent = category || "RECORD DETAILS";
+    $("detail-subtitle").textContent = "Full source data and diagnostic context";
+    $("detail-json").textContent = JSON.stringify(payload ?? {}, null, 2);
+    backdrop.hidden = false;
+    document.body.classList.add("dialog-open");
+    $("detail-close").focus();
+  }
+
+  function closeDetail() {
+    $("detail-backdrop").hidden = true;
+    document.body.classList.remove("dialog-open");
+  }
+
+  function bindDetail(element, title, category, payload) {
+    element.classList.add("clickable-row");
+    element.tabIndex = 0;
+    element.setAttribute("role", "button");
+    element.setAttribute("aria-label", "View details for " + title);
+    element.addEventListener("click", () => showDetail(title, category, payload));
+    element.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        showDetail(title, category, payload);
+      }
+    });
+  }
+
+
   function renderServiceRows(probes) {
     const body = $("service-rows");
     body.replaceChildren();
@@ -81,7 +114,7 @@
       const td = document.createElement("td");
       td.colSpan = 8;
       td.className = "empty-state";
-      td.textContent = "No service probes have been returned.";
+      td.textContent = "No service probes have been returned yet. The local monitor is warming up.";
       row.append(td);
       body.append(row);
       return;
@@ -90,7 +123,8 @@
       const row = document.createElement("tr");
       const dns = probe.dns || {};
       const tls = probe.tls || {};
-      cell(row, probe.label || probe.id || probe.name);
+      const label = probe.label || probe.id || probe.name || "Service probe";
+      cell(row, label);
       cell(row, statePill(probe.status));
       cell(row, probe.http_status);
       cell(row, typeof probe.latency_ms === "number" ? probe.latency_ms.toFixed(2) + " ms" : probe.details);
@@ -100,9 +134,72 @@
       let tlsText = tls.version || probe.tls_version || "—";
       if (typeof tls.days_remaining === "number") tlsText += " · " + tls.days_remaining + "d";
       cell(row, tlsText);
+      bindDetail(row, label, "SERVICE CONNECTIVITY PROBE", probe);
       body.append(row);
     }
-    $("service-caption").textContent = probes.length + " measured service paths";
+    $("service-caption").textContent = probes.length + " measured service paths · select a row for details";
+  }
+
+
+
+  
+  function renderStatusComponentGrid(targetId, items, category, emptyText) {
+    const target = $(targetId);
+    target.replaceChildren();
+    if (!items.length) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = emptyText;
+      target.append(empty);
+      return;
+    }
+    for (const item of items) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "status-component state-" + String(item.status || "unknown").toLowerCase().replace(/[^a-z0-9_-]/g, "");
+      const name = document.createElement("strong");
+      name.textContent = item.name || item.id || "Unnamed component";
+      const status = document.createElement("span");
+      status.textContent = String(item.status || "unknown").replace(/_/g, " ").toUpperCase();
+      button.append(name, status);
+      button.addEventListener("click", () => showDetail(item.name || item.id, category, item));
+      target.append(button);
+    }
+  }
+
+  function renderGlobalStatus(page) {
+    const components = Array.isArray(page.components) ? page.components : [];
+    const regions = Array.isArray(page.regions) ? page.regions : components.filter((item) => item.scope === "region");
+    const services = Array.isArray(page.services) ? page.services : components.filter((item) => item.scope !== "region");
+    const groups = Array.isArray(page.groups) ? page.groups : [];
+    const counts = page.component_counts || {};
+    const byStatus = counts.by_status || {};
+    const healthy = Number(byStatus.operational || 0);
+    const impaired = components.filter((item) => ["degraded_performance", "partial_outage", "major_outage", "under_maintenance"].includes(String(item.status).toLowerCase())).length;
+    const total = Number(counts.total ?? components.length);
+    $("global-status-counts").replaceChildren();
+    for (const [value, label] of [
+      [total, "Published components"],
+      [healthy, "Operational"],
+      [impaired, "Degraded / outage"],
+      [regions.length, "Voice regions"]
+    ]) {
+      const card = document.createElement("div");
+      card.className = "global-count";
+      const strong = document.createElement("strong");
+      strong.textContent = String(value);
+      const span = document.createElement("span");
+      span.textContent = label;
+      card.append(strong, span);
+      $("global-status-counts").append(card);
+    }
+    $("global-status-updated").textContent = page.page_updated_at
+      ? "Official page updated " + new Date(page.page_updated_at).toLocaleString()
+      : "Official Discord Statuspage feed";
+    renderStatusComponentGrid("global-status-groups", groups, "DISCORD STATUSPAGE GROUP", "No group summary was published.");
+    renderStatusComponentGrid("global-status-components", services, "DISCORD SERVICE COMPONENT", "No service components were returned.");
+    renderStatusComponentGrid("global-status-regions", regions, "DISCORD VOICE REGION", "The Statuspage did not publish separate Voice region components.");
+    $("global-region-caption").textContent = regions.length + " published Voice region component(s)";
   }
 
   function renderStatus(telemetry) {
@@ -112,10 +209,10 @@
     const indicator = String(summary.indicator || "unknown").toLowerCase();
     const statusText = summary.description || "Status unavailable";
     $("status-state").textContent = statusText;
-    $("status-subtitle").textContent = page.page?.name || "Discord Statuspage";
+    $("status-subtitle").textContent = page.page_name || page.page?.name || "Discord Statuspage";
     $("incident-count").textContent = String(incidents.length);
     $("incident-subtitle").textContent = incidents.length ? "Published active incidents" : "No active incidents reported";
-    $("sample-time").textContent = new Date().toLocaleTimeString();
+    $("sample-time").textContent = telemetry.timestamp ? new Date(telemetry.timestamp).toLocaleTimeString() : new Date().toLocaleTimeString();
     $("sample-source").textContent = telemetry.vantage || "Local network vantage";
     $("status-details").replaceChildren();
 
@@ -123,7 +220,7 @@
       ["Published state", statusText],
       ["Status indicator", indicator.toUpperCase()],
       ["Components", (page.components || []).length],
-      ["Voice regions", (page.voice_regions || []).length],
+      ["Voice regions", (page.regions || []).length],
       ["Scheduled maintenance", (page.scheduled_maintenances || []).length]
     ];
     for (const [label, value] of lines) {
@@ -136,9 +233,12 @@
       line.append(left, right);
       $("status-details").append(line);
     }
+    renderGlobalStatus(page);
   }
 
-  function renderLocalTelemetry(result) {
+
+
+    function renderLocalTelemetry(result) {
     state.telemetry = result;
     const overall = String(result.overall || "unknown").toUpperCase();
     $("overall-state").textContent = overall;
@@ -146,7 +246,9 @@
     renderServiceRows(result.probes || []);
     renderStatus(result);
     renderEvents(result);
-    $("last-updated").textContent = "Updated " + new Date().toLocaleTimeString();
+    $("last-updated").textContent = result.timestamp
+      ? "Updated " + new Date(result.timestamp).toLocaleTimeString()
+      : "Background monitor warming up";
     setNotice(
       overall === "OPERATIONAL" ? "success" : overall === "DEGRADED" ? "warning" : "error",
       "Local agent connected · " + overall,
@@ -162,9 +264,10 @@
       latency_ms: item.rtt_ms, details: item.details
     })));
     if (statusResult) {
-      $("status-state").textContent = statusResult.description || "Unavailable";
-      $("status-subtitle").textContent = "Discord Statuspage";
-      $("incident-count").textContent = escapeText(statusResult.incidents ?? "—");
+      renderStatus({ status_page: statusResult });
+      $("status-state").textContent = statusResult.status?.description || statusResult.description || "Unavailable";
+      $("status-subtitle").textContent = statusResult.page?.name || "Discord Statuspage";
+      $("incident-count").textContent = String((statusResult.incidents || []).length);
     } else {
       $("status-state").textContent = "Limited";
       $("status-subtitle").textContent = "Browser request unavailable";
@@ -179,10 +282,15 @@
     note.className = "muted";
     note.textContent = "Browser mode reports only browser-permitted requests. Raw TCP, UDP, ICMP, route tracing and peer certificate details require a local operating-system agent.";
     $("status-details").append(note);
+    renderGlobalStatus(statusResult || {});
+    $("global-status-updated").textContent = "Browser vantage · official status feed";
+    $("activity-rows").innerHTML = '<tr><td colspan="4" class="empty-state">Local monitor logs require the desktop agent.</td></tr>';
+    $("activity-caption").textContent = "Desktop agent required";
     $("event-list").textContent = "Install the desktop agent for incident history and change tracking.";
     $("mode-summary").innerHTML = "<strong>Browser-only mode</strong><p>HTTPS, DNS-over-HTTPS, Discord CDN and Gateway WebSocket checks. A local desktop agent unlocks the complete protocol matrix.</p>";
     setNotice("warning", "Running in browser mode", "The cross-platform PWA is active. Browser sandbox limits are clearly marked; connect a local desktop agent for raw TCP, UDP, ICMP and route tracing.");
   }
+
 
   function renderEvents(telemetry) {
     const container = $("event-list");
@@ -205,7 +313,7 @@
     }
     for (const item of combined.slice(0, 100)) {
       const card = document.createElement("article");
-      card.className = "event-card";
+      card.className = "event-card clickable-card";
       const top = document.createElement("div");
       top.className = "event-top";
       const date = document.createElement("time");
@@ -220,12 +328,62 @@
       const description = document.createElement("p");
       description.textContent = item.description || item.body || "No additional description was published.";
       card.append(top, heading, description);
+      bindDetail(card, heading.textContent, item.source.toUpperCase(), item);
       container.append(card);
     }
-    $("events-caption").textContent = combined.length + " current and historical records";
+    $("events-caption").textContent = combined.length + " current and historical records · select for full details";
   }
 
-  function renderDiagnosticRows(probes) {
+  function renderActivityLogs(data) {
+    state.activity = data;
+    const body = $("activity-rows");
+    body.replaceChildren();
+    const items = [];
+    for (const item of data?.logs || []) {
+      items.push({
+        timestamp: item.timestamp, level: item.level || "INFO", source: item.source || "monitor",
+        message: item.message || "Monitor log record", category: "LOG", detail: item
+      });
+    }
+    for (const item of data?.events || []) {
+      items.push({
+        timestamp: item.detected_at || item.published_at || item.timestamp,
+        level: String(item.impact || item.type || "EVENT").toUpperCase(),
+        source: item.source_label || item.source_id || "Discord event",
+        message: item.title || item.summary || item.id || "Discord service event",
+        category: "EVENT", detail: item
+      });
+    }
+    items.sort((a, b) => String(b.timestamp || "").localeCompare(String(a.timestamp || "")));
+    if (!items.length) {
+      const row = document.createElement("tr");
+      const empty = document.createElement("td");
+      empty.colSpan = 4;
+      empty.className = "empty-state";
+      empty.textContent = "No log records or Discord events have been recorded yet.";
+      row.append(empty);
+      body.append(row);
+      $("activity-caption").textContent = "No activity recorded";
+      return;
+    }
+    for (const item of items.slice(0, 120)) {
+      const row = document.createElement("tr");
+      cell(row, item.timestamp ? new Date(item.timestamp).toLocaleString() : "—");
+      const level = document.createElement("span");
+      level.className = "log-level level-" + item.level.toLowerCase().replace(/[^a-z0-9_-]/g, "");
+      level.textContent = item.level;
+      cell(row, level);
+      cell(row, item.source);
+      cell(row, item.message);
+      bindDetail(row, item.message, item.category, item.detail);
+      body.append(row);
+    }
+    $("activity-caption").textContent = items.length + " persisted log/event records · click a row for details";
+  }
+
+
+
+    function renderDiagnosticRows(probes) {
     const body = $("diagnostic-rows");
     body.replaceChildren();
     if (!probes.length) {
@@ -287,7 +445,11 @@
         $("agent-mode").textContent = "Local agent connected";
         $("agent-pulse").className = "pulse ok";
         $("local-agent-panel").hidden = false;
-        $("local-agent-location").textContent = "Loopback-only service · " + response.data_dir;
+        const monitor = response.monitor || {};
+        $("local-agent-location").textContent =
+          "Loopback-only service · telemetry worker " +
+          (monitor.running ? "running" : "starting") + " · every " +
+          (monitor.interval_seconds || 30) + " seconds · data: " + response.data_dir;
         $("mode-summary").innerHTML = "<strong>Full desktop diagnostics</strong><p>Local agent is connected. Raw TCP/UDP, TLS, ICMP, route tracing, DNS transports and HTTP/3 are available.</p>";
         $("diagnostic-mode-help").textContent = "The local agent executes the complete OS-level diagnostic suite. Network operations run outside the browser UI thread.";
         $("version-text").textContent = "Version " + response.version;
@@ -337,10 +499,55 @@
       const payload = await response.json();
       if (!response.ok) throw new Error("Statuspage returned HTTP " + response.status);
       const elapsed = performance.now() - started;
-      const active = (payload.incidents || []).length;
+      const rawComponents = Array.isArray(payload.components) ? payload.components : [];
+      const groupById = new Map(
+        rawComponents.filter((item) => item?.group === true && item.id)
+          .map((item) => [String(item.id), item])
+      );
+      const groups = rawComponents.filter((item) => item?.group === true).map((item) => ({
+        id: String(item.id || ""),
+        name: String(item.name || item.id || "Unknown"),
+        status: String(item.status || "unknown"),
+        components: Array.isArray(item.components) ? item.components : []
+      }));
+      const components = rawComponents.filter((item) => item && item.group !== true).map((item) => {
+        const parent = groupById.get(String(item.group_id || ""));
+        const groupName = parent ? String(parent.name || "") : null;
+        return {
+          id: String(item.id || ""),
+          name: String(item.name || item.id || "Unknown"),
+          status: String(item.status || "unknown"),
+          group_name: groupName,
+          scope: groupName?.toLowerCase() === "voice" ? "region" : "service",
+          description: item.description || null,
+          updated_at: item.updated_at || null,
+          showcase: Boolean(item.showcase)
+        };
+      });
+      const byStatus = {};
+      for (const component of components) {
+        byStatus[component.status] = (byStatus[component.status] || 0) + 1;
+      }
+      const statusPage = {
+        page_name: payload.page?.name || "Discord",
+        page_url: payload.page?.url || "https://discordstatus.com",
+        page_updated_at: payload.page?.updated_at || null,
+        status: payload.status || {},
+        groups,
+        components,
+        services: components.filter((item) => item.scope === "service"),
+        regions: components.filter((item) => item.scope === "region"),
+        component_counts: {
+          total: components.length,
+          by_status: byStatus,
+          regions: components.filter((item) => item.scope === "region").length
+        },
+        incidents: payload.incidents || [],
+        scheduled_maintenances: payload.scheduled_maintenances || []
+      };
       return {
         row: { name: "Discord Statuspage API", protocol: "HTTPS/JSON", status: "up", http_status: response.status, rtt_ms: elapsed, details: payload.status?.description || "Status received" },
-        status: { description: payload.status?.description || "Status received", incidents: active }
+        status: statusPage
       };
     } finally { timed.clear(); }
   }
@@ -456,12 +663,17 @@
     if (state.running) return;
     state.running = true;
     $("refresh-button").disabled = true;
-    $("refresh-button").textContent = "Refreshing…";
+    $("refresh-button").innerHTML = '<span class="button-symbol">↻</span> Refreshing…';
     try {
       if (!state.agent) await detectAgent();
       if (state.agent) {
         const result = await fetchJson("./api/v1/telemetry");
         renderLocalTelemetry(result);
+        try {
+          renderActivityLogs(await fetchJson("./api/v1/logs"));
+        } catch (logError) {
+          $("activity-caption").textContent = "Log endpoint unavailable: " + logError.message;
+        }
       } else {
         const result = await runBrowserChecks($("target-host").value.trim() || "discord.com");
         renderBrowserTelemetry(result.rows, result.status);
@@ -567,7 +779,7 @@
     if (!state.agent) return;
     try {
       await fetchJson("./api/v1/shutdown", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-      toast("Local agent stopped. Reopen the desktop shortcut to start it again.");
+      toast("Local agent stopped. The installed startup task/service can start it again at the next sign-in.");
       state.agent = null;
       $("local-agent-panel").hidden = true;
       $("agent-mode").textContent = "Local agent stopped";
@@ -602,6 +814,18 @@
 
   function setupEvents() {
     $("refresh-button").addEventListener("click", refresh);
+    $("detail-close").addEventListener("click", closeDetail);
+    $("detail-backdrop").addEventListener("click", (event) => {
+      if (event.target === $("detail-backdrop")) closeDetail();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !$("detail-backdrop").hidden) closeDetail();
+    });
+    document.querySelectorAll("[data-help]").forEach((button) => {
+      button.addEventListener("click", () => showDetail("Dashboard hint", "HELP", {
+        explanation: button.dataset.help
+      }));
+    });
     $("run-diagnostics").addEventListener("click", runDiagnostics);
     $("auto-refresh").addEventListener("change", setupAutoRefresh);
     $("refresh-interval").addEventListener("change", setupAutoRefresh);

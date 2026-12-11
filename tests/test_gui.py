@@ -83,6 +83,91 @@ def _start_server(server):
     return thread
 
 
+def test_background_monitor_collects_without_dashboard_requests_and_stops(tmp_path):
+    sampled = threading.Event()
+    calls = []
+
+    def fake_collector(path):
+        calls.append(path)
+        sampled.set()
+        return {"timestamp": "2026-12-11T12:00:00+00:00", "overall": "operational"}
+
+    monitor = gui.BackgroundTelemetryMonitor(
+        tmp_path, interval_seconds=5, collector=fake_collector
+    )
+    monitor.start()
+    try:
+        assert sampled.wait(2)
+        assert monitor.snapshot() == {
+            "timestamp": "2026-12-11T12:00:00+00:00",
+            "overall": "operational",
+        }
+        assert calls == [str(tmp_path)]
+        assert monitor.health()["running"] is True
+    finally:
+        monitor.stop()
+        monitor.join(timeout=2)
+    assert monitor.health()["running"] is False
+
+
+def test_dashboard_logs_api_returns_recent_log_records_and_persisted_events(tmp_path):
+    from discord_api_trace.state import StateStore
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    (log_dir / "monitor.log").write_text(
+        json.dumps({
+            "timestamp": "2026-12-11T12:00:00+00:00",
+            "level": "WARNING",
+            "logger": "discord_api_trace.telemetry",
+            "message": "Gateway handshake timed out",
+        }) + "\n",
+        encoding="utf-8",
+    )
+    event = {"id": "incident-1", "title": "Voice degraded", "detected_at": "2026-12-11T12:00:00+00:00"}
+    store = StateStore(tmp_path / "state.json")
+    state = store.load()
+    state["events"] = [event]
+    store.save(state)
+
+    result = gui.read_dashboard_logs(tmp_path)
+
+    assert result["logs"][0]["level"] == "WARNING"
+    assert result["logs"][0]["source"] == "discord_api_trace.telemetry"
+    assert result["logs"][0]["message"] == "Gateway handshake timed out"
+    assert result["events"] == [event]
+
+    server = make_server(data_dir=tmp_path, port=0)
+    thread = _start_server(server)
+    try:
+        with urllib.request.urlopen(_server_url(server) + "/api/v1/logs", timeout=3) as response:
+            api_result = json.loads(response.read().decode("utf-8"))
+        assert api_result == result
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
+def test_health_endpoint_reports_background_monitor_state(tmp_path):
+    server = make_server(data_dir=tmp_path, port=0)
+    monitor = gui.BackgroundTelemetryMonitor(tmp_path, collector=lambda path: {})
+    server.telemetry_worker = monitor
+    monitor.start()
+    thread = _start_server(server)
+    try:
+        with urllib.request.urlopen(_server_url(server) + "/api/v1/health", timeout=3) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        assert payload["monitor"]["enabled"] is True
+        assert payload["monitor"]["interval_seconds"] == 30
+    finally:
+        monitor.stop()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+        monitor.join(timeout=2)
+
+
 def test_local_dashboard_api_binds_to_loopback_and_reports_runtime(tmp_path):
     server = make_server(data_dir=tmp_path, port=0)
     thread = _start_server(server)
@@ -207,6 +292,24 @@ def test_pwa_is_packaged_and_declares_installable_mobile_metadata():
     assert 'src="./app.js"' in html
     assert "serviceWorker.register" in app_script
     assert 'addEventListener("fetch"' in worker
+
+
+
+def test_dashboard_overview_exposes_global_status_activity_and_drilldown():
+    web_dir = Path(gui.__file__).resolve().parent / "web"
+    html = (web_dir / "index.html").read_text(encoding="utf-8")
+    app_script = (web_dir / "app.js").read_text(encoding="utf-8")
+
+    assert 'id="global-status-groups"' in html
+    assert 'id="global-status-components"' in html
+    assert 'id="global-status-regions"' in html
+    assert 'id="activity-rows"' in html
+    assert 'id="detail-json"' in html
+    assert 'data-help=' in html
+    assert 'fetchJson("./api/v1/logs")' in app_script
+    assert 'bindDetail(row' in app_script
+    assert 'function renderGlobalStatus(page)' in app_script
+    assert 'function showDetail(title, category, payload)' in app_script
 
 
 def test_browser_capabilities_distinguish_web_checks_from_os_level_probes():
