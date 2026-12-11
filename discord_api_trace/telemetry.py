@@ -43,6 +43,7 @@ class HttpTarget:
     parse_json: bool = False
     max_body_bytes: int = 256_000
     expected_content_type: str | None = None
+    measure_tcp_connect: bool = True
 
     def __post_init__(self) -> None:
         if self.max_body_bytes < 1:
@@ -79,6 +80,7 @@ HTTP_TARGETS = (
         "https://cdn.discordapp.com/embed/avatars/0.avif",
         max_body_bytes=64_000,
         expected_content_type="image/avif",
+        measure_tcp_connect=False,
     ),
     HttpTarget(
         "discord-media-proxy",
@@ -210,7 +212,12 @@ def _probe_http(
     # Direct TCP connect probes are intentionally kept separate from the
     # configured HTTP client's path (which may use a proxy). The history API
     # shares the Statuspage host and is not sampled again on every watch tick.
-    if target.category == "status-history":
+    if target.category == "status-history" or not target.measure_tcp_connect:
+        shared_host_reason = (
+            "Shared Statuspage host was measured by the summary probe"
+            if target.category == "status-history"
+            else "Primary CDN probe already measured this host"
+        )
         tcp_connect = {
             "status": "skipped",
             "transport": "direct_tcp_connect",
@@ -221,7 +228,7 @@ def _probe_http(
             "packet_loss_pct": None,
             "samples_ms": [],
             "avg_ms": None,
-            "error": "Shared Statuspage host was measured by the summary probe",
+            "error": shared_host_reason,
         }
     else:
         tcp_connect = probe_tcp_connect(
