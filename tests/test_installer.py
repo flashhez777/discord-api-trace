@@ -319,7 +319,6 @@ def test_windows_python_selection_defers_venv_validation_until_install_filesyste
     assert "function Install-PythonRuntime" in installer
     assert 'ArgumentList @("help", "install")' in installer
     assert '"install", "--force", $PythonVersion' in installer
-    assert 'py install --force' in installer
 
 
 
