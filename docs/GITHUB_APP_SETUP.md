@@ -27,6 +27,8 @@ For a public release that other GitHub users can authorize, make the GitHub App 
 
 In the app's settings, open **General** and enable **Device Flow** in **Identifying and authorizing users**. Device Flow is required for a command-line application. Copy the **Client ID** from the app's General page. The Client ID is different from the App ID.
 
+Open **Install App** for your GitHub App and install it on the account that owns `flashhez777/discord-api-trace`. Choose **Only select repositories** and select `discord-api-trace`. A user can authorize a GitHub App without an installation, but its user access token can only access resources in accounts where the app is installed. This project also passes repository ID `1490786436` in the device token exchange to further restrict the token to this repository.
+
 Do not put a GitHub App private key or client secret in Discord API Trace. The Device Flow client sends the public Client ID and a short-lived device code; the user access token is returned after you approve the login.
 
 ## 3. Configure Windows
