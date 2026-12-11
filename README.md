@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml)
 
-- **Version:** `0.9.0`
+- **Version:** `0.9.2`
 - **Runtime:** Python 3.11+
 - **Windows installer:** PowerShell 5.1+
 - **Platforms:** Windows, Linux, and macOS
@@ -35,15 +35,26 @@ Open a terminal and run:
 curl -fsSL https://github.com/flashhez777/discord-api-trace/releases/latest/download/install.sh | bash
 ```
 
-To install without opening a separate terminal for the live monitor:
-
-```bash
 curl -fsSL https://github.com/flashhez777/discord-api-trace/releases/latest/download/install.sh | bash -s -- --no-launch
 ```
 
-The installer verifies the release ZIP against the published SHA-256 manifest, creates an isolated Python 3.11+ virtual environment, installs the CLI, and adds a launcher under `~/.local/bin`. Application files are stored under `~/.local/share/discord-api-trace` by default. You can override these paths with `--install-dir` and `--bin-dir`, or the `DISCORD_API_TRACE_INSTALL_DIR` and `DISCORD_API_TRACE_BIN_DIR` environment variables.
+The installer verifies the release ZIP, creates an isolated Python 3.11+ environment, installs the runtime and optional QUIC networking stack, verifies the dashboard assets, creates application launchers, and opens the same responsive web dashboard automatically. The interface itself is browser-based, not a separate native UI implementation.
 
 On macOS, the installer opens Terminal with the live monitor. On Linux, it detects common terminal emulators in a graphical session. On a headless system or when no supported terminal is available, installation still completes and you can start the monitor manually with `discord-api-trace watch`. Add `~/.local/bin` to your `PATH` when the installer reports that it is missing.
+
+## iPhone and iPad (PWA)
+
+The same responsive dashboard is published as an installable Progressive Web App at [Discord API Trace](https://flashhez777.github.io/discord-api-trace/). Open it in Safari, tap **Share → Add to Home Screen**, enable **Open as Web App**, and add it. The PWA can run browser-safe HTTPS, DNS-over-HTTPS, CDN and Gateway WebSocket checks. iOS browser apps cannot open arbitrary raw TCP/UDP sockets, send ICMP, inspect the system route table or expose TLS peer certificates; use the desktop local agent for those OS-level probes.
+
+## macOS and Linux
+
+Run the installer from a terminal once:
+
+```bash
+curl -fsSL https://github.com/flashhez777/discord-api-trace/releases/latest/download/install.sh | bash
+```
+
+It installs a desktop launcher and opens the same responsive dashboard. Linux creates an application-menu entry; macOS creates a lightweight `.app` launcher. The interface itself is web-based, not a separate native UI implementation.
 
 ## Desktop dashboard and live Discord telemetry
 
