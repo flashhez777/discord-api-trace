@@ -42,6 +42,7 @@ class HttpTarget:
     allow_client_error: bool = False
     parse_json: bool = False
     max_body_bytes: int = 256_000
+    expected_content_type: str | None = None
 
     def __post_init__(self) -> None:
         if self.max_body_bytes < 1:
@@ -70,6 +71,14 @@ HTTP_TARGETS = (
         "cdn",
         "https://cdn.discordapp.com/",
         allow_client_error=True,
+    ),
+    HttpTarget(
+        "discord-cdn-avif",
+        "Discord CDN AVIF Image Output",
+        "cdn",
+        "https://cdn.discordapp.com/embed/avatars/0.avif",
+        max_body_bytes=64_000,
+        expected_content_type="image/avif",
     ),
     HttpTarget(
         "discord-media-proxy",
@@ -295,6 +304,19 @@ def _probe_http(
                     state = "degraded"
                     classification = "invalid_json"
                     error = f"Invalid JSON/status response: {exc}"
+
+            if target.expected_content_type and code < 400:
+                actual_content_type = (
+                    response.headers.get("content-type", "").split(";", 1)[0].strip().casefold()
+                )
+                expected_content_type = target.expected_content_type.strip().casefold()
+                if actual_content_type != expected_content_type:
+                    state = "degraded"
+                    classification = "unexpected_content_type"
+                    error = (
+                        f"Expected content type {expected_content_type!r}, "
+                        f"received {actual_content_type or 'missing'}"
+                    )
 
             retry_after = _parse_retry_after(response.headers.get("retry-after"))
             rate_limit_body: dict[str, Any] = {}
