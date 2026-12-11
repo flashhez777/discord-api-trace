@@ -413,6 +413,14 @@ function Start-MonitorWindow {
 $ErrorActionPreference = 'Continue'
 Set-Location -LiteralPath $PSScriptRoot
 Write-Host 'Discord API Trace · live monitor' -ForegroundColor Cyan
+if (-not [string]::IsNullOrWhiteSpace($env:DISCORD_API_TRACE_GITHUB_CLIENT_ID)) {
+    Write-Host 'GitHub App authorization is configured; checking sign-in, repository star, and maintainer follow...' -ForegroundColor DarkGray
+    & (Join-Path $PSScriptRoot 'discord-api-trace.cmd') auth
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning 'GitHub verification did not complete. Finish the actions shown above, then run discord-api-trace auth. Run discord-api-trace watch manually to start monitoring without the onboarding check.'
+        return
+    }
+}
 Write-Host 'Press Ctrl+C to stop the live watch. This PowerShell window will remain open.' -ForegroundColor DarkGray
 & (Join-Path $PSScriptRoot 'discord-api-trace.cmd') watch
 if ($LASTEXITCODE -ne 0) {
