@@ -1,6 +1,6 @@
 "use strict";
 
-const CACHE_NAME = "discord-api-trace-pwa-v1";
+const CACHE_NAME = "discord-api-trace-pwa-v0.9.2";
 const APP_SHELL = [
   "./",
   "./index.html",

@@ -208,7 +208,7 @@ launch_desktop_dashboard() {
         return 0
     fi
 
-    if [[ "$os_name" == "Linux" && -z "$DISPLAY" && -z "$WAYLAND_DISPLAY" ]]; then
+    if [[ "$os_name" == "Linux" && -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]]; then
         log "No graphical session detected; the application is installed and can be opened from the desktop application menu."
         return 1
     fi
