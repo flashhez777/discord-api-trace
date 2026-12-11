@@ -1287,6 +1287,54 @@ def test_gateway_connection_retries_one_transient_tls_handshake_timeout(monkeypa
     assert result["connect_attempts"] == 2
 
 
+
+def test_gateway_connection_retries_tls_handshake_timeout_wrapped_as_oserror(monkeypatch):
+    calls = 0
+    monkeypatch.setattr(telemetry.time, "sleep", lambda _seconds: None)
+
+    def flaky_connect(_uri, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("_ssl.c:1149: The handshake operation timed out")
+        return FakeGateway()
+
+    result = telemetry._probe_gateway(
+        "wss://gateway.discord.gg/",
+        fake_resolver,
+        flaky_connect,
+    )
+
+    assert calls == 2
+    assert result["status"] == "up"
+    assert result["hello_received"] is True
+    assert result["connect_attempts"] == 2
+
+
+def test_gateway_certificate_validation_failure_is_not_retried(monkeypatch):
+    import ssl
+
+    calls = 0
+
+    def rejected_connect(_uri, **_kwargs):
+        nonlocal calls
+        calls += 1
+        raise ssl.SSLCertVerificationError(
+            1,
+            "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed",
+        )
+
+    result = telemetry._probe_gateway(
+        "wss://gateway.discord.gg/",
+        fake_resolver,
+        rejected_connect,
+    )
+
+    assert calls == 1
+    assert result["status"] == "down"
+    assert result["connect_attempts"] == 1
+    assert "certificate verification failed" in result["error"].casefold()
+
 def test_gateway_tls_proxy_timeout_diagnostic_uses_wss_proxy_without_leaking_secrets(monkeypatch):
     monkeypatch.setattr(telemetry, "getproxies", lambda: {})
     monkeypatch.setenv("WSS_PROXY", "https://proxy-user:proxy-secret@proxy.example:443")
