@@ -1013,7 +1013,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         )
         console.print(
             "TLS certificate verification: REQUIRED | "
-            f"native OS trust store: {'available' if tls_trust['system_trust_store'] else 'unavailable'}"
+            f"native OS trust store: {'enabled' if tls_trust['system_trust_store'] else 'unavailable'}"
         )
         for source, status in tls_trust["additional_ca_sources"].items():
             if status["configured"]:
