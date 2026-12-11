@@ -16,6 +16,7 @@ import re
 import selectors
 import shutil
 import socket
+from .dns import resolve_address_info
 import subprocess
 import sys
 import time
@@ -307,7 +308,7 @@ def probe_happy_eyeballs(
     port: int = 443,
     timeout: float = 3.0,
     attempt_delay: float = 0.25,
-    resolver: Callable[..., Any] = socket.getaddrinfo,
+    resolver: Callable[..., Any] | None = None,
     socket_factory: Callable[..., Any] = socket.socket,
 ) -> dict[str, Any]:
     """Race interleaved IPv6/IPv4 TCP attempts with a bounded Happy Eyeballs v2 delay."""
@@ -320,20 +321,26 @@ def probe_happy_eyeballs(
     if not math.isfinite(attempt_delay) or not 0.01 <= attempt_delay <= 2.0:
         raise ValueError("attempt_delay must be between 0.01 and 2 seconds")
 
-    dns_started = time.perf_counter()
-    try:
-        resolved = resolver(host, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
-    except OSError as exc:
+    resolved, dns_ms, dns_error, dns_attempts = resolve_address_info(
+        host,
+        port,
+        socktype=socket.SOCK_STREAM,
+        resolver=resolver,
+    )
+    if dns_error is not None:
         return {
             "status": "down", "transport": "happy_eyeballs_tcp",
             "host": host, "port": port, "family": None, "address": None,
-            "dns_ms": round((time.perf_counter() - dns_started) * 1000, 2),
+            "dns_ms": dns_ms, "dns_attempts": dns_attempts,
             "rtt_ms": None, "attempts": 0, "addresses": [],
             "attempt_delay_ms": round(attempt_delay * 1000, 1),
-            "error_type": type(exc).__name__, "error": str(exc)[:240],
+            "error_type": type(dns_error).__name__,
+            "error": (
+                f"DNS name resolution failed after {dns_attempts} attempt(s): "
+                f"{str(dns_error)[:200]}. Check the system DNS server and VPN/corporate DNS routing."
+            ),
         }
-    dns_ms = round((time.perf_counter() - dns_started) * 1000, 2)
-    candidates = _interleave_address_info(list(resolved or []))
+    candidates = _interleave_address_info(resolved)
     if not candidates:
         return {
             "status": "unknown", "transport": "happy_eyeballs_tcp",
@@ -474,6 +481,7 @@ def probe_happy_eyeballs(
         "host": host,
         "port": port,
         "dns_ms": dns_ms,
+        "dns_attempts": dns_attempts,
         "attempts": len(attempt_records),
         "attempt_delay_ms": round(attempt_delay * 1000, 1),
         "addresses": addresses,
