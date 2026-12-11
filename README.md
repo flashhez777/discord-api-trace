@@ -17,13 +17,13 @@ Open PowerShell and run:
 irm https://github.com/flashhez777/discord-api-trace/releases/latest/download/install.ps1 | iex
 ```
 
-The installer installs the monitor under:
+The installer installs the desktop app under:
 
 ```text
 %USERPROFILE%\discord-api-trace
 ```
 
-It verifies the downloaded ZIP against the release SHA-256 manifest, checks for Python 3.11+ (and can install Python 3.12 through `winget`), creates an isolated `.venv`, installs the Python runtime dependencies, verifies the CLI and writes a timestamped installer log.
+It verifies the release ZIP, installs Python 3.11+ when needed, creates an isolated environment, installs the networking stack (including optional QUIC support), verifies the desktop runtime, creates Start Menu and Desktop shortcuts, and opens the main window automatically. No terminal commands are needed for normal monitoring or diagnostics after installation.
 
 Node.js/npm are development-only tools for Markdown formatting and linting. They are not required by the monitor.
 
@@ -45,9 +45,9 @@ The installer verifies the release ZIP against the published SHA-256 manifest, c
 
 On macOS, the installer opens Terminal with the live monitor. On Linux, it detects common terminal emulators in a graphical session. On a headless system or when no supported terminal is available, installation still completes and you can start the monitor manually with `discord-api-trace watch`. Add `~/.local/bin` to your `PATH` when the installer reports that it is missing.
 
-## Live Discord telemetry
+## Desktop dashboard and live Discord telemetry
 
-Use these commands in PowerShell:
+The installed desktop app opens directly to the live dashboard. Use the tabs to view service health, run the full network diagnostic matrix, inspect incidents, and adjust automatic refresh. The command-line interface remains available for automation, scripting, and headless systems:
 
 ```powershell
 # One complete live sample
