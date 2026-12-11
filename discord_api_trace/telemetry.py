@@ -1048,10 +1048,7 @@ def _probe_gateway(
                     timed_out_ssl = isinstance(exc, ssl.SSLError) and "timed out" in str(exc).casefold()
                     retryable_socket_error = (
                         not isinstance(exc, ssl.SSLError)
-                        and isinstance(
-                            exc,
-                            (TimeoutError, socket.timeout, ConnectionError, OSError, httpx.ConnectError, httpx.ProxyError),
-                        )
+                        and isinstance(exc, (TimeoutError, socket.timeout, httpx.ConnectTimeout))
                     )
                     if attempt >= 1 or not (timed_out_ssl or retryable_socket_error):
                         raise
