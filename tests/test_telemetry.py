@@ -1039,3 +1039,30 @@ def test_discord_get_gateway_request_uses_documented_bot_user_agent():
     assert observed["user_agent"].startswith(
         "DiscordBot (https://github.com/flashhez777/discord-api-trace, "
     )
+def test_raw_openssl_handshake_timeout_has_actionable_diagnostic(monkeypatch):
+    monkeypatch.setattr(telemetry, "getproxies", lambda: {})
+
+    message = telemetry._transport_error_message(
+        TimeoutError("_ssl.c:1130: The handshake operation timed out")
+    )
+
+    assert "TLS handshake timed out" in message
+    assert "certificate verification enabled" in message
+
+
+def test_raw_openssl_handshake_timeout_mentions_https_proxy_scheme_when_configured(monkeypatch):
+    monkeypatch.setattr(
+        telemetry,
+        "getproxies",
+        lambda: {"https": "https://user:secret@proxy.example:443"},
+    )
+
+    message = telemetry._transport_error_message(
+        TimeoutError("_ssl.c:1130: The handshake operation timed out")
+    )
+
+    assert "HTTPS_PROXY" in message
+    assert "http://" in message
+    assert "user" not in message
+    assert "secret" not in message
+    assert "proxy.example" not in message
