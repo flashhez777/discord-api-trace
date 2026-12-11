@@ -95,8 +95,8 @@ def test_local_dashboard_api_binds_to_loopback_and_reports_runtime(tmp_path):
         assert payload["mode"] == "local-agent"
         assert payload["full_network_diagnostics"] is True
         assert payload["bind"] == "127.0.0.1"
-        assert "dns" in payload["capabilities"]
-        assert "udp" in payload["capabilities"]
+        assert payload["capabilities"]["full_network_diagnostics"] is True
+        assert "raw_tcp" in payload["capabilities"]["unavailable_in_browser"]
     finally:
         server.shutdown()
         server.server_close()
