@@ -977,7 +977,7 @@ def cmd_auth(args: argparse.Namespace) -> int:
     if not client_id.strip():
         stderr_console.print(
             "[red]GitHub App Client ID is not configured.[/red] Create the app and enable "
-            "Device Flow using [link]docs/GITHUB_APP_SETUP.md[/link], then set "
+            "Device Flow (see docs/GITHUB_APP_SETUP.md), then set "
             "DISCORD_API_TRACE_GITHUB_CLIENT_ID."
         )
         return 2
