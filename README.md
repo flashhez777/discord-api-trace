@@ -201,7 +201,7 @@ npm run lint:md
 
 See [telemetry architecture](docs/TELEMETRY.md), [multi-vantage deployment](docs/MULTI_VANTAGE.md), [source policy](docs/SOURCES.md), and [Discord API research notes](docs/DISCORD_API_RESEARCH.md).
 
-On Windows, the installer opens a separate PowerShell window and starts `discord-api-trace watch` automatically after installation. Pass `-NoLaunch` to a locally downloaded installer script to suppress that window.
+On Windows, the installer opens a separate PowerShell window after installation. When `DISCORD_API_TRACE_GITHUB_CLIENT_ID` is configured, that window runs GitHub sign-in and the read-only star/follow checks before starting `discord-api-trace watch`; without a Client ID, it starts the monitor directly. Pass `-NoLaunch` to a locally downloaded installer script to suppress the window.
 
 ## License
 
