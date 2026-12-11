@@ -517,10 +517,10 @@ def _transport_error_message(exc: BaseException, *, transport: str = "https") ->
             "uses the native system certificate trust store plus optional SSL_CERT_FILE, "
             "SSL_CERT_DIR, or DISCORD_API_TRACE_CA_FILE locations. Obtain the organization's "
             "root CA and verify its SHA-256 fingerprint with the network/security administrator, "
-            "then install that approved CA in the system Trusted Root store or provide its "
-            "PEM bundle through one of those variables. Restart the monitor after changing "
-            "trust settings. Never trust an unknown certificate or disable certificate/hostname "
-            "verification."
+            "then install the issuing root CA in the system Trusted Root store or provide "
+            "its PEM bundle through one of those variables. Restart the monitor after changing "
+            "trust settings. Do not install an unverified certificate. Do not disable "
+            "certificate verification or hostname checking."
         )
     if _is_dns_resolution_error(exc):
         return (
