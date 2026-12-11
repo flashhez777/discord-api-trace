@@ -83,7 +83,7 @@ def fake_resolver(_host):
     return ["203.0.113.10", "2001:db8::10"], 0.25, None
 
 
-AVIF_TEST_PAYLOAD = b"\\x00\\x00\\x00\\x18ftypavif\\x00\\x00\\x00\\x00mif1avif"
+AVIF_TEST_PAYLOAD = bytes.fromhex("000000186674797061766973000000006d73663161766973")
 
 
 @pytest.fixture(autouse=True)
