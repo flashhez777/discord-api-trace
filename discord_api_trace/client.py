@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import __version__
+from .tls import create_verified_ssl_context
 from .models import FetchResult
 
 logger = logging.getLogger("discord_api_trace.http")
@@ -66,6 +67,8 @@ class ApiClient:
         self._client = httpx.Client(
             timeout=httpx.Timeout(timeout),
             follow_redirects=True,
+            trust_env=True,
+            verify=create_verified_ssl_context(),
             transport=transport,
             headers={
                 "User-Agent": f"discord-api-trace/{__version__} (+https://github.com/flashhez777/discord-api-trace)",
