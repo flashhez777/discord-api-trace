@@ -166,7 +166,7 @@ def extract_gateway_intents(markdown: str) -> list[dict[str, Any]]:
 def _extract_table_rows(markdown: str, heading: str) -> list[dict[str, str]]:
     """Read one Markdown table without leaking rows from the following section."""
     lines = markdown.splitlines()
-    heading_re = re.compile(rf"^#{1,6}\s+{re.escape(heading)}\s*$", re.IGNORECASE)
+    heading_re = re.compile(rf"^#{{1,6}}\s+{re.escape(heading)}\s*$", re.IGNORECASE)
     start = next((index for index, line in enumerate(lines) if heading_re.match(line.strip())), None)
     if start is None:
         return []
