@@ -49,22 +49,27 @@ Replace the example host and port with values supplied by the network administra
 
 An `https://` proxy URL is appropriate only when the proxy itself accepts TLS on its listening endpoint and its certificate chain is trusted. Do not change the scheme blindly; first confirm what the proxy actually supports.
 
+The application-specific `DISCORD_API_TRACE_CA_FILE` accepts one PEM-encoded root/intermediate CA bundle and is additive to the system trust store. `SSL_CERT_FILE` and `SSL_CERT_DIR` are also loaded additively by the monitor. Run `discord-api-trace doctor --json` to see which CA environment variables are set and whether their configured file/directory exists; the report deliberately omits CA paths. The monitor never imports certificates into the OS store automatically and never falls back to unverified TLS.
+
 ### 2. Certificate trust and TLS inspection
 
-Discord's published API reference states that its HTTP and WebSocket services use TLS 1.2. The monitor leaves Python/HTTPX certificate verification enabled. When a company security appliance intercepts TLS, install or reference the organization's trusted root CA using the supported Python/OpenSSL trust configuration:
+Discord's published API reference states that its HTTP and WebSocket services use TLS 1.2. The monitor leaves Python/HTTPX certificate verification enabled and uses the native OS trust store plus any explicitly configured additional CA locations. When a company security appliance intercepts TLS, install or reference the organization's trusted root CA using the supported configuration:
 
 ```powershell
-$env:SSL_CERT_FILE = "C:\\Certificates\\organisation-ca-bundle.pem"
+$env:DISCORD_API_TRACE_CA_FILE = "C:\\Certificates\\organisation-ca-bundle.pem"
+# SSL_CERT_FILE and SSL_CERT_DIR are also supported.
 ```
 
 ```bash
-export SSL_CERT_FILE="$HOME/certs/organisation-ca-bundle.pem"
-# or use SSL_CERT_DIR for a prepared CA directory
+export DISCORD_API_TRACE_CA_FILE="$HOME/certs/organisation-ca-bundle.pem"
+# SSL_CERT_FILE and SSL_CERT_DIR are also supported.
 ```
 
 Check that the machine clock is correct, the CA file contains the full required chain, the proxy certificate SAN matches its host, and the proxy is not presenting an expired certificate. Never set `verify=False`, disable hostname checks, or install an untrusted CA to force a health check green.
 
 ### 3. DNS, VPN, firewall and dual-stack routing
+
+The system resolver is queried once with `AF_UNSPEC` so Windows can return A and AAAA records together; separate family-specific calls can trigger a documented Windows `WSAHOST_NOT_FOUND (11001)` search-suffix issue. Transient DNS failures are retried up to five times with a short bounded backoff by the shared resolver, and the Gateway WebSocket connection retries a transient name-resolution failure once. Persistent errors still require repair of the configured resolver or network path.
 
 DNS can return IPv4 and IPv6 destinations with different reachability. Compare DNS answers on and off the VPN only when company policy allows. Check whether a firewall or TLS-inspection product is delaying or dropping outbound TCP/443, whether a captive portal is active, and whether the VPN routes Discord/Statuspage traffic through a congested gateway. MTU/fragmentation problems can also stall larger TLS handshakes or response bodies while small TCP probes succeed.
 
