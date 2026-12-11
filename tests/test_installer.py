@@ -304,7 +304,7 @@ def test_windows_installer_smoke_tests_destination_filesystem_and_falls_back_to_
     assert "Find-Python -SupportedOnly -ExcludeVersion" in installer
     assert "Python.Python.3.12" in installer
     assert "Removing incomplete virtual environment" in installer
-    assert "Could not create a working venv in the installation directory" in installer
+    assert "Could not create a working venv in the dedicated runtime directory" in installer
 
 
 
@@ -354,3 +354,39 @@ def test_windows_python_venv_recovery_can_replace_the_failed_runtime_once():
     assert "runtimeProvisionAttempts" in installer
     assert '$provisionVersions = @($excludeVersion, "3.15", "3.14", "3.12", "3.11")' in installer
     assert "was detected, but its test virtual environment could not be created" not in installer
+
+
+def test_windows_installer_resolves_launcher_to_the_actual_python_executable():
+    installer = Path("install.ps1").read_text(encoding="utf-8")
+
+    assert "function Resolve-PythonRuntime" in installer
+    assert "sys.executable" in installer
+    assert "PYTHON_EXE=" in installer
+    assert "PYTHON_VERSION=" in installer
+    assert "Resolve-PythonRuntime -FilePath $application.Source" in installer
+    assert "selectedExe = [IO.Path]::GetFullPath($reportedExe)" in installer
+    assert "selectedArgs = @()" in installer
+    assert 'Resolve-PythonRuntime -FilePath $manager.Source -ArgumentList @("exec", "-V:$fallbackVersion")' in installer
+
+
+def test_windows_installer_keeps_python_venv_in_local_appdata_not_the_project_folder():
+    installer = Path("install.ps1").read_text(encoding="utf-8")
+
+    assert "function Get-PythonVenvPath" in installer
+    assert "$script:VenvPath = Get-PythonVenvPath" in installer
+    assert '$programsRoot = Join-Path $localDataRoot "Programs"' in installer
+    assert 'Join-Path $runtimeRoot ".venv"' in installer
+    assert "New-PythonVirtualEnvironment -Python $python -Path $script:VenvPath" in installer
+    assert 'Join-Path $script:VenvPath "Scripts\\pythonw.exe"' in installer
+    assert 'Join-Path $script:InstallDir ".venv\\Scripts"' in installer
+    assert "TRACE_VENV=%LOCALAPPDATA%\\Programs\\discord-api-trace\\.venv" in installer
+    assert "The dedicated Python runtime directory is not writable:" in installer
+    assert "Dedicated Python runtime directory:" in installer
+
+
+def test_windows_installer_stops_processes_from_legacy_and_external_venvs():
+    installer = Path("install.ps1").read_text(encoding="utf-8")
+
+    assert "Stop both the legacy in-project venv and the new LocalAppData runtime." in installer
+    assert "$scriptsDirectories += (Join-Path $script:VenvPath \"Scripts\")" in installer
+    assert "foreach ($scriptsRoot in $scriptsRoots)" in installer
