@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Discord API Trace installer for Linux and macOS.
 # Downloads the latest signed-by-release-checksum source archive, creates an
-# isolated Python environment, and optionally opens a terminal running auth+watch.
+# isolated Python environment, and optionally opens the cross-platform dashboard.
 
 set -Eeuo pipefail
 
@@ -47,12 +47,9 @@ Options:
   --self-test           Run local installer checks; no downloads or system changes.
   -h, --help            Show this help.
 
-Optional GitHub onboarding:
-  Set DISCORD_API_TRACE_GITHUB_CLIENT_ID before installation. The desktop dashboard can be opened from the application menu or Start Menu.
-  The optional command-line auth workflow remains available for repository tooling.
+The installer creates a desktop launcher and opens the same responsive dashboard.
+  The CLI remains optional for automation and headless workflows.
 
-You can also configure the Client ID later and run:
-  discord-api-trace auth
 USAGE
 }
 
