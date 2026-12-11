@@ -502,8 +502,12 @@ _ROUTE_RTT_PATTERN = re.compile(
 def _parse_route_output(
     output: str, *, max_hops: int,
 ) -> tuple[list[dict[str, Any]], int | None]:
-    """Extract hop addresses, RTTs, timeout markers and path-MTU hints from native tools."""
-    hops: list[dict[str, Any]] = []
+    """Extract hop addresses, RTTs, timeout markers and path-MTU hints.
+
+    tracepath may emit a PMTU-only record and then a response record for
+    the same hop. Merge these records rather than counting them separately.
+    """
+    parsed_hops: dict[int, dict[str, Any]] = {}
     for line in (output or "").splitlines():
         match = re.match(r"^\s*(\d+)\??:?\s+(.*)$", line)
         if not match:
@@ -512,6 +516,13 @@ def _parse_route_output(
         if not 1 <= number <= max_hops:
             continue
         tail = match.group(2)
+        hop = parsed_hops.setdefault(number, {
+            "hop": number,
+            "address": None,
+            "rtt_samples_ms": [],
+            "avg_rtt_ms": None,
+            "status": "timeout",
+        })
         addresses: list[str] = []
         for token in re.findall(r"[0-9A-Fa-f:.%]+", tail):
             if "." not in token and ":" not in token:
@@ -523,20 +534,20 @@ def _parse_route_output(
             normalized = str(parsed)
             if normalized not in addresses:
                 addresses.append(normalized)
+        if hop["address"] is None and addresses:
+            hop["address"] = addresses[0]
         samples: list[float] = []
         for less_than, raw_value in _ROUTE_RTT_PATTERN.findall(tail):
             value = float(raw_value.replace(",", "."))
             samples.append(round(value / 2.0 if less_than else value, 3))
-        hops.append({
-            "hop": number,
-            "address": addresses[0] if addresses else None,
-            "rtt_samples_ms": samples,
-            "avg_rtt_ms": round(mean(samples), 3) if samples else None,
-            "status": "replied" if addresses or samples else "timeout",
-        })
+        hop["rtt_samples_ms"].extend(samples)
+        all_samples = hop["rtt_samples_ms"]
+        hop["avg_rtt_ms"] = round(mean(all_samples), 3) if all_samples else None
+        if hop["address"] is not None or all_samples:
+            hop["status"] = "replied"
     mtu_match = re.search(r"\bpmtu\s+(\d+)\b", output or "", re.IGNORECASE)
+    hops = [parsed_hops[number] for number in sorted(parsed_hops)]
     return hops, int(mtu_match.group(1)) if mtu_match else None
-
 
 def probe_route_trace(
     host: str,
