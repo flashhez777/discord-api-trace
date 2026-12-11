@@ -383,6 +383,7 @@ def test_windows_installer_keeps_python_venv_in_local_appdata_not_the_project_fo
     assert "TRACE_VENV=%LOCALAPPDATA%\\Programs\\discord-api-trace\\.venv" in installer
     assert "The dedicated Python runtime directory is not writable:" in installer
     assert "Dedicated Python runtime directory:" in installer
+    assert "Checking Python {0} against the dedicated runtime filesystem" in installer
 
 
 def test_windows_installer_stops_processes_from_legacy_and_external_venvs():

@@ -568,7 +568,7 @@ function New-PythonVirtualEnvironment {
     while ($pythonCandidates.Count -gt 0) {
         $candidate = $pythonCandidates[0]
         $pythonCandidates.RemoveAt(0)
-        Write-Step ("Checking Python {0} against the installation filesystem ..." -f $candidate.Version)
+        Write-Step ("Checking Python {0} against the dedicated runtime filesystem ..." -f $candidate.Version)
 
         $runtimeArgs = @($candidate.Args) + @('-c', "import sys, venv, ensurepip; print('Interpreter:', sys.executable); print('Version:', sys.version.replace(chr(10), ' ')); print('Base prefix:', sys.base_prefix)")
         $runtimeCheck = Invoke-NativeProcess -FilePath $candidate.Exe -ArgumentList $runtimeArgs -FailureMessage 'The selected Python runtime cannot import venv and ensurepip' -AllowFailure -ShowOutput
