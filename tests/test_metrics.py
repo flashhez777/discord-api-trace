@@ -1,11 +1,14 @@
+from datetime import datetime, timezone
+
 from discord_api_trace.metrics import render_prometheus, render_vantage_prometheus
 
 
 def test_prometheus_export_contains_probe_health_latency_and_availability():
+    sample_time = datetime.now(timezone.utc).isoformat()
     state = {
         "telemetry_latest": {
             "overall": "degraded",
-            "timestamp": "2026-12-10T00:00:00+00:00",
+            "timestamp": sample_time,
             "probes": [
                 {"id": "discord-web", "status": "up", "latency_ms": 125.5},
                 {"id": "discord-api", "status": "cached", "latency_ms": None},
@@ -26,7 +29,7 @@ def test_prometheus_export_contains_probe_health_latency_and_availability():
         },
         "telemetry_history": [
             {
-                "timestamp": "2026-12-10T00:00:00+00:00",
+                "timestamp": sample_time,
                 "probes": [
                     {"id": "discord-web", "status": "up", "latency_ms": 100.0},
                     {"id": "discord-gateway", "status": "down", "latency_ms": 3000.0},
