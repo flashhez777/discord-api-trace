@@ -23,9 +23,12 @@ def test_build_dns_query_sets_edns_and_dnssec_ok_bit():
     assert query[:2] == struct.pack("!H", transaction_id)
     assert struct.unpack("!H", query[2:4])[0] == 0x0100
     assert struct.unpack("!H", query[10:12])[0] == 1
-    assert struct.unpack("!H", query[-11:-9])[0] == 41
-    assert struct.unpack("!H", query[-9:-7])[0] == 1232
-    assert struct.unpack("!I", query[-7:-3])[0] == 0x8000
+    opt_start = len(query) - 11
+    assert query[opt_start] == 0
+    assert struct.unpack("!H", query[opt_start + 1:opt_start + 3])[0] == 41
+    assert struct.unpack("!H", query[opt_start + 3:opt_start + 5])[0] == 1232
+    assert struct.unpack("!I", query[opt_start + 5:opt_start + 9])[0] == 0x8000
+    assert struct.unpack("!H", query[opt_start + 9:opt_start + 11])[0] == 0
     assert query[-15:-11] == struct.pack("!HH", 65, 1)
 
 
