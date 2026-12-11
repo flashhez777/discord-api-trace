@@ -287,7 +287,8 @@ function Test-SafeInstallDirectory {
     param([Parameter(Mandatory = $true)][string]$Path)
     $fullPath = [IO.Path]::GetFullPath($Path)
     $pathRoot = [IO.Path]::GetPathRoot($fullPath)
-    if ($fullPath.TrimEnd([char]92, [char]47) -ieq $pathRoot.TrimEnd([char]92, [char]47)) {
+    $trimChars = [char[]]@([char]92, [char]47)
+    if (($fullPath.TrimEnd($trimChars)) -ieq ($pathRoot.TrimEnd($trimChars))) {
         throw "Refusing to use a filesystem root as the install directory: $fullPath"
     }
     if ([IO.File]::Exists($fullPath)) { throw "The install path is a file, not a directory: $fullPath" }
@@ -296,8 +297,8 @@ function Test-SafeInstallDirectory {
         if (-not $existing.PSIsContainer) { throw "The install path is not a directory: $fullPath" }
     }
     if (-not [string]::IsNullOrWhiteSpace($env:SystemRoot)) {
-        $systemRoot = [IO.Path]::GetFullPath($env:SystemRoot).TrimEnd([char]92) + [IO.Path]::DirectorySeparatorChar
-        $candidate = $fullPath.TrimEnd([char]92) + [IO.Path]::DirectorySeparatorChar
+        $systemRoot = [IO.Path]::GetFullPath($env:SystemRoot).TrimEnd([char[]]@([char]92)) + [IO.Path]::DirectorySeparatorChar
+        $candidate = $fullPath.TrimEnd([char[]]@([char]92)) + [IO.Path]::DirectorySeparatorChar
         if ($candidate.StartsWith($systemRoot, [StringComparison]::OrdinalIgnoreCase)) {
             throw "Refusing to install inside the Windows system directory: $fullPath"
         }
@@ -314,18 +315,21 @@ function Invoke-DownloadWithRetry {
     )
     for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
         try {
-            if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force -ErrorAction Stop }
-            Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $OutFile -TimeoutSec $TimeoutSec -ErrorAction Stop
-            if (-not (Test-Path -LiteralPath $OutFile -PathType Leaf) -or (Get-Item -LiteralPath $OutFile).Length -le 0) {
-                throw "The download completed without producing a non-empty file."
+            if (Test-Path -LiteralPath $OutFile) {
+                Remove-Item -LiteralPath $OutFile -Force -ErrorAction Stop
             }
+            Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $OutFile -TimeoutSec $TimeoutSec -ErrorAction Stop
+            $downloadInfo = Get-Item -LiteralPath $OutFile -ErrorAction Stop
+            if ($downloadInfo.Length -le 0) { throw "The download completed without producing a non-empty file." }
             Write-Log -Level INFO -Message ("Downloaded {0}" -f $Uri)
             return
         } catch {
             $detail = $_.Exception.GetBaseException().Message
             $statusCode = 0
-            try { $statusCode = [int]$_.Exception.Response.StatusCode } catch { }
-            if ($statusCode -ge 400 -and $statusCode -lt 500 -and $statusCode -ne 429) {
+            try {
+                if ($null -ne $_.Exception.Response) { $statusCode = [int]$_.Exception.Response.StatusCode }
+            } catch { }
+            if (($statusCode -ge 400) -and ($statusCode -lt 500) -and ($statusCode -ne 429)) {
                 throw "Download rejected by the server (HTTP $statusCode): $Uri. Details: $detail"
             }
             if ($attempt -ge $Attempts) {
@@ -345,15 +349,22 @@ function Assert-ReleaseArchive {
         $hasProjectFile = $false
         foreach ($entry in $archive.Entries) {
             $entryName = $entry.FullName.Replace('\', '/')
-            if ([IO.Path]::IsPathRooted($entryName) -or $entryName -match '^[A-Za-z]:' -or
-                $entryName -notmatch '^discord-api-trace/' -or $entryName -match '(^|/)\.\.?(/|$)') {
+            $isUnsafe = [IO.Path]::IsPathRooted($entryName)
+            $isUnsafe = $isUnsafe -or ($entryName -match '^[A-Za-z]:')
+            $isUnsafe = $isUnsafe -or ($entryName -notmatch '^discord-api-trace/')
+            $isUnsafe = $isUnsafe -or ($entryName -match '(^|/)\.\.?(/|$)')
+            if ($isUnsafe) {
                 throw "The release archive contains an unsafe path: $($entry.FullName)"
             }
             $unixType = (($entry.ExternalAttributes -shr 16) -band 0xF000)
-            if ($unixType -eq 0xA000) { throw "The release archive contains a symbolic link: $($entry.FullName)" }
+            if ($unixType -eq 0xA000) {
+                throw "The release archive contains a symbolic link: $($entry.FullName)"
+            }
             if ($entryName -eq "discord-api-trace/pyproject.toml") { $hasProjectFile = $true }
         }
-        if (-not $hasProjectFile) { throw "The release archive does not contain discord-api-trace/pyproject.toml." }
+        if (-not $hasProjectFile) {
+            throw "The release archive does not contain discord-api-trace/pyproject.toml."
+        }
     } finally { $archive.Dispose() }
 }
 
@@ -361,14 +372,19 @@ function Stop-ExistingStartupTask {
     $taskName = "Discord API Trace Dashboard"
     if (-not (Get-Command -Name "Get-ScheduledTask" -ErrorAction SilentlyContinue)) { return }
     $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-    if ($null -eq $task -or [string]$task.State -ne "Running") { return }
+    if ($null -eq $task) { return }
+    $taskState = [string]$task.State
+    if ($taskState -ne "Running") { return }
+
     Write-Step "Stopping the existing dashboard before updating its files ..."
     try {
         Stop-ScheduledTask -TaskName $taskName -ErrorAction Stop
         for ($attempt = 0; $attempt -lt 15; $attempt++) {
             Start-Sleep -Milliseconds 500
             $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-            if ($null -eq $task -or [string]$task.State -ne "Running") { Write-Ok "Existing dashboard task stopped"; return }
+            if ($null -eq $task) { Write-Ok "Existing dashboard task stopped"; return }
+            $taskState = [string]$task.State
+            if ($taskState -ne "Running") { Write-Ok "Existing dashboard task stopped"; return }
         }
         throw "The task is still running after the stop request."
     } catch {
