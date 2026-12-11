@@ -74,6 +74,51 @@ def test_client_surfaces_github_rate_limit_without_retrying():
     assert calls == 1
 
 
+
+def test_api_client_fails_fast_on_certificate_verification_error():
+    import ssl
+
+    calls = 0
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        error = httpx.ConnectError("TLS connection failed", request=request)
+        error.__cause__ = ssl.SSLCertVerificationError(
+            1,
+            "[SSL: CERTIFICATE_VERIFY_FAILED] self-signed certificate in certificate chain",
+        )
+        raise error
+
+    with ApiClient(retries=3, transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(SourceError, match="TLS certificate verification failed"):
+            client.get("https://example.test/feed")
+
+    assert calls == 1
+
+
+def test_api_client_retries_transient_windows_getaddrinfo_11001(monkeypatch):
+    from discord_api_trace import client as client_module
+
+    calls = 0
+    monkeypatch.setattr(client_module.time, "sleep", lambda _seconds: None)
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            error = httpx.ConnectError("connection setup failed", request=request)
+            error.__cause__ = OSError(11001, "getaddrinfo failed")
+            raise error
+        return httpx.Response(200, json={"ok": True}, request=request)
+
+    with ApiClient(retries=2, transport=httpx.MockTransport(handler)) as client:
+        payload, _result = client.get_json("https://example.test/feed")
+
+    assert payload == {"ok": True}
+    assert calls == 2
+
+
 def test_client_retries_transient_server_error():
     calls = 0
 
