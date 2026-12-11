@@ -847,6 +847,7 @@ def test_discord_cdn_avif_probe_validates_documented_image_output():
     assert target.url == "https://cdn.discordapp.com/embed/avatars/0.avif"
     assert probe["status"] == "up"
     assert probe["content_type"] == "image/avif"
+    assert probe["tcp_connect"]["status"] == "skipped"
 
 
 def test_discord_cdn_avif_probe_degrades_on_unexpected_content_type():
