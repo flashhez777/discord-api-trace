@@ -17,6 +17,7 @@ $script:Repo = "discord-api-trace"
 $script:Releases = "https://github.com/$($script:Owner)/$($script:Repo)/releases"
 $script:ArchiveName = "discord-api-trace.zip"
 $script:InstallDir = [IO.Path]::GetFullPath($InstallDir)
+$script:VenvPath = $null
 $script:TempRoot = $null
 $script:LogReady = $false
 
@@ -238,6 +239,69 @@ function Test-PythonVenvSupport {
         }
     }
 }
+function Resolve-PythonRuntime {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$ArgumentList = @()
+    )
+
+    $runtimeCode = "import os, sys, venv, ensurepip; print('PYTHON_EXE=' + os.path.realpath(sys.executable)); print('PYTHON_VERSION=%d.%d.%d' % sys.version_info[:3]); sys.exit(0 if sys.version_info >= (3, 11) and os.path.isfile(os.path.join(sys.base_prefix, 'pythonw.exe')) else 1)"
+    $previousConfirm = $env:PYTHON_MANAGER_CONFIRM
+    $previousAutomaticInstall = $env:PYTHON_MANAGER_AUTOMATIC_INSTALL
+    try {
+        if ($ArgumentList.Count -gt 0 -and $ArgumentList[0] -eq "exec") {
+            $env:PYTHON_MANAGER_CONFIRM = "false"
+            $env:PYTHON_MANAGER_AUTOMATIC_INSTALL = "true"
+        }
+        $probe = Invoke-NativeProcess -FilePath $FilePath -ArgumentList (@($ArgumentList) + @("-c", $runtimeCode)) -FailureMessage "Python runtime resolution failed" -AllowFailure
+    } finally {
+        if ($null -eq $previousConfirm) {
+            Remove-Item Env:\PYTHON_MANAGER_CONFIRM -ErrorAction SilentlyContinue
+        } else {
+            $env:PYTHON_MANAGER_CONFIRM = $previousConfirm
+        }
+        if ($null -eq $previousAutomaticInstall) {
+            Remove-Item Env:\PYTHON_MANAGER_AUTOMATIC_INSTALL -ErrorAction SilentlyContinue
+        } else {
+            $env:PYTHON_MANAGER_AUTOMATIC_INSTALL = $previousAutomaticInstall
+        }
+    }
+
+    if ($probe.ExitCode -ne 0) {
+        Write-Log -Level DEBUG -Message ("Rejected Python candidate {0} {1}: {2}" -f $FilePath, (@($ArgumentList) -join ' '), (($probe.Output | ForEach-Object { [string]$_ }) -join " "))
+        return $null
+    }
+
+    $probeLines = @($probe.Output | ForEach-Object { [string]$_ })
+    $executableLine = [string]($probeLines | Where-Object { $_ -match '^PYTHON_EXE=' } | Select-Object -Last 1)
+    $versionLine = [string]($probeLines | Where-Object { $_ -match '^PYTHON_VERSION=' } | Select-Object -Last 1)
+    $versionMatch = [regex]::Match($versionLine, '^PYTHON_VERSION=(\d+\.\d+\.\d+)$')
+    if (-not $versionMatch.Success) {
+        Write-Log -Level WARN -Message ("Python candidate '{0}' did not report a parseable interpreter version." -f $FilePath)
+        return $null
+    }
+
+    $selectedExe = $FilePath
+    $selectedArgs = @($ArgumentList)
+    if ($executableLine -match '^PYTHON_EXE=(.+)$') {
+        $reportedExe = $Matches[1].Trim()
+        if (Test-Path -LiteralPath $reportedExe -PathType Leaf) {
+            # Pin the actual interpreter; do not route venv creation through py.exe.
+            $selectedExe = [IO.Path]::GetFullPath($reportedExe)
+            $selectedArgs = @()
+            Write-Log -Level INFO -Message ("Resolved Python launcher '{0}' to interpreter '{1}'." -f $FilePath, $selectedExe)
+        } else {
+            Write-Log -Level WARN -Message ("Python launcher '{0}' reported an unavailable sys.executable '{1}'; retaining its launcher arguments." -f $FilePath, $reportedExe)
+        }
+    }
+
+    return @{
+        Exe = $selectedExe
+        Args = @($selectedArgs)
+        Version = $versionMatch.Groups[1].Value
+    }
+}
+
 function Find-Python {
     param(
         [switch]$SupportedOnly,
@@ -260,14 +324,14 @@ function Find-Python {
         @{ Exe = "python3.12"; Args = @() },
         @{ Exe = "py"; Args = @("-V:3.11") },
         @{ Exe = "py"; Args = @("-3.11") },
-        @{ Exe = "python3.11"; Args = @()}
+        @{ Exe = "python3.11"; Args = @() }
     )
 
     if (-not $SupportedOnly) {
         $candidates += @(
             @{ Exe = "py"; Args = @("-3") },
             @{ Exe = "python"; Args = @() },
-            @{ Exe = "python3"; Args = @()}
+            @{ Exe = "python3"; Args = @() }
         )
     }
 
@@ -275,49 +339,18 @@ function Find-Python {
         $application = Get-Command $candidate.Exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($null -eq $application) { continue }
 
-        $invokeArgs = @($candidate.Args) + @(
-            "-c",
-            "import os, sys, venv, ensurepip; print('%d.%d.%d' % sys.version_info[:3]); sys.exit(0 if sys.version_info >= (3, 11) and os.path.isfile(os.path.join(sys.base_prefix, 'pythonw.exe')) else 1)"
-        )
+        $runtime = Resolve-PythonRuntime -FilePath $application.Source -ArgumentList @($candidate.Args)
+        if ($null -eq $runtime) { continue }
 
-        $previousConfirm = $env:PYTHON_MANAGER_CONFIRM
-        $previousAutomaticInstall = $env:PYTHON_MANAGER_AUTOMATIC_INSTALL
-        try {
-            if ($candidate.Exe -in @("pymanager", "py") -and $candidate.Args.Count -gt 0 -and $candidate.Args[0] -eq "exec") {
-                $env:PYTHON_MANAGER_CONFIRM = "false"
-                $env:PYTHON_MANAGER_AUTOMATIC_INSTALL = "true"
-            }
-            $probe = Invoke-NativeProcess -FilePath $application.Source -ArgumentList $invokeArgs -FailureMessage "Python version probe failed" -AllowFailure
-        } finally {
-            if ($null -eq $previousConfirm) {
-                Remove-Item Env:\PYTHON_MANAGER_CONFIRM -ErrorAction SilentlyContinue
-            } else {
-                $env:PYTHON_MANAGER_CONFIRM = $previousConfirm
-            }
-            if ($null -eq $previousAutomaticInstall) {
-                Remove-Item Env:\PYTHON_MANAGER_AUTOMATIC_INSTALL -ErrorAction SilentlyContinue
-            } else {
-                $env:PYTHON_MANAGER_AUTOMATIC_INSTALL = $previousAutomaticInstall
-            }
+        $versionParts = @(([string]$runtime.Version) -split '\.')
+        $versionKey = if ($versionParts.Count -ge 2) { "$($versionParts[0]).$($versionParts[1])" } else { [string]$runtime.Version }
+        if ($ExcludeVersion -contains $versionKey) {
+            Write-Log -Level DEBUG -Message ("Skipping Python {0} because recovery excludes that runtime." -f $runtime.Version)
+            continue
         }
 
-        if ($probe.ExitCode -eq 0) {
-            $version = [string]($probe.Output | Select-Object -Last 1)
-            $versionParts = @($version -split '\.')
-            $versionKey = if ($versionParts.Count -ge 2) { "$($versionParts[0]).$($versionParts[1])" } else { $version }
-            if ($ExcludeVersion -contains $versionKey) {
-                Write-Log -Level DEBUG -Message ("Skipping Python {0} because recovery excludes that runtime." -f $version)
-                continue
-            }
-            Write-Log -Level INFO -Message ("Selected Python {0} from {1}; venv creation will be validated on the installation filesystem." -f $version, $application.Source)
-            return @{
-                Exe = $application.Source
-                Args = @($candidate.Args)
-                Version = $version
-            }
-        }
-
-        Write-Log -Level DEBUG -Message ("Rejected Python candidate {0} {1}: {2}" -f $application.Source, (@($candidate.Args) -join ' '), (($probe.Output | ForEach-Object { [string]$_ }) -join " "))
+        Write-Log -Level INFO -Message ("Selected Python {0} using the actual interpreter executable '{1}'." -f $runtime.Version, $runtime.Exe)
+        return $runtime
     }
 
     return $null
@@ -477,6 +510,32 @@ function Install-PythonRuntime {
     Write-Log -Level WARN -Message ("No available installer could provision a clean Python {0} runtime." -f $PythonVersion)
     return $false
 }
+function Get-PythonVenvPath {
+    param([string]$LocalDataPath = $env:LOCALAPPDATA)
+
+    if ([string]::IsNullOrWhiteSpace($LocalDataPath)) {
+        if ([string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+            throw "Windows did not provide LOCALAPPDATA or USERPROFILE; a persistent Python runtime location cannot be selected."
+        }
+        $LocalDataPath = Join-Path $env:USERPROFILE "AppData\Local"
+    }
+
+    $localDataRoot = [IO.Path]::GetFullPath($LocalDataPath)
+    $programsRoot = Join-Path $localDataRoot "Programs"
+    $runtimeRoot = Join-Path $programsRoot $script:Repo
+    if (Test-Path -LiteralPath $runtimeRoot) {
+        $runtimeItem = Get-Item -LiteralPath $runtimeRoot -Force
+        if (-not $runtimeItem.PSIsContainer) {
+            throw "The dedicated runtime path exists but is not a directory: $runtimeRoot"
+        }
+        if (($runtimeItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Refusing to place the Python runtime inside a reparse-point directory: $runtimeRoot"
+        }
+    }
+
+    return [IO.Path]::GetFullPath((Join-Path $runtimeRoot ".venv"))
+}
+
 function New-PythonVirtualEnvironment {
     param(
         [Parameter(Mandatory = $true)][hashtable]$Python,
@@ -489,6 +548,15 @@ function New-PythonVirtualEnvironment {
     $parent = Split-Path -Parent $fullVenvPath
     if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
         New-Item -ItemType Directory -Force -Path $parent -ErrorAction Stop | Out-Null
+    }
+
+    $filesystemProbePath = Join-Path $parent (".discord-api-trace-write-probe-" + [Guid]::NewGuid().ToString("N"))
+    try {
+        [IO.File]::WriteAllText($filesystemProbePath, "write-test", [Text.Encoding]::ASCII)
+    } catch {
+        throw "The dedicated Python runtime directory is not writable: '$parent'. Details: $($_.Exception.GetBaseException().Message). Choose a writable LOCALAPPDATA location or correct its permissions. See installer log: $script:LogPath"
+    } finally {
+        Remove-Item -LiteralPath $filesystemProbePath -Force -ErrorAction SilentlyContinue
     }
 
     $pythonCandidates = New-Object 'System.Collections.Generic.List[object]'
@@ -507,7 +575,7 @@ function New-PythonVirtualEnvironment {
         if ($runtimeCheck.ExitCode -ne 0) {
             $lastFailure = "Python $($candidate.Version) cannot import venv/ensurepip."
         } elseif (-not (Test-PythonVenvSupport -FilePath $candidate.Exe -ArgumentList @($candidate.Args) -ProbeParent $parent)) {
-            $lastFailure = "Python $($candidate.Version) cannot create python.exe, pythonw.exe and pip in the installation directory."
+            $lastFailure = "Python $($candidate.Version) cannot create python.exe, pythonw.exe and pip in the dedicated runtime directory."
         } else {
             if (Test-Path -LiteralPath $fullVenvPath) {
                 $existingVenv = Get-Item -LiteralPath $fullVenvPath -Force
@@ -579,12 +647,12 @@ function New-PythonVirtualEnvironment {
                 if (Install-PythonRuntime -PythonVersion $fallbackVersion) {
                     $manager = Get-PythonInstallManagerCommand
                     if ($null -ne $manager) {
-                        $fallback = @{
-                            Exe = $manager.Source
-                            Args = @("exec", "-V:$fallbackVersion")
-                            Version = $fallbackVersion
+                        $resolvedFallback = Resolve-PythonRuntime -FilePath $manager.Source -ArgumentList @("exec", "-V:$fallbackVersion")
+                        if ($null -ne $resolvedFallback -and $resolvedFallback.Version -like "$fallbackVersion.*") {
+                            $fallback = $resolvedFallback
+                            break
                         }
-                        break
+                        Write-Log -Level WARN -Message ("The Python manager did not resolve the requested clean Python {0} runtime." -f $fallbackVersion)
                     }
                     Refresh-Path
                     Add-PythonManagerPaths
@@ -602,7 +670,7 @@ function New-PythonVirtualEnvironment {
         }
     }
 
-    throw "Could not create a working venv in the installation directory '$parent'. $lastFailure Selected Python runtime: $($Python.Exe) ($($Python.Version)). The installer tested the destination filesystem, removed incomplete venv files, bootstrapped the official Python install manager and tried clean Python 3.15/3.14/3.12/3.11 runtimes. Check antivirus/Controlled Folder Access and folder permissions. See installer log: $script:LogPath"
+    throw "Could not create a working venv in the dedicated runtime directory '$parent'. $lastFailure Selected Python runtime: $($Python.Exe) ($($Python.Version)). The installer now keeps Python environments outside the project folder. Check antivirus/Controlled Folder Access and permissions for this runtime directory. See installer log: $script:LogPath"
 }
 function Resolve-ReleaseTag {
     param(
@@ -769,10 +837,18 @@ function Assert-ReleaseArchive {
 }
 
 function Stop-ExistingDashboardProcesses {
-    $scriptsDirectory = Join-Path $script:InstallDir ".venv\Scripts"
-    if (-not (Test-Path -LiteralPath $scriptsDirectory -PathType Container)) { return }
+    # Stop both the legacy in-project venv and the new LocalAppData runtime.
+    $scriptsDirectories = @((Join-Path $script:InstallDir ".venv\Scripts"))
+    if (-not [string]::IsNullOrWhiteSpace($script:VenvPath)) {
+        $scriptsDirectories += (Join-Path $script:VenvPath "Scripts")
+    }
+    $scriptsRoots = @(
+        $scriptsDirectories |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Container } |
+            ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd('\') + '\' }
+    )
+    if ($scriptsRoots.Count -eq 0) { return }
 
-    $scriptsRoot = [IO.Path]::GetFullPath($scriptsDirectory).TrimEnd('\') + '\'
     $foundProcesses = @()
     try {
         $foundProcesses = @(
@@ -782,7 +858,14 @@ function Stop-ExistingDashboardProcesses {
                     if ([string]::IsNullOrWhiteSpace($executable)) { return $false }
                     try {
                         $fullExecutable = [IO.Path]::GetFullPath($executable)
-                        $fullExecutable.StartsWith($scriptsRoot, [StringComparison]::OrdinalIgnoreCase)
+                        $matchesRuntime = $false
+                        foreach ($scriptsRoot in $scriptsRoots) {
+                            if ($fullExecutable.StartsWith($scriptsRoot, [StringComparison]::OrdinalIgnoreCase)) {
+                                $matchesRuntime = $true
+                                break
+                            }
+                        }
+                        $matchesRuntime
                     } catch { $false }
                 }
         )
@@ -813,7 +896,6 @@ function Stop-ExistingDashboardProcesses {
     }
     throw "Discord API Trace still has a Python process using the installation virtual environment. Close it and retry."
 }
-
 function Stop-ExistingStartupTask {
     $taskName = "Discord API Trace Dashboard"
     $task = $null
@@ -1023,7 +1105,7 @@ function New-DesktopShortcut {
 
 
 function Register-StartupTask {
-    $pythonw = Join-Path $script:InstallDir ".venv\Scripts\pythonw.exe"
+    $pythonw = Join-Path $script:VenvPath "Scripts\pythonw.exe"
     if (-not (Test-Path -LiteralPath $pythonw -PathType Leaf)) {
         throw "The background dashboard executable is missing: $pythonw"
     }
@@ -1047,7 +1129,7 @@ function Register-StartupTask {
 }
 
 function Start-DesktopApp {
-    $pythonw = Join-Path $script:InstallDir ".venv\Scripts\pythonw.exe"
+    $pythonw = Join-Path $script:VenvPath "Scripts\pythonw.exe"
     if (-not (Test-Path -LiteralPath $pythonw -PathType Leaf)) {
         throw "The windowed Python launcher is missing: $pythonw"
     }
@@ -1112,6 +1194,8 @@ function Install-DiscordApiTrace {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $ProgressPreference = "SilentlyContinue"
     $script:InstallDir = Test-SafeInstallDirectory -Path $script:InstallDir
+    $script:VenvPath = Get-PythonVenvPath
+    Write-Log -Level INFO -Message ("Dedicated Python runtime directory: {0}" -f $script:VenvPath)
 
     $tagName = Resolve-ReleaseTag
     $python = Ensure-Python
@@ -1197,7 +1281,7 @@ function Install-DiscordApiTrace {
             throw "Project files were not copied correctly: $projectFile is missing."
         }
 
-        $venvPath = Join-Path $script:InstallDir ".venv"
+        $venvPath = $script:VenvPath
         $venvPython = New-PythonVirtualEnvironment -Python $python -Path $venvPath
 
         # pip resolves editable relative paths from the current working directory.
@@ -1253,8 +1337,13 @@ function Install-DiscordApiTrace {
         @'
 @echo off
 setlocal
+if defined LOCALAPPDATA (
+  set "TRACE_VENV=%LOCALAPPDATA%\Programs\discord-api-trace\.venv"
+) else (
+  set "TRACE_VENV=%USERPROFILE%\AppData\Local\Programs\discord-api-trace\.venv"
+)
 cd /d "%~dp0"
-"%~dp0.venv\Scripts\python.exe" -m discord_api_trace %*
+"%TRACE_VENV%\Scripts\python.exe" -m discord_api_trace %*
 exit /b %ERRORLEVEL%
 '@ | Set-Content -LiteralPath $launcher -Encoding ASCII
 
