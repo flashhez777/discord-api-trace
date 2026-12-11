@@ -11,6 +11,7 @@ ARCHIVE_URL="${RELEASE_BASE}/discord-api-trace.zip"
 CHECKSUM_URL="${RELEASE_BASE}/SHA256SUMS"
 APP_VERSION="latest"
 TEMP_ROOT=""
+LOG_PATH=""
 
 cleanup_temp_root() {
     if [[ -n "${TEMP_ROOT:-}" && -d "$TEMP_ROOT" ]]; then
@@ -25,12 +26,28 @@ NO_LAUNCH=0
 SELF_TEST=0
 
 log() {
-    printf '[discord-api-trace] %s\n' "$*"
+    local message="$*"
+    printf '[discord-api-trace] %s\n' "$message"
+    if [[ -n "${LOG_PATH:-}" ]]; then
+        printf '%s [INFO] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$message" >> "$LOG_PATH" 2>/dev/null || LOG_PATH=""
+    fi
 }
 
 die() {
-    printf '[discord-api-trace] ERROR: %s\n' "$*" >&2
+    local message="$*"
+    printf '[discord-api-trace] ERROR: %s\n' "$message" >&2
+    if [[ -n "${LOG_PATH:-}" ]]; then
+        printf '%s [ERROR] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$message" >> "$LOG_PATH" 2>/dev/null || LOG_PATH=""
+    fi
     exit 1
+}
+
+init_installer_log() {
+    local state_home="${XDG_STATE_HOME:-$HOME/.local/state}"
+    local log_dir="$state_home/discord-api-trace/logs"
+    mkdir -p "$log_dir" 2>/dev/null || return 0
+    LOG_PATH="$log_dir/installer-$(date -u '+%Y%m%d-%H%M%S').log"
+    : > "$LOG_PATH" 2>/dev/null || LOG_PATH=""
 }
 
 usage() {
@@ -178,17 +195,52 @@ expected_sha256() {
 
 validate_archive_entries() {
     local archive="$1"
-    unzip -Z1 "$archive" | awk '
-        {
-            name = $0
-            if (index(name, "discord-api-trace/") != 1) bad = 1
-            if (substr(name, 1, 1) == "/" || name ~ /^[A-Za-z]:/) bad = 1
-            count = split(name, parts, "/")
-            for (i = 1; i <= count; i++) if (parts[i] == "." || parts[i] == "..") bad = 1
-            if (name == "discord-api-trace/pyproject.toml") found = 1
-        }
-        END { if (bad || !found) exit 1 }
-    '
+    local python_command="$2"
+    "$python_command" - "$archive" <<'PY'
+import stat
+import sys
+import zipfile
+
+archive_path = sys.argv[1]
+seen = set()
+found_project = False
+
+try:
+    with zipfile.ZipFile(archive_path) as archive:
+        for entry in archive.infolist():
+            name = entry.filename.replace("\\", "/")
+            normalized = name.rstrip("/")
+            parts = normalized.split("/")
+            if (
+                not normalized
+                or name.startswith("/")
+                or ":" in normalized
+                or parts[0] != "discord-api-trace"
+                or any(part in ("", ".", "..") for part in parts)
+            ):
+                raise ValueError(f"unsafe archive path: {entry.filename!r}")
+
+            key = normalized.casefold()
+            if key in seen:
+                raise ValueError(f"duplicate archive path: {entry.filename!r}")
+            seen.add(key)
+
+            mode = (entry.external_attr >> 16) & 0xFFFF
+            kind = stat.S_IFMT(mode)
+            if stat.S_ISLNK(mode) or kind not in (0, stat.S_IFREG, stat.S_IFDIR):
+                raise ValueError(f"unsupported special archive entry: {entry.filename!r}")
+            if entry.flag_bits & 0x1:
+                raise ValueError(f"encrypted archive entry is not supported: {entry.filename!r}")
+
+            if normalized == "discord-api-trace/pyproject.toml":
+                found_project = True
+
+    if not found_project:
+        raise ValueError("archive is missing discord-api-trace/pyproject.toml")
+except (OSError, ValueError, zipfile.BadZipFile) as exc:
+    print(f"ZIP validation failed: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+PY
 }
 
 systemd_quote() {
@@ -472,6 +524,7 @@ install_application() {
     INSTALL_DIR="$(absolute_path "$INSTALL_DIR")" || die "Could not resolve install directory."
     BIN_DIR="$(absolute_path "$BIN_DIR")" || die "Could not resolve CLI bin directory."
     validate_install_paths
+    python_command="$(find_python)"
     TEMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/discord-api-trace-install.XXXXXX")" \
         || die "Could not create a temporary installation directory."
 
@@ -496,7 +549,7 @@ install_application() {
     log "Release archive SHA-256 verified."
 
     unzip -tq "$archive" >/dev/null || die "The release ZIP failed its integrity check."
-    validate_archive_entries "$archive" || die "The release ZIP contains an unexpected root, unsafe path, or missing project metadata."
+    validate_archive_entries "$archive" "$python_command" || die "The release ZIP contains an unexpected root, unsafe path, duplicate path, symlink, special file, or missing project metadata."
     mkdir -p "$extract_root"
     unzip -q "$archive" -d "$extract_root"
     project_root="$extract_root/discord-api-trace"
@@ -507,7 +560,6 @@ install_application() {
     [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]] \
         || die "The release archive contains an invalid VERSION value: $APP_VERSION"
 
-    python_command="$(find_python)"
     stop_existing_service "$os_name"
     mkdir -p "$INSTALL_DIR"
     cp -R "$project_root/." "$INSTALL_DIR/"
@@ -516,8 +568,14 @@ install_application() {
     log "Creating the isolated Python environment."
     "$python_command" -m venv "$venv_dir" \
         || die "Could not create the Python virtual environment."
-    "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade pip
-    "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade "$INSTALL_DIR[quic]"
+    "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade pip         || die "Could not upgrade pip in the isolated Python environment."
+    "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade "$INSTALL_DIR"         || die "Could not install the core Discord API Trace package. See the installer output and log."
+    if "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade "$INSTALL_DIR[quic]"; then
+        log "Optional QUIC / HTTP/3 support installed."
+    else
+        log "WARNING: optional QUIC / HTTP/3 dependencies could not be installed; the core monitor and dashboard remain available."
+    fi
+    "$venv_dir/bin/python" -m pip check         || die "The installed Python environment contains inconsistent package dependencies."
 
     cli_path="$venv_dir/bin/discord-api-trace"
     [[ -x "$cli_path" ]] || die "The CLI executable was not created by pip."
@@ -574,4 +632,6 @@ if ((SELF_TEST)); then
 fi
 
 [[ -n "${HOME:-}" ]] || die "HOME is not set; run this installer as a regular user."
+init_installer_log
+log "Installer log: ${LOG_PATH:-unavailable (log directory is not writable)}"
 install_application

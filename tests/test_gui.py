@@ -15,6 +15,25 @@ from discord_api_trace.gui import (
 )
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        BrokenPipeError("browser closed the response"),
+        ConnectionResetError("peer reset the connection"),
+        ConnectionAbortedError("peer aborted the connection"),
+        OSError(10053, "WSAECONNABORTED"),
+        OSError(10054, "WSAECONNRESET"),
+    ],
+)
+def test_dashboard_treats_peer_disconnects_as_normal_request_cancellation(error):
+    assert gui._is_client_disconnect(error)
+
+
+def test_dashboard_does_not_hide_unrelated_socket_errors():
+    assert not gui._is_client_disconnect(OSError(10061, "connection refused"))
+    assert not gui._is_client_disconnect(PermissionError("access denied"))
+
+
 def test_dashboard_probe_row_tolerates_missing_nested_metrics():
     row = dashboard_probe_row({
         "label": "Discord API",

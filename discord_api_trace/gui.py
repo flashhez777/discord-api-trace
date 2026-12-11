@@ -6,6 +6,7 @@ PWA installs use browser-safe probes; raw sockets and ICMP remain OS-agent work.
 """
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import math
@@ -30,6 +31,24 @@ from .state import StateStore
 logger = logging.getLogger("discord_api_trace.gui")
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 MAX_REQUEST_BYTES = 16 * 1024
+
+
+def _is_client_disconnect(error: OSError) -> bool:
+    """Return whether an OSError means the peer closed its HTTP connection."""
+    if isinstance(error, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+        return True
+    winerror = getattr(error, "winerror", None)
+    error_number = getattr(error, "errno", None)
+    return (
+        winerror in {10053, 10054}
+        or error_number in {
+            errno.EPIPE,
+            errno.ECONNRESET,
+            errno.ECONNABORTED,
+            10053,
+            10054,
+        }
+    )
 
 
 def _latency(value: Any) -> str:
@@ -285,23 +304,31 @@ def make_server(
             content_type: str = "application/octet-stream",
             cache_control: str = "no-store",
         ) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", cache_control)
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
-            self.send_header("X-Frame-Options", "DENY")
-            self.send_header(
-                "Content-Security-Policy",
-                "default-src 'self'; connect-src 'self' https: wss:; "
-                "img-src 'self' data: https:; style-src 'self'; script-src 'self'; "
-                "manifest-src 'self'; worker-src 'self'; object-src 'none'; "
-                "base-uri 'self'; frame-ancestors 'none'",
-            )
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(body)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", cache_control)
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header(
+                    "Content-Security-Policy",
+                    "default-src 'self'; connect-src 'self' https: wss:; "
+                    "img-src 'self' data: https:; style-src 'self'; script-src 'self'; "
+                    "manifest-src 'self'; worker-src 'self'; object-src 'none'; "
+                    "base-uri 'self'; frame-ancestors 'none'",
+                )
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+            except OSError as exc:
+                if not _is_client_disconnect(exc):
+                    raise
+                # A browser can cancel a fetch while navigating, refreshing, or
+                # closing its tab. This is not a telemetry failure or server error.
+                self.close_connection = True
+                logger.debug("Dashboard client disconnected before response completed: %s", exc)
 
         def _send_json(self, payload: dict[str, Any], *, status: int = 200) -> None:
             body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")

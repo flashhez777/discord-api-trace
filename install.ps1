@@ -173,7 +173,13 @@ function Refresh-Path {
 
 function Find-Python {
     $candidates = @(
+        # Prefer runtimes covered by the project's Windows CI matrix. The
+        # generic launcher remains a fallback for newer/older valid runtimes.
+        @{ Exe = "py"; Args = @("-3.12") },
+        @{ Exe = "py"; Args = @("-3.11") },
         @{ Exe = "py"; Args = @("-3") },
+        @{ Exe = "python3.12"; Args = @() },
+        @{ Exe = "python3.11"; Args = @() },
         @{ Exe = "python"; Args = @() },
         @{ Exe = "python3"; Args = @() }
     )
@@ -291,6 +297,12 @@ function Test-SafeInstallDirectory {
     if (($fullPath.TrimEnd($trimChars)) -ieq ($pathRoot.TrimEnd($trimChars))) {
         throw "Refusing to use a filesystem root as the install directory: $fullPath"
     }
+    if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        $profilePath = [IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd($trimChars)
+        if ($fullPath.TrimEnd($trimChars) -ieq $profilePath) {
+            throw "Refusing to install directly into the current user's profile root: $fullPath"
+        }
+    }
     if ([IO.File]::Exists($fullPath)) { throw "The install path is a file, not a directory: $fullPath" }
     if (Test-Path -LiteralPath $fullPath) {
         $existing = Get-Item -LiteralPath $fullPath -Force
@@ -348,18 +360,37 @@ function Assert-ReleaseArchive {
     $archive = [System.IO.Compression.ZipFile]::OpenRead($ArchivePath)
     try {
         $hasProjectFile = $false
+        $seenEntries = @{}
         foreach ($entry in $archive.Entries) {
             $entryName = $entry.FullName.Replace('\', '/')
+            $normalizedName = $entryName.TrimEnd('/')
+            $segments = $normalizedName.Split('/')
             $isUnsafe = [IO.Path]::IsPathRooted($entryName)
             $isUnsafe = $isUnsafe -or ($entryName -match '^[A-Za-z]:')
-            $isUnsafe = $isUnsafe -or ($entryName -notmatch '^discord-api-trace/')
-            $isUnsafe = $isUnsafe -or ($entryName -match '(^|/)\.\.?(/|$)')
+            $isUnsafe = $isUnsafe -or $entryName.Contains(':')
+            $isUnsafe = $isUnsafe -or ($segments.Count -eq 0)
+            $isUnsafe = $isUnsafe -or ($segments[0] -ne 'discord-api-trace')
+            $isUnsafe = $isUnsafe -or ($segments -contains '')
+            $isUnsafe = $isUnsafe -or ($segments -contains '.')
+            $isUnsafe = $isUnsafe -or ($segments -contains '..')
             if ($isUnsafe) {
                 throw "The release archive contains an unsafe path: $($entry.FullName)"
             }
+
+            # Windows filesystems are case-insensitive by default. Reject
+            # duplicate paths that could overwrite one another on extraction.
+            $entryKey = $normalizedName.ToLowerInvariant()
+            if ($seenEntries.ContainsKey($entryKey)) {
+                throw "The release archive contains a duplicate path: $($entry.FullName)"
+            }
+            $seenEntries[$entryKey] = $true
+
             $unixType = (($entry.ExternalAttributes -shr 16) -band 0xF000)
             if ($unixType -eq 0xA000) {
                 throw "The release archive contains a symbolic link: $($entry.FullName)"
+            }
+            if (($unixType -ne 0) -and ($unixType -ne 0x8000) -and ($unixType -ne 0x4000)) {
+                throw "The release archive contains an unsupported special file: $($entry.FullName)"
             }
             if ($entryName -eq "discord-api-trace/pyproject.toml") { $hasProjectFile = $true }
         }
@@ -511,6 +542,17 @@ function Invoke-InstallerSelfTests {
             try { $writer.Write("test project metadata") } finally { $writer.Dispose() }
         } finally { $validZip.Dispose() }
         Assert-ReleaseArchive -ArchivePath $validArchive
+
+        $unsafeArchive = Join-Path $testRoot "unsafe.zip"
+        $unsafeZip = [System.IO.Compression.ZipFile]::Open($unsafeArchive, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            $unsafeEntry = $unsafeZip.CreateEntry("discord-api-trace/../outside.txt")
+            $unsafeWriter = New-Object IO.StreamWriter($unsafeEntry.Open())
+            try { $unsafeWriter.Write("must be rejected") } finally { $unsafeWriter.Dispose() }
+        } finally { $unsafeZip.Dispose() }
+        $unsafeArchiveRejected = $false
+        try { Assert-ReleaseArchive -ArchivePath $unsafeArchive } catch { $unsafeArchiveRejected = $true }
+        if (-not $unsafeArchiveRejected) { throw "Self-test failed: ZIP traversal paths must be rejected." }
 
         $originalPath = $env:Path
         try {
@@ -732,10 +774,20 @@ function Install-DiscordApiTrace {
                 throw "The installer entered '$((Get-Location).Path)', but pyproject.toml is missing there."
             }
 
-            Write-Step "Installing the Python monitor ..."
-            Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-m", "pip", "install", "--disable-pip-version-check", "--upgrade", "pip") -FailureMessage "Could not upgrade pip in the project virtual environment"
+            Write-Step "Upgrading pip and installing the core Python monitor ..."
+            Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-m", "pip", "install", "--disable-pip-version-check", "--retries", "5", "--timeout", "30", "--upgrade", "pip") -FailureMessage "Could not upgrade pip in the project virtual environment"
 
-            Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-m", "pip", "install", "--disable-pip-version-check", "--upgrade", ".[quic]") -FailureMessage "Could not install the Python monitor and optional QUIC networking stack from $script:InstallDir"
+            Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-m", "pip", "install", "--disable-pip-version-check", "--retries", "5", "--timeout", "30", "--upgrade", ".") -FailureMessage "Could not install the core Python monitor from $script:InstallDir"
+
+            Write-Step "Installing optional QUIC / HTTP/3 support ..."
+            $quicInstall = Invoke-NativeProcess -FilePath $venvPython -ArgumentList @("-m", "pip", "install", "--disable-pip-version-check", "--retries", "5", "--timeout", "30", "--upgrade", ".[quic]") -FailureMessage "Optional QUIC dependency installation failed" -AllowFailure -ShowOutput
+            if ($quicInstall.ExitCode -eq 0) {
+                Write-Ok "Optional QUIC / HTTP/3 support installed"
+            } else {
+                Write-Log -Level WARN -Message ("Optional QUIC / HTTP/3 support could not be installed (exit code {0}); the core monitor remains installed." -f $quicInstall.ExitCode)
+                Write-Warning "Optional QUIC / HTTP/3 support could not be installed. Core monitoring and the dashboard will still work; QUIC probes will be marked unavailable."
+            }
+            Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-m", "pip", "check") -FailureMessage "The Python environment contains inconsistent package dependencies"
 
             Write-Step "Verifying the monitor CLI ..."
             Invoke-LoggedCommand -FilePath $venvPython -ArgumentList @("-m", "discord_api_trace", "--version") -FailureMessage "The Python package installed but its CLI verification failed"

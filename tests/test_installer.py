@@ -6,7 +6,7 @@ def test_installer_runs_pip_from_project_root():
 
     project_root_push = installer.index("Push-Location -LiteralPath $script:InstallDir")
     pip_install = installer.index(
-        '"-m", "pip", "install", "--disable-pip-version-check", "--upgrade", ".[quic]"'
+        '"-m", "pip", "install", "--disable-pip-version-check", "--retries", "5", "--timeout", "30", "--upgrade", "."'
     )
     pop_location = installer.index("Pop-Location", pip_install)
 
@@ -147,3 +147,36 @@ def test_shell_installer_refuses_to_overwrite_unrelated_launcher_files():
 
     assert "gui_link" in installer
     assert "Refusing to overwrite an existing non-symlink" in installer
+
+
+
+def test_windows_installer_prefers_ci_tested_python_and_checks_environment():
+    installer = Path("install.ps1").read_text(encoding="utf-8")
+
+    assert '@{ Exe = "py"; Args = @("-3.12") }' in installer
+    assert '@{ Exe = "py"; Args = @("-3.11") }' in installer
+    assert '("-m", "pip", "check")' in installer
+    assert "Refusing to install directly into the current user's profile root" in installer
+
+
+def test_both_installers_treat_quic_as_optional_after_core_package_install():
+    powershell = Path("install.ps1").read_text(encoding="utf-8")
+    shell = Path("install.sh").read_text(encoding="utf-8")
+
+    assert '"--upgrade", "."' in powershell
+    assert '"--upgrade", ".[quic]"' in powershell
+    assert "-AllowFailure -ShowOutput" in powershell
+    assert '"$INSTALL_DIR"' in shell
+    assert '"$INSTALL_DIR[quic]"' in shell
+    assert "optional QUIC / HTTP/3 dependencies could not be installed" in shell
+
+
+def test_shell_installer_validates_zip_symlinks_and_uses_unique_launcher_temps():
+    installer = Path("install.sh").read_text(encoding="utf-8")
+
+    assert "zipfile.ZipFile" in installer
+    assert "stat.S_ISLNK(mode)" in installer
+    assert "casefold()" in installer
+    assert '"$command_path.tmp.$$"' in installer
+    assert '"$gui_link.tmp.$$"' in installer
+    assert "installer-" in installer
