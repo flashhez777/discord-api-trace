@@ -168,7 +168,8 @@ def test_both_installers_treat_quic_as_optional_after_core_package_install():
     assert "-AllowFailure -ShowOutput" in powershell
     assert '"$INSTALL_DIR"' in shell
     assert '"$INSTALL_DIR[quic]"' in shell
-    assert "optional QUIC / HTTP/3 dependencies could not be installed" in shell
+    assert "run_optional_logged" in shell
+    assert "Optional QUIC / HTTP/3 dependency installation" in shell
 
 
 def test_shell_installer_validates_zip_symlinks_and_uses_unique_launcher_temps():
@@ -222,7 +223,8 @@ def test_windows_python_selection_smoke_tests_real_venv_launchers_before_install
     installer = Path('install.ps1').read_text(encoding='utf-8')
 
     assert 'function Test-PythonVenvSupport' in installer
-    assert "'-m', 'venv', '--without-pip', $probePath" in installer
+    assert "'-m', 'venv', $probePath" in installer
+    assert "'-m', 'pip', '--version'" in installer
     assert 'Scripts\\pythonw.exe' in installer
     assert 'could not create a working Windows venv' in installer
     assert 'Install the standard Python 3.12 distribution' in installer
@@ -233,7 +235,9 @@ def test_posix_installers_keep_errors_visible_and_smoke_test_python_venvs():
 
     assert 'probe_python_venv()' in installer
     assert 'No Python 3.11+ runtime passed the virtual-environment smoke test' in installer
-    assert 'venv --without-pip' in installer
+    assert 'python_command" -m venv "$probe_dir"' in installer
+    assert '"$probe_python" -m pip --version' in installer
+    assert 'sudo apt-get install python3-venv' in installer
     assert 'run_logged()' in installer
     assert 'trap on_exit EXIT' in installer
     assert 'Press Enter to close this terminal' in installer
@@ -250,5 +254,5 @@ def test_ios_pwa_surfaces_startup_offline_and_service_worker_errors():
     assert "addEventListener('offline'" in app
     assert 'Offline cache unavailable' in app
     assert 'reportRuntimeError("Dashboard startup failed", error)' in app
-    assert 'no Python installer or local agent is required' in app
+    assert 'No Python installer or local agent is required' in app
     assert 'no Python download or virtual environment is needed' in html

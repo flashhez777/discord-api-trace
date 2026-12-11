@@ -26,6 +26,7 @@ NO_LAUNCH=0
 NO_PAUSE=0
 SELF_TEST=0
 ERROR_REPORTED=0
+LAST_PYTHON_VERSION=""
 
 log() {
     local message="$*"
@@ -338,8 +339,8 @@ probe_python_venv() {
     local python_command="$1" probe_dir probe_python
     probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/discord-api-trace-python-probe.XXXXXX")" || return 1
     probe_python="$probe_dir/bin/python"
-    if "$python_command" -m venv --without-pip "$probe_dir" >> "${LOG_PATH:-/dev/null}" 2>&1 && [[ -x "$probe_python" ]] &&
-        "$probe_python" -c 'import sys; raise SystemExit(0 if sys.prefix != sys.base_prefix else 1)' >/dev/null 2>&1; then
+    if "$python_command" -m venv "$probe_dir" >> "${LOG_PATH:-/dev/null}" 2>&1 && [[ -x "$probe_python" ]] &&
+        "$probe_python" -m pip --version >/dev/null 2>&1; then
         rm -rf "$probe_dir"
         return 0
     fi
@@ -388,13 +389,19 @@ find_python() {
         resolved="$(command -v "$candidate" 2>/dev/null || true)"
         [[ -n "$resolved" ]] || continue
         version="$("$resolved" -c 'import sys, venv, ensurepip; print("%d.%d.%d" % sys.version_info[:3]); raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null)" || continue
+        LAST_PYTHON_VERSION="$version"
         if probe_python_venv "$resolved"; then
             printf '%s\n' "$resolved"
             return 0
         fi
         printf '[discord-api-trace] Skipping Python %s at %s: venv smoke test failed.\n' "$version" "$resolved" >&2
     done
-    die "No Python 3.11+ runtime passed the virtual-environment smoke test. Install a standard Python 3.12 or 3.11 distribution, then rerun the installer."
+    if [[ "$(uname -s 2>/dev/null || true)" == "Linux" ]] && command -v apt-get >/dev/null 2>&1; then
+        local versioned_package=""
+        if [[ -n "$LAST_PYTHON_VERSION" ]]; then versioned_package="python${LAST_PYTHON_VERSION%.*}-venv"; fi
+        die "No Python 3.11+ runtime passed the virtual-environment and pip smoke test. On Ubuntu/Debian, install the matching venv package and retry: sudo apt-get update && sudo apt-get install python3-venv ${versioned_package}. See the installer log: ${LOG_PATH:-unavailable}."
+    fi
+    die "No Python 3.11+ runtime passed the virtual-environment and pip smoke test. Install the standard Python 3.12 distribution from python.org or Homebrew, then rerun the installer. See log: ${LOG_PATH:-unavailable}."
 }
 
 create_desktop_shortcut() {

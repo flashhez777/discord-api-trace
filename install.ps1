@@ -204,10 +204,10 @@ function Test-PythonVenvSupport {
     $result = $null
     $check = $null
     try {
-        $arguments = @($ArgumentList) + @('-m', 'venv', '--without-pip', $probePath)
+        $arguments = @($ArgumentList) + @('-m', 'venv', $probePath)
         $result = Invoke-NativeProcess -FilePath $FilePath -ArgumentList $arguments -FailureMessage 'Python virtual-environment smoke test failed' -AllowFailure
         if ($result.ExitCode -eq 0 -and (Test-Path -LiteralPath $probePython -PathType Leaf) -and (Test-Path -LiteralPath $probePythonw -PathType Leaf)) {
-            $check = Invoke-NativeProcess -FilePath $probePython -ArgumentList @('-c', "import sys; assert sys.prefix != sys.base_prefix; print(sys.version.split()[0])") -FailureMessage 'Python virtual-environment smoke test could not run' -AllowFailure
+            $check = Invoke-NativeProcess -FilePath $probePython -ArgumentList @('-m', 'pip', '--version') -FailureMessage 'Python virtual-environment pip bootstrap test failed' -AllowFailure
             if ($check.ExitCode -eq 0) { return $true }
         }
         $details = @($result.Output | ForEach-Object { [string]$_ })
@@ -257,7 +257,8 @@ function Find-Python {
                     Version = $version
                 }
             }
-            Write-Log -Level WARN -Message ("Python {0} at '{1}' was skipped because its Windows venv launcher could not be created." -f $version, $application.Source)
+            Write-Log -Level WARN -Message ("Python {0} at '{1}' was skipped because its Windows venv launcher or pip bootstrap could not be created." -f $version, $application.Source)
+            Write-Warning ("Python {0} was detected, but its test virtual environment could not be created. The installer will try another Python runtime." -f $version)
         }
 
         Write-Log -Level DEBUG -Message ("Rejected Python candidate {0}: {1}" -f $application.Source, (($probe.Output | ForEach-Object { [string]$_ }) -join " "))
