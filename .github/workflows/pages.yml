@@ -36,7 +36,7 @@ jobs:
           manifest = json.loads((root / "manifest.webmanifest").read_text(encoding="utf-8"))
           assert manifest["name"] == "Discord API Trace"
           assert manifest["display"] == "standalone"
-          for path in ("index.html", "styles.css", "app.js", "sw.js", "icons/icon.svg"):
+          for path in ("index.html", "styles.css", "app.js", "sw.js", "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png"):
               assert (root / path).is_file(), path
           PY
       - name: Upload Pages artifact
