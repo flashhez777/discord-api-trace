@@ -77,7 +77,7 @@ HTTP_TARGETS = (
         "discord-cdn-avif",
         "Discord CDN AVIF Image Output",
         "cdn",
-        "https://cdn.discordapp.com/embed/avatars/0.avif",
+        "https://cdn.discordapp.com/avatars/155607406007681024/8ab559b8286e48270c04471ae382cd9d.avif",
         max_body_bytes=64_000,
         expected_content_type="image/avif",
         measure_tcp_connect=False,
