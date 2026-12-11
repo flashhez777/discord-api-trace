@@ -372,11 +372,8 @@ function New-PythonVirtualEnvironment {
             $venvArguments = @($candidate.Args) + @('-m', 'venv', $fullVenvPath)
             $createResult = Invoke-NativeProcess -FilePath $candidate.Exe -ArgumentList $venvArguments -FailureMessage "Python failed while creating the virtual environment at '$fullVenvPath'" -AllowFailure -ShowOutput
 
-            if (
-                $createResult.ExitCode -eq 0
-                -and (Test-Path -LiteralPath $expectedPython -PathType Leaf)
-                -and (Test-Path -LiteralPath $expectedPythonw -PathType Leaf)
-            ) {
+            $createdVenv = ($createResult.ExitCode -eq 0) -and (Test-Path -LiteralPath $expectedPython -PathType Leaf) -and (Test-Path -LiteralPath $expectedPythonw -PathType Leaf)
+            if ($createdVenv) {
                 $verifyCode = "import sys; print('Virtual environment:', sys.executable); print('Prefix:', sys.prefix); assert sys.prefix != sys.base_prefix, 'Python did not enter the virtual environment'"
                 $verify = Invoke-NativeProcess -FilePath $expectedPython -ArgumentList @('-c', $verifyCode) -FailureMessage 'The new virtual-environment Python failed its startup check' -AllowFailure -ShowOutput
                 $pipCheck = Invoke-NativeProcess -FilePath $expectedPython -ArgumentList @('-m', 'pip', '--version') -FailureMessage 'The new virtual-environment pip bootstrap check failed' -AllowFailure -ShowOutput
