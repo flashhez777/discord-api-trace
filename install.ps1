@@ -555,6 +555,7 @@ exit /b %ERRORLEVEL%
         Write-Host "    discord-api-trace scan" -ForegroundColor White
         Write-Host "    discord-api-trace status" -ForegroundColor White
         Write-Host "    discord-api-trace doctor" -ForegroundColor White
+        Write-Host "    discord-api-trace auth" -ForegroundColor White
         Write-Host "    discord-api-trace metrics" -ForegroundColor White
         Write-Host "    discord-api-trace vantages --hours 24" -ForegroundColor White
         Write-Host "    discord-api-trace collect --key-file C:\secure\agent-keys.json" -ForegroundColor White
