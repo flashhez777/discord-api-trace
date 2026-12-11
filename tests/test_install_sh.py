@@ -39,8 +39,9 @@ def test_shell_installer_passes_bash_syntax_check():
 def test_shell_installer_verifies_release_archive_checksum_before_extraction():
     installer = INSTALLER.read_text(encoding="utf-8")
 
-    assert "releases/latest/download/discord-api-trace.zip" in installer
-    assert "releases/latest/download/SHA256SUMS" in installer
+    assert 'RELEASE_BASE="https://github.com/${REPOSITORY}/releases/latest/download"' in installer
+    assert 'ARCHIVE_URL="${RELEASE_BASE}/discord-api-trace.zip"' in installer
+    assert 'CHECKSUM_URL="${RELEASE_BASE}/SHA256SUMS"' in installer
     assert "sha256sum" in installer
     assert "shasum -a 256" in installer
     assert "SHA-256 verification failed" in installer
