@@ -826,3 +826,44 @@ def test_http_probe_prefers_retry_after_header_over_json_body():
     probe, _payload = _probe_http(client, target, fake_resolver)
 
     assert probe["retry_after_seconds"] == 17.0
+
+
+
+def test_discord_cdn_avif_probe_validates_documented_image_output():
+    target = next(item for item in telemetry.HTTP_TARGETS if item.id == "discord-cdn-avif")
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                headers={"Content-Type": "image/avif"},
+                content=b"avif-image-sample",
+                request=request,
+            )
+        )
+    )
+
+    probe, _payload = _probe_http(client, target, fake_resolver)
+
+    assert target.url == "https://cdn.discordapp.com/embed/avatars/0.avif"
+    assert probe["status"] == "up"
+    assert probe["content_type"] == "image/avif"
+
+
+def test_discord_cdn_avif_probe_degrades_on_unexpected_content_type():
+    target = next(item for item in telemetry.HTTP_TARGETS if item.id == "discord-cdn-avif")
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                headers={"Content-Type": "text/html"},
+                content=b"unexpected proxy page",
+                request=request,
+            )
+        )
+    )
+
+    probe, _payload = _probe_http(client, target, fake_resolver)
+
+    assert probe["status"] == "degraded"
+    assert probe["http_classification"] == "unexpected_content_type"
+    assert "image/avif" in probe["error"]
