@@ -18,6 +18,7 @@ def make_spec(version="10.0"):
         "components": {
             "schemas": {"Channel": {"type": "object", "description": "A Discord channel", "properties": {"id": {"type": "string"}, "name": {"type": "string"}}, "required": ["id"]}},
             "securitySchemes": {"BotToken": {"type": "http", "scheme": "bearer"}},
+            "pathItems": {"/guilds/{guild_id}": {"get": {"responses": {"200": {"description": "OK"}}}}},
         },
     }
 
@@ -25,12 +26,13 @@ def test_normalized_catalog_contains_all_routes_parameters_and_components():
     catalog = build_api_catalog({"stable_spec": json.dumps(make_spec())})
     stable = catalog["stable"]
     assert stable["operation_count"] == 2
-    assert stable["component_count"] == 2
+    assert stable["component_count"] == 3
     get_route = next(route for route in stable["routes"] if route["method"] == "GET")
     assert get_route["operation_id"] == "getChannel"
     assert get_route["parameters"][0]["name"] == "channel_id"
     assert "Channel" in stable["component_definitions"]["schemas"]
     assert "BotToken" in stable["component_definitions"]["securitySchemes"]
+    assert "/guilds/{guild_id}" in stable["component_definitions"]["pathItems"]
 
 def test_preview_spec_is_kept_separate_from_stable():
     stable, preview = make_spec("10.0"), make_spec("10.1-preview")

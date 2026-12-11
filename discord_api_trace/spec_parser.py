@@ -17,6 +17,7 @@ COMPONENT_GROUPS = (
     "examples",
     "callbacks",
     "links",
+    "pathItems",
 )
 _UNORDERED_ARRAY_KEYS = frozenset(
     {"required", "enum", "parameters", "security", "tags", "allOf", "anyOf", "oneOf"}

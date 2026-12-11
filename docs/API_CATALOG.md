@@ -6,7 +6,7 @@ Discord API Trace includes an on-demand, locally cached explorer for the documen
 
 - **HTTP REST API:** every operation published in Discord's stable OpenAPI document, including method, route, operation ID, tags, summary, deprecation marker, parameters, request-body presence, response codes, and security metadata.
 - **Preview REST API:** a separate snapshot of the experimental preview OpenAPI document. Preview operations and components are never merged into stable output.
-- **Reusable components:** schemas, parameters, responses, request bodies, headers, security schemes, examples, callbacks and links. Complete component JSON is retained in the cache.
+- **Reusable components:** schemas, parameters, responses, request bodies, headers, security schemes, examples, callbacks, links and OpenAPI 3.1 path items. Complete component JSON is retained in the cache.
 - **Gateway:** documented send and receive event tables, intents, bit values, privileged-intent labels and opcodes.
 - **Developer documentation:** the full official documentation index from Discord's published llms.txt, including Activities, bots, components, Social SDK, Embedded App SDK, OAuth2, permissions, resources, webhooks, voice and monetization when listed upstream.
 
