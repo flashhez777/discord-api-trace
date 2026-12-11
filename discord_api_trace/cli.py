@@ -894,6 +894,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         for key, value in proxies.items()
         if value and str(key).casefold() not in ("no", "no_proxy")
     )
+    https_proxy_value = proxies.get("https") or proxies.get("all") or ""
+    https_proxy_scheme = urlsplit(str(https_proxy_value)).scheme.casefold()
+    proxy_guidance = None
+    if https_proxy_scheme == "https":
+        proxy_guidance = (
+            "HTTPS_PROXY uses an HTTPS-scheme proxy listener. If the proxy only supports "
+            "ordinary HTTP CONNECT, set HTTPS_PROXY to an http://proxy-host:port URL. "
+            "The destination connection remains HTTPS with certificate validation enabled."
+        )
     bypass = {
         host: proxy_bypass(host)
         for host in ("discord.com", "discord.gg", "discordstatus.com")
@@ -927,6 +936,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         },
         "network": {
             "proxy_schemes_configured": proxy_schemes,
+            "https_proxy_scheme": https_proxy_scheme or None,
+            "proxy_guidance": proxy_guidance,
             "discord_proxy_bypass": bypass.get("discord.com", False),
             "proxy_bypass_by_host": bypass,
             "proxy_note": (
@@ -968,6 +979,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         console.print(
             f"Environment proxy schemes: {', '.join(proxy_schemes) or 'none detected'}"
         )
+        if proxy_guidance:
+            console.print(f"[yellow]Proxy TLS guidance:[/yellow] {proxy_guidance}")
         for host, is_bypassed in bypass.items():
             console.print(
                 f"Proxy bypass for {host}: {'yes' if is_bypassed else 'no/unspecified'}"
