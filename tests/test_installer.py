@@ -6,7 +6,7 @@ def test_installer_runs_pip_from_project_root():
 
     project_root_push = installer.index("Push-Location -LiteralPath $script:InstallDir")
     pip_install = installer.index(
-        '"-m", "pip", "install", "--disable-pip-version-check", "--upgrade", "."'
+        '"-m", "pip", "install", "--disable-pip-version-check", "--upgrade", ".[quic]"'
     )
     pop_location = installer.index("Pop-Location", pip_install)
 
@@ -79,17 +79,14 @@ def test_installer_verifies_websocket_telemetry_dependency():
 
 
 
-def test_installer_launches_watch_in_a_new_powershell_window():
+def test_installer_launches_single_browser_dashboard_without_a_console_window():
     installer = Path("install.ps1").read_text(encoding="utf-8")
 
     assert "[switch]$NoLaunch" in installer
-    assert "function Start-MonitorWindow" in installer
-    assert 'Get-Command "pwsh.exe"' in installer
-    assert 'Get-Command "powershell.exe"' in installer
-    assert '"-NoExit"' in installer
-    assert "discord-api-trace-watch.ps1" in installer
-    assert "discord-api-trace.cmd') auth" in installer
-    assert "discord-api-trace.cmd') watch" in installer
-    assert installer.index("discord-api-trace.cmd') auth") < installer.index("discord-api-trace.cmd') watch")
-    assert "DISCORD_API_TRACE_GITHUB_CLIENT_ID" in installer
-    assert "Start-MonitorWindow" in installer
+    assert "function Start-DesktopApp" in installer
+    assert "function New-DesktopShortcut" in installer
+    assert '.venv\\Scripts\\pythonw.exe' in installer
+    assert 'Start-Process -FilePath $pythonw' in installer
+    assert "Start Menu and Desktop shortcuts created" in installer
+    assert "Start-MonitorWindow" not in installer
+    assert '"-NoExit"' not in installer
