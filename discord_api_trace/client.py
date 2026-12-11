@@ -15,6 +15,8 @@ import httpx
 
 from . import __version__
 from .tls import create_verified_ssl_context
+from .dns import is_dns_resolution_error, is_retryable_dns_error
+from .tls import is_certificate_verification_error
 from .models import FetchResult
 
 logger = logging.getLogger("discord_api_trace.http")
@@ -169,9 +171,27 @@ class ApiClient:
                     last_modified=response.headers.get("Last-Modified"),
                 )
             except httpx.RequestError as exc:
-                if attempt >= self.retries:
-                    logger.error("Network failure fetching %s: %s", url, exc)
-                    raise SourceError(f"Network error while fetching {url}: {exc}") from exc
+                certificate_failure = is_certificate_verification_error(exc)
+                dns_failure = is_dns_resolution_error(exc)
+                if certificate_failure:
+                    detail = (
+                        "TLS certificate verification failed: install the verified issuing root CA "
+                        "in the operating-system trust store or configure SSL_CERT_FILE/"
+                        "DISCORD_API_TRACE_CA_FILE with its approved PEM CA bundle. "
+                        "Do not disable certificate or hostname verification."
+                    )
+                elif dns_failure:
+                    detail = (
+                        "DNS name resolution failed. Windows error 11001 is WSAHOST_NOT_FOUND; "
+                        "check the active DNS server/VPN policy and run ipconfig /flushdns."
+                    )
+                else:
+                    detail = f"{type(exc).__name__}: {exc}"
+
+                permanent_dns_failure = dns_failure and not is_retryable_dns_error(exc)
+                if attempt >= self.retries or certificate_failure or permanent_dns_failure:
+                    logger.error("Network failure fetching %s: %s", url, detail)
+                    raise SourceError(f"Network error while fetching {url}: {detail}") from exc
                 delay = min(0.5 * (2**attempt), 8.0)
                 logger.warning(
                     "Network error fetching %s; retrying in %.2fs (attempt %d/%d): %s",
