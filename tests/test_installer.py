@@ -85,7 +85,7 @@ def test_installer_launches_single_browser_dashboard_without_a_console_window():
     assert "[switch]$NoLaunch" in installer
     assert "function Start-DesktopApp" in installer
     assert "function New-DesktopShortcut" in installer
-    assert '.venv\\Scripts\\pythonw.exe' in installer
+    assert 'Join-Path $script:VenvPath "Scripts\\pythonw.exe"' in installer
     assert 'Start-Process -FilePath $pythonw' in installer
     assert "Start Menu and Desktop shortcuts created" in installer
     assert "Start-MonitorWindow" not in installer
@@ -376,7 +376,8 @@ def test_windows_installer_keeps_python_venv_in_local_appdata_not_the_project_fo
     assert "$script:VenvPath = Get-PythonVenvPath" in installer
     assert '$programsRoot = Join-Path $localDataRoot "Programs"' in installer
     assert 'Join-Path $runtimeRoot ".venv"' in installer
-    assert "New-PythonVirtualEnvironment -Python $python -Path $script:VenvPath" in installer
+    assert '$venvPath = $script:VenvPath' in installer
+    assert 'New-PythonVirtualEnvironment -Python $python -Path $venvPath' in installer
     assert 'Join-Path $script:VenvPath "Scripts\\pythonw.exe"' in installer
     assert 'Join-Path $script:InstallDir ".venv\\Scripts"' in installer
     assert "TRACE_VENV=%LOCALAPPDATA%\\Programs\\discord-api-trace\\.venv" in installer
