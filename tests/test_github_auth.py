@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import httpx
 import pytest
+from urllib.parse import parse_qs
 
 from discord_api_trace.github_auth import (
     ACCESS_TOKEN_URL,
@@ -83,9 +84,9 @@ def test_polling_honors_pending_slow_down_and_returns_bearer_token():
 
     def handler(request):
         assert str(request.url) == ACCESS_TOKEN_URL
-        body = request.read().decode()
-        assert f"grant_type={DEVICE_GRANT_TYPE}" in body
-        assert "device_code=private-device-code" in body
+        body = parse_qs(request.read().decode())
+        assert body["grant_type"] == [DEVICE_GRANT_TYPE]
+        assert body["device_code"] == ["private-device-code"]
         return httpx.Response(200, json=next(responses))
 
     clock = [0.0]
