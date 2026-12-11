@@ -148,12 +148,12 @@ Standards and deployment references: [RFC 8305 Happy Eyeballs v2](https://www.rf
 
 ## HTTP and WebSocket proxy behavior
 
-The monitor honors configured HTTP proxy settings for HTTPS requests and, with
-websockets 15 or newer, the library's operating-system and environment proxy
-discovery for the Discord Gateway WebSocket. The installers also attempt to add
-optional SOCKS support. Supported configuration includes `HTTPS_PROXY`,
-`ALL_PROXY`, `WSS_PROXY`, and `NO_PROXY`; use proxy URLs with an explicit
-scheme such as `http://` or `socks5h://`.
+The HTTPX client honors the `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY`
+environment variables for HTTPS requests. With websockets 15 or newer, the
+Discord Gateway client also discovers operating-system proxy configuration
+and the `WSS_PROXY` / `HTTPS_PROXY` environment variables. The installers
+attempt to add optional SOCKS support. Use proxy URLs with an explicit scheme
+such as `http://` or `socks5h://`.
 
 The dashboard reports only whether a route is direct or proxied, its protocol
 scheme, and whether it came from the environment or system configuration. It

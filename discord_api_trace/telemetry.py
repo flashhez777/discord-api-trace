@@ -178,7 +178,9 @@ def proxy_configuration_summary() -> dict[str, Any]:
         return {"enabled": True, "source": source, "scheme": scheme}
 
     return {
-        "https": describe(("HTTPS_PROXY", "ALL_PROXY"), ("https", "all")),
+        # HTTPX uses environment proxy variables when trust_env=True; it does not
+        # consume the Windows registry / macOS system proxy map directly.
+        "https": describe(("HTTPS_PROXY", "ALL_PROXY"), ()),
         "websocket": describe(
             ("WSS_PROXY", "HTTPS_PROXY", "ALL_PROXY"),
             ("wss", "https", "all"),

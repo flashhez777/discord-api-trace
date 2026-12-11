@@ -1224,3 +1224,19 @@ def test_websocket_connect_explicitly_enables_library_proxy_discovery(monkeypatc
 
     assert result == "websocket"
     assert captured["proxy"] is True
+
+def test_proxy_summary_distinguishes_http_environment_from_system_websocket_proxy(monkeypatch):
+    # Clear both spellings before inspection; Windows environment keys are
+    # case-insensitive. Keep the system proxy map populated to test the split.
+    for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "WSS_PROXY", "wss_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(
+        telemetry,
+        "getproxies",
+        lambda: {"https": "http://system-proxy.example:8080"},
+    )
+
+    result = telemetry.proxy_configuration_summary()
+
+    assert result["https"] == {"enabled": False, "source": "direct", "scheme": None}
+    assert result["websocket"] == {"enabled": True, "source": "system", "scheme": "http"}
