@@ -43,6 +43,7 @@ class HttpTarget:
     parse_json: bool = False
     max_body_bytes: int = 256_000
     expected_content_type: str | None = None
+    expected_image_format: str | None = None
     measure_tcp_connect: bool = True
 
     def __post_init__(self) -> None:
@@ -77,9 +78,10 @@ HTTP_TARGETS = (
         "discord-cdn-avif",
         "Discord CDN AVIF Image Output",
         "cdn",
-        "https://cdn.discordapp.com/avatars/155607406007681024/8ab559b8286e48270c04471ae382cd9d.avif",
+        "https://cdn.discordapp.com/icons/613425648685547541/a_bfb2cf26ad02a48775b9f73abf1fd6f6.avif?size=64&animated=true",
         max_body_bytes=64_000,
         expected_content_type="image/avif",
+        expected_image_format="avif",
         measure_tcp_connect=False,
     ),
     HttpTarget(
@@ -198,6 +200,39 @@ def _parse_retry_after(value: str | None) -> float | None:
             return max(0.0, (expiry - datetime.now(timezone.utc)).total_seconds())
         except (TypeError, ValueError, OverflowError):
             return None
+
+
+def _is_avif_payload(body: bytes) -> bool:
+    """Validate the ISO BMFF ftyp box instead of trusting Content-Type alone."""
+    if len(body) < 16 or body[4:8] != b"ftyp":
+        return False
+
+    box_size = int.from_bytes(body[:4], "big")
+    if box_size == 1:
+        # Extended-size box: largesize precedes the major brand.
+        if len(body) < 24:
+            return False
+        box_size = int.from_bytes(body[8:16], "big")
+        major_brand_offset = 16
+        compatible_brands_offset = 24
+    else:
+        major_brand_offset = 8
+        compatible_brands_offset = 16
+        if box_size == 0:
+            box_size = len(body)
+        elif box_size < compatible_brands_offset:
+            return False
+
+    if len(body) < major_brand_offset + 4:
+        return False
+
+    brands = [body[major_brand_offset : major_brand_offset + 4]]
+    available_end = min(len(body), box_size)
+    brands.extend(
+        body[offset : offset + 4]
+        for offset in range(compatible_brands_offset, available_end - 3, 4)
+    )
+    return any(brand in {b"avif", b"avis"} for brand in brands)
 
 
 def _probe_http(
@@ -324,6 +359,16 @@ def _probe_http(
                         f"Expected content type {expected_content_type!r}, "
                         f"received {actual_content_type or 'missing'}"
                     )
+
+            if (
+                target.expected_image_format == "avif"
+                and code < 400
+                and state == "up"
+                and not _is_avif_payload(bytes(body))
+            ):
+                state = "degraded"
+                classification = "unexpected_image_format"
+                error = "Expected an ISO BMFF AVIF payload with an avif/avis file-type brand"
 
             retry_after = _parse_retry_after(response.headers.get("retry-after"))
             rate_limit_body: dict[str, Any] = {}

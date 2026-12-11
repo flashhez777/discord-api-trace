@@ -83,6 +83,9 @@ def fake_resolver(_host):
     return ["203.0.113.10", "2001:db8::10"], 0.25, None
 
 
+AVIF_TEST_PAYLOAD = bytes.fromhex("000000186674797061766973000000006d73663161766973")
+
+
 @pytest.fixture(autouse=True)
 def fake_direct_tcp_probe(monkeypatch):
     def fake_probe(host, *, addresses=None, port=443, samples=3, timeout=1.5, **_kwargs):
@@ -125,7 +128,7 @@ def make_http_client(*, outage=False, status=None):
             return httpx.Response(
                 200,
                 headers={"Content-Type": "image/avif"},
-                content=b"test-avif-image",
+                content=AVIF_TEST_PAYLOAD,
                 request=request,
             )
         return httpx.Response(200, text="ok", request=request)
@@ -271,7 +274,7 @@ def test_api_probe_does_not_send_a_discord_token(tmp_path):
             return httpx.Response(
                 200,
                 headers={"Content-Type": "image/avif"},
-                content=b"test-avif-image",
+                content=AVIF_TEST_PAYLOAD,
                 request=request,
             )
         return httpx.Response(200, text="ok", request=request)
@@ -356,7 +359,7 @@ def test_gateway_url_is_cached_between_live_samples(tmp_path):
             return httpx.Response(
                 200,
                 headers={"Content-Type": "image/avif"},
-                content=b"test-avif-image",
+                content=AVIF_TEST_PAYLOAD,
                 request=request,
             )
         return httpx.Response(200, text="ok", request=request)
@@ -404,7 +407,7 @@ def test_failed_cached_gateway_connection_refreshes_url_once(tmp_path):
             return httpx.Response(
                 200,
                 headers={"Content-Type": "image/avif"},
-                content=b"test-avif-image",
+                content=AVIF_TEST_PAYLOAD,
                 request=request,
             )
         return httpx.Response(200, text="ok", request=request)
@@ -603,7 +606,7 @@ def test_status_history_endpoints_capture_resolved_incidents_and_completed_maint
             return httpx.Response(
                 200,
                 headers={"Content-Type": "image/avif"},
-                content=b"test-avif-image",
+                content=AVIF_TEST_PAYLOAD,
                 request=request,
             )
         return httpx.Response(200, text="ok", request=request)
@@ -639,7 +642,7 @@ def test_status_history_is_throttled_between_deep_refreshes(tmp_path):
             return httpx.Response(
                 200,
                 headers={"Content-Type": "image/avif"},
-                content=b"test-avif-image",
+                content=AVIF_TEST_PAYLOAD,
                 request=request,
             )
         return httpx.Response(200, text="ok", request=request)
@@ -675,7 +678,7 @@ def test_history_feed_failure_does_not_change_live_service_rollup(tmp_path):
             return httpx.Response(
                 200,
                 headers={"Content-Type": "image/avif"},
-                content=b"test-avif-image",
+                content=AVIF_TEST_PAYLOAD,
                 request=request,
             )
         return httpx.Response(200, text="ok", request=request)
@@ -739,7 +742,7 @@ def test_resolved_incident_is_logged_once_with_final_state(tmp_path):
                 return httpx.Response(
                     200,
                     headers={"Content-Type": "image/avif"},
-                    content=b"test-avif-image",
+                    content=AVIF_TEST_PAYLOAD,
                     request=request,
                 )
             return httpx.Response(200, text="ok", request=request)
@@ -893,7 +896,7 @@ def test_discord_cdn_avif_probe_validates_documented_image_output():
             lambda request: httpx.Response(
                 200,
                 headers={"Content-Type": "image/avif"},
-                content=b"avif-image-sample",
+                content=AVIF_TEST_PAYLOAD,
                 request=request,
             )
         )
@@ -901,7 +904,8 @@ def test_discord_cdn_avif_probe_validates_documented_image_output():
 
     probe, _payload = _probe_http(client, target, fake_resolver)
 
-    assert target.url == "https://cdn.discordapp.com/avatars/155607406007681024/8ab559b8286e48270c04471ae382cd9d.avif"
+    assert target.url == "https://cdn.discordapp.com/icons/613425648685547541/a_bfb2cf26ad02a48775b9f73abf1fd6f6.avif?size=64&animated=true"
+    assert target.expected_image_format == "avif"
     assert probe["status"] == "up"
     assert probe["content_type"] == "image/avif"
     assert probe["tcp_connect"]["status"] == "skipped"
@@ -925,3 +929,23 @@ def test_discord_cdn_avif_probe_degrades_on_unexpected_content_type():
     assert probe["status"] == "degraded"
     assert probe["http_classification"] == "unexpected_content_type"
     assert "image/avif" in probe["error"]
+
+def test_discord_cdn_avif_probe_rejects_non_avif_payload_even_with_matching_mime_type():
+    target = next(item for item in telemetry.HTTP_TARGETS if item.id == "discord-cdn-avif")
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                headers={"Content-Type": "image/avif"},
+                content=b"not an AVIF file",
+                request=request,
+            )
+        )
+    )
+
+    probe, _payload = _probe_http(client, target, fake_resolver)
+
+    assert probe["status"] == "degraded"
+    assert probe["http_classification"] == "unexpected_image_format"
+    assert "AVIF" in probe["error"]
+
