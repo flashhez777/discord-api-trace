@@ -21,9 +21,9 @@ No Discord user token is required for public service checks. The browser does no
 
 ## PWA hosting
 
-The PWA assets are packaged under discord_api_trace/web/ and are also deployed by the Deploy PWA to GitHub Pages workflow. Service workers and PWA installation require a secure context; production hosting must use HTTPS. The local desktop agent uses http://127.0.0.1, which browsers treat as a trustworthy loopback development origin.
+The PWA assets are packaged under `discord_api_trace/web/`. They can be deployed by manually running the Deploy PWA to GitHub Pages workflow after enabling GitHub Pages with the GitHub Actions source in repository settings. Service workers and PWA installation require a secure context; production hosting must use HTTPS. The local desktop agent uses `http://127.0.0.1`, which browsers treat as a trustworthy loopback development origin.
 
-The Pages site is static and contains no API secrets. In browser-only mode, the relative local-agent API request simply fails to find a desktop agent and the PWA switches to browser-safe mode. No local machine data is uploaded to Pages.
+Once enabled, the Pages site is static and contains no API secrets. In browser-only mode, the relative local-agent API request simply fails to find a desktop agent and the PWA switches to browser-safe mode. No local machine data is uploaded to Pages.
 
 ## Limits
 
