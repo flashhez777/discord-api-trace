@@ -1,6 +1,6 @@
 # GitHub App setup
 
-Discord API Trace's optional `auth` command uses GitHub App Device Flow, following the same device-code pattern used by BadgeMaxxer. This guide configures a dedicated app for Discord API Trace; do not reuse another project's Client ID.
+Discord API Trace's optional `auth` command uses GitHub App Device Flow. The workflow is inspired by the GitHub login and read-only star/follow checks in [BadgeMaxxer](https://github.com/ItzMeShadow999/BadgeMaxxer), while this repository uses its own implementation and a dedicated app. Do not reuse another project's Client ID.
 
 ## 1. Register your GitHub App
 
