@@ -691,8 +691,14 @@ function Install-DiscordApiTrace {
         $versionFile = Join-Path $sourceRoot "VERSION"
         if (-not (Test-Path -LiteralPath $versionFile -PathType Leaf)) { throw "The release archive is missing its VERSION file." }
         $archiveVersion = [IO.File]::ReadAllText($versionFile).Trim()
-        if ($archiveVersion -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?
-        foreach ($item in Get-ChildItem -LiteralPath $sourceRoot -Force) {
+        if ($archiveVersion -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "The release archive contains an invalid VERSION value: $archiveVersion"
+        }
+        if (("v" + $archiveVersion) -ne $tagName) {
+            throw "Release tag $tagName does not match the archive version '$archiveVersion'."
+        }
+        Stop-ExistingStartupTask
+        New-Item -ItemType Directory -Force -Path $script:InstallDir | Out-Null        foreach ($item in Get-ChildItem -LiteralPath $sourceRoot -Force) {
             if ($item.Name -in @(".git", ".venv", "node_modules", "data", "__pycache__")) {
                 continue
             }
