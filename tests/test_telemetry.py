@@ -1115,7 +1115,7 @@ def test_verified_ssl_context_loads_explicit_extra_ca_bundle(monkeypatch):
 def test_resolve_host_retries_transient_system_dns_failures(monkeypatch):
     calls = []
 
-    def flaky_getaddrinfo(host, port, *, family, type):
+    def flaky_getaddrinfo(host, port, family, type):
         calls.append((host, port, family, type))
         if len(calls) < 3:
             raise OSError(11001, "getaddrinfo failed")
@@ -1192,7 +1192,7 @@ def test_resolve_host_uses_unspecified_family_and_retries_windows_11001(monkeypa
     calls = []
     waits = []
 
-    def flaky_getaddrinfo(host, port, *, family, type):
+    def flaky_getaddrinfo(host, port, family, type):
         calls.append((host, port, family, type))
         if len(calls) < 5:
             raise OSError(11001, "getaddrinfo failed")
