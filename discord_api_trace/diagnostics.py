@@ -25,6 +25,7 @@ import httpx
 from .network import (
     probe_happy_eyeballs, probe_icmp_echo, probe_route_trace, probe_tcp_connect,
 )
+from .dns import resolve_address_info
 
 DNS_RESOLVERS = (
     {"name": "Cloudflare", "ip": "1.1.1.1", "tls_name": "one.one.one.one"},
@@ -893,25 +894,41 @@ def run_network_diagnostics(
     if not 0.2 <= timeout <= 30 or not 1 <= samples <= 10:
         raise ValueError("timeout must be 0.2–30 seconds and samples 1–10")
 
+    # Resolve A and AAAA together once. Querying AF_INET6 then AF_INET
+    # separately can trigger WSAHOST_NOT_FOUND (11001) on affected Windows
+    # DNS search-suffix configurations; all per-family diagnostics are derived
+    # from this single AF_UNSPEC result.
+    dns_answers, dns_ms, dns_error, dns_attempts = resolve_address_info(
+        host,
+        443,
+        socktype=socket.SOCK_STREAM,
+    )
+    ipv4_addresses = list(dict.fromkeys(
+        str(item[4][0]) for item in dns_answers if item[0] == socket.AF_INET
+    ))
+    ipv6_addresses = list(dict.fromkeys(
+        str(item[4][0]) for item in dns_answers if item[0] == socket.AF_INET6
+    ))
+    all_addresses = list(dict.fromkeys(ipv4_addresses + ipv6_addresses))
+
     def system_dns() -> dict[str, Any]:
-        started = time.perf_counter()
-        answers = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-        ipv4 = list(dict.fromkeys(item[4][0] for item in answers if item[0] == socket.AF_INET))
-        ipv6 = list(dict.fromkeys(item[4][0] for item in answers if item[0] == socket.AF_INET6))
         return {
-            "status": "up" if ipv4 or ipv6 else "down", "transport": "system_dns",
-            "rtt_ms": round((time.perf_counter() - started) * 1000, 2),
-            "ipv4": ipv4, "ipv6": ipv6,
+            "status": "up" if all_addresses else "down",
+            "transport": "system_dns",
+            "rtt_ms": dns_ms,
+            "ipv4": ipv4_addresses,
+            "ipv6": ipv6_addresses,
+            "attempts": dns_attempts,
+            "error": str(dns_error)[:240] if dns_error else None,
         }
 
     def addresses_for_family(family: int) -> list[str]:
-        answers = socket.getaddrinfo(host, 443, family=family, type=socket.SOCK_STREAM)
-        return list(dict.fromkeys(item[4][0] for item in answers))
+        return ipv6_addresses if family == socket.AF_INET6 else ipv4_addresses
 
     jobs: list[tuple[str, str, Callable[[], dict[str, Any]]]] = [
         ("System DNS", "DNS", system_dns),
         ("TCP connect · dual stack", "TCP", lambda: probe_tcp_connect(
-            host, addresses=[item[4][0] for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)],
+            host, addresses=all_addresses,
             port=443, samples=samples, timeout=timeout,
         )),
         ("TLS handshake", "TLS", lambda: probe_tls_handshake(host, timeout=timeout)),
@@ -920,7 +937,12 @@ def run_network_diagnostics(
     ]
     jobs.append((
         "TCP Happy Eyeballs v2", "TCP",
-        lambda: probe_happy_eyeballs(host, port=443, timeout=timeout),
+        lambda: probe_happy_eyeballs(
+            host,
+            port=443,
+            timeout=timeout,
+            resolver=lambda _host, _port, _family, _socktype: dns_answers,
+        ),
     ))
     if include_path:
         jobs.append((
@@ -940,7 +962,7 @@ def run_network_diagnostics(
             "ICMP Echo", "ICMP",
             lambda: probe_icmp_echo(
                 host,
-                addresses=[item[4][0] for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)],
+                addresses=all_addresses,
                 samples=samples,
                 timeout=timeout,
             ),
