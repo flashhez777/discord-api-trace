@@ -61,6 +61,29 @@ logger = logging.getLogger("discord_api_trace.cli")
 _CONSOLE_ICON_HANDLE: Any | None = None
 
 
+def _send_windows_icon_messages(user32: Any, window: Any, icon_handle: Any) -> None:
+    """Send WM_SETICON using pointer-sized WPARAM/LPARAM values on 32/64-bit Windows."""
+    from ctypes import wintypes
+
+    send_message = user32.SendMessageW
+    send_message.argtypes = [
+        wintypes.HWND,
+        wintypes.UINT,
+        ctypes.c_size_t,
+        ctypes.c_ssize_t,
+    ]
+    send_message.restype = ctypes.c_ssize_t
+    handle_value = getattr(icon_handle, "value", icon_handle)
+    if handle_value is None:
+        return
+    handle_value = int(handle_value)
+    pointer_bits = ctypes.sizeof(ctypes.c_void_p) * 8
+    if handle_value >= (1 << (pointer_bits - 1)):
+        handle_value -= 1 << pointer_bits
+    send_message(window, 0x0080, ctypes.c_size_t(0), ctypes.c_ssize_t(handle_value))
+    send_message(window, 0x0080, ctypes.c_size_t(1), ctypes.c_ssize_t(handle_value))
+
+
 def _apply_windows_console_icon() -> None:
     """Apply the packaged Discord ICO to classic Windows console windows."""
     global _CONSOLE_ICON_HANDLE
@@ -83,10 +106,9 @@ def _apply_windows_console_icon() -> None:
         handle = user32.LoadImageW(None, str(icon_path), 1, 0, 0, 0x0010)
         window = kernel32.GetConsoleWindow()
         if handle and window:
-            user32.SendMessageW(window, 0x0080, 0, handle)
-            user32.SendMessageW(window, 0x0080, 1, handle)
+            _send_windows_icon_messages(user32, window, handle)
             _CONSOLE_ICON_HANDLE = handle
-    except (AttributeError, OSError, TypeError, ValueError):
+    except (AttributeError, OSError, OverflowError, TypeError, ValueError):
         logger.debug("Could not apply the packaged Windows console icon", exc_info=True)
 
 
