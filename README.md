@@ -125,7 +125,13 @@ Each sample records:
 
 `ping` produces continuous ICMP Echo RTT samples across Windows, Linux and macOS when the platform ping facility is available, with explicit TCP-connect fallback. Ping rolling statistics are in-memory for that command session, independently of `watch`. `status` calculates sample availability and p50/p95 for request latency, direct TCP-connect RTT, packet loss and Gateway Ping/Pong RTT over retained telemetry samples. `metrics` exports local telemetry and stored multi-vantage node rollups in Prometheus text format. `doctor` checks the local Python runtime, state read/write access, DNS and proxy configuration; it reports proxy schemes/bypass decisions only and never prints proxy URLs or credentials. These are sample-based measurements from the monitor's own network path, not Discord's internal metrics.
 
-## GitHub App authorization\n\nThe optional `discord-api-trace auth` command uses GitHub App Device Flow. It verifies the signed-in GitHub identity, whether the account starred this repository, and whether it follows `flashhez777`. It never modifies stars or follows: complete missing actions yourself on GitHub, then run `discord-api-trace auth` again. The temporary access token remains in memory and is discarded when the command exits.\n\nCreate and configure your own GitHub App Client ID by following [GitHub App setup](docs/GITHUB_APP_SETUP.md). Discord API Trace does not use a Discord account, bot token, or Discord OAuth. GitHub authorization is separate from network telemetry.\n\n## Public API change tracking
+## GitHub App authorization
+
+The optional `discord-api-trace auth` command uses GitHub App Device Flow. It verifies the signed-in GitHub identity, whether the account starred this repository, and whether it follows `flashhez777`. It never modifies stars or follows: complete missing actions yourself on GitHub, then run `discord-api-trace auth` again. The temporary access token remains in memory and is discarded when the command exits.
+
+Create and configure your own GitHub App Client ID by following [GitHub App setup](docs/GITHUB_APP_SETUP.md). Discord API Trace does not use a Discord account, bot token, or Discord OAuth. GitHub authorization is separate from network telemetry.
+
+## Public API change tracking
 
 The original publication/specification scanner remains available separately:
 
@@ -195,6 +201,8 @@ npm run lint:md
 
 See [telemetry architecture](docs/TELEMETRY.md), [multi-vantage deployment](docs/MULTI_VANTAGE.md), [source policy](docs/SOURCES.md), and [Discord API research notes](docs/DISCORD_API_RESEARCH.md).
 
-On Windows, the installer opens a separate PowerShell window and starts `discord-api-trace watch` automatically after installation. Pass `-NoLaunch` to a locally downloaded installer script to suppress that window.\n\n## License
+On Windows, the installer opens a separate PowerShell window and starts `discord-api-trace watch` automatically after installation. Pass `-NoLaunch` to a locally downloaded installer script to suppress that window.
+
+## License
 
 MIT. See [LICENSE](LICENSE).
