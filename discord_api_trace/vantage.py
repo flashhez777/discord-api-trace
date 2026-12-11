@@ -29,6 +29,7 @@ from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 import httpx
+from .tls import create_verified_ssl_context
 
 logger = logging.getLogger("discord_api_trace.vantage")
 
@@ -484,6 +485,8 @@ def send_measurement(
                 headers=headers,
                 timeout=timeout,
                 follow_redirects=False,
+                trust_env=True,
+                verify=create_verified_ssl_context(),
             )
         else:
             response = client.post(
