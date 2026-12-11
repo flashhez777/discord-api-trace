@@ -22,7 +22,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .network import probe_icmp_echo, probe_tcp_connect
+from .network import (
+    probe_happy_eyeballs, probe_icmp_echo, probe_route_trace, probe_tcp_connect,
+)
 
 DNS_RESOLVERS = (
     {"name": "Cloudflare", "ip": "1.1.1.1", "tls_name": "one.one.one.one"},
@@ -726,6 +728,142 @@ def probe_http3(host: str, *, timeout: float = 3.0) -> dict[str, Any]:
         }
 
 
+
+def probe_dns_over_http3(
+    name: str,
+    *,
+    endpoint: str = "https://cloudflare-dns.com/dns-query",
+    provider: str = "Cloudflare DoH3",
+    record_type: str = "A",
+    timeout: float = 3.0,
+) -> dict[str, Any]:
+    """Send an RFC 8484 DNS wire-format POST over verified HTTP/3 and QUIC."""
+    parsed = urlsplit(endpoint)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("DoH3 endpoint must be an HTTPS URL")
+    try:
+        from aioquic.asyncio.client import connect
+        from aioquic.asyncio.protocol import QuicConnectionProtocol
+        from aioquic.h3.connection import H3_ALPN, H3Connection
+        from aioquic.h3.events import DataReceived, HeadersReceived
+        from aioquic.quic.configuration import QuicConfiguration
+    except ImportError as exc:
+        return {
+            "status": "unavailable", "transport": "dns_over_http3",
+            "reason": "Install QUIC support with: pip install discord-api-trace[quic]",
+            "error_type": type(exc).__name__,
+        }
+
+    query, transaction_id = build_dns_query(name, record_type)
+    authority = parsed.netloc
+    request_path = parsed.path or "/dns-query"
+    if parsed.query:
+        request_path = f"{request_path}?{parsed.query}"
+
+    class DnsHttp3Protocol(QuicConnectionProtocol):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self.http = H3Connection(self._quic)
+            self.pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
+            self.responses: dict[int, dict[str, Any]] = {}
+
+        def quic_event_received(self, event: Any) -> None:
+            for h3_event in self.http.handle_event(event):
+                if isinstance(h3_event, (HeadersReceived, DataReceived)):
+                    stream_id = h3_event.stream_id
+                    state = self.responses.setdefault(
+                        stream_id, {"headers": [], "body": bytearray()},
+                    )
+                    if isinstance(h3_event, HeadersReceived):
+                        state["headers"] = [
+                            (key.decode("ascii", "replace"), value.decode("utf-8", "replace"))
+                            for key, value in h3_event.headers
+                        ]
+                    else:
+                        state["body"].extend(h3_event.data)
+                    if h3_event.stream_ended:
+                        future = self.pending.pop(stream_id, None)
+                        if future is not None and not future.done():
+                            state["body"] = bytes(state["body"])
+                            future.set_result(state)
+
+        async def post_dns(self, payload: bytes) -> dict[str, Any]:
+            stream_id = self._quic.get_next_available_stream_id()
+            future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+            self.pending[stream_id] = future
+            self.responses[stream_id] = {"headers": [], "body": bytearray()}
+            headers = [
+                (b":method", b"POST"),
+                (b":scheme", b"https"),
+                (b":authority", authority.encode("ascii")),
+                (b":path", request_path.encode("ascii")),
+                (b"accept", b"application/dns-message"),
+                (b"content-type", b"application/dns-message"),
+                (b"content-length", str(len(payload)).encode("ascii")),
+                (b"user-agent", b"Discord API Trace network diagnostics"),
+            ]
+            self.http.send_headers(stream_id=stream_id, headers=headers, end_stream=False)
+            self.http.send_data(stream_id=stream_id, data=payload, end_stream=True)
+            self.transmit()
+            try:
+                return await asyncio.wait_for(future, timeout=timeout)
+            finally:
+                self.pending.pop(stream_id, None)
+
+    async def perform() -> dict[str, Any]:
+        configuration = QuicConfiguration(is_client=True, alpn_protocols=H3_ALPN)
+        configuration.verify_mode = ssl.CERT_REQUIRED
+        configuration.server_name = parsed.hostname
+        started = time.perf_counter()
+        async with connect(
+            parsed.hostname,
+            port=parsed.port or 443,
+            configuration=configuration,
+            create_protocol=DnsHttp3Protocol,
+            wait_connected=True,
+        ) as protocol:
+            negotiated_alpn = getattr(
+                getattr(protocol._quic, "tls", None), "alpn_negotiated", None,
+            )
+            if negotiated_alpn not in H3_ALPN:
+                raise ssl.SSLError("The resolver did not negotiate an HTTP/3 ALPN identifier")
+            quic_connect_ms = round((time.perf_counter() - started) * 1000, 2)
+            query_started = time.perf_counter()
+            response = await protocol.post_dns(query)
+            query_rtt_ms = round((time.perf_counter() - query_started) * 1000, 2)
+            protocol.close()
+
+        status_header = next(
+            (value for key, value in response["headers"] if key == ":status"), None,
+        )
+        content_type = next(
+            (value for key, value in response["headers"] if key.lower() == "content-type"),
+            "",
+        )
+        if status_header is None or not 200 <= int(status_header) < 300:
+            raise OSError(f"DoH3 resolver returned HTTP status {status_header or 'missing'}")
+        if content_type.split(";", 1)[0].strip().lower() != "application/dns-message":
+            raise ValueError("DoH3 resolver did not return application/dns-message")
+        decoded = parse_dns_response(response["body"], transaction_id)
+        return {
+            "status": "up", "transport": "dns_over_http3",
+            "provider": provider, "endpoint_host": parsed.hostname,
+            "http_version": "HTTP/3", "http_status": int(status_header),
+            "alpn": negotiated_alpn, "quic_tls": "TLS 1.3",
+            "quic_connect_ms": quic_connect_ms, "query_rtt_ms": query_rtt_ms,
+            "record_type": record_type.upper(), **decoded,
+        }
+
+    try:
+        return asyncio.run(asyncio.wait_for(perform(), timeout=timeout * 3 + 1))
+    except Exception as exc:
+        return {
+            "status": "down", "transport": "dns_over_http3",
+            "provider": provider, "endpoint_host": parsed.hostname,
+            "error_type": type(exc).__name__, "error": str(exc)[:240],
+        }
+
+
 def _safe_probe(name: str, protocol: str, operation: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     try:
         result = operation()
@@ -747,6 +885,7 @@ def run_network_diagnostics(
     include_udp: bool = True, include_doh: bool = True, include_dot: bool = True,
     include_icmp: bool = True, include_websocket: bool = True,
     include_http3: bool = True, include_doq: bool = True,
+    include_path: bool = True, include_doh3: bool = True,
 ) -> dict[str, Any]:
     """Run bounded ICMP, DNS, IPv4/IPv6 TCP, UDP, TLS, HTTPS, WSS and QUIC diagnostics."""
     if not host or any(char.isspace() for char in host) or "/" in host:
@@ -779,6 +918,15 @@ def run_network_diagnostics(
         ("HTTPS · HTTP/1.1", "HTTPS", lambda: probe_http(host, http2=False, timeout=timeout)),
         ("HTTPS · HTTP/2", "HTTPS", lambda: probe_http(host, http2=True, timeout=timeout)),
     ]
+    jobs.append((
+        "TCP Happy Eyeballs v2", "TCP",
+        lambda: probe_happy_eyeballs(host, port=443, timeout=timeout),
+    ))
+    if include_path:
+        jobs.append((
+            "Route trace", "PATH",
+            lambda: probe_route_trace(host, timeout=timeout, max_hops=8),
+        ))
     for family, label in ((socket.AF_INET, "IPv4"), (socket.AF_INET6, "IPv6")):
         jobs.append((
             f"TCP {label}", "TCP",
@@ -865,6 +1013,11 @@ def run_network_diagnostics(
             "DNS · Quad9 DNS-over-QUIC", "DNS/QUIC",
             lambda: probe_dns_over_quic(host, timeout=timeout),
         ))
+    if include_doh3:
+        jobs.append((
+            "DNS · Cloudflare DoH3", "DNS/HTTP/3",
+            lambda: probe_dns_over_http3(host, timeout=timeout),
+        ))
     if include_http3:
         jobs.append((
             "HTTPS · HTTP/3 (QUIC)", "HTTP/3",
@@ -893,6 +1046,9 @@ def run_network_diagnostics(
             "DNSSEC AD is reported from the resolver; this tool does not perform local DNSSEC chain validation.",
             "UDP RTT requires an application response and is measured with DNS or STUN, not arbitrary empty UDP datagrams.",
             "HTTP/3 uses QUIC over UDP/443 and requires the optional aioquic extra.",
+            "DNS-over-HTTP/3 sends DNS wire-format POST requests over QUIC/UDP 443 and requires the optional aioquic extra.",
+            "Happy Eyeballs v2 races resolver-preferred IPv6/IPv4 TCP candidates with a bounded 250 ms connection-attempt delay.",
+            "Route trace uses a bounded OS-native traceroute utility; intermediate hops may suppress or rate-limit replies.",
             "DNS-over-QUIC uses ALPN doq over Quad9 9.9.9.9/UDP port 853 with dns.quad9.net certificate authentication and requires the optional aioquic extra.",
             "HTTPS/SVCB ECH parameter presence reports DNS advertisement only; it does not prove ECH negotiation.",
         ],
