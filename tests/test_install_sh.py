@@ -48,16 +48,15 @@ def test_shell_installer_verifies_release_archive_checksum_before_extraction():
     assert "unzip -tq" in installer
 
 
-def test_shell_installer_authenticates_before_starting_watch():
+def test_shell_installer_launches_the_cross_platform_dashboard_without_a_terminal():
     installer = INSTALLER.read_text(encoding="utf-8")
 
-    auth_check = installer.index('"$CLI" auth')
-    watch_command = installer.index('"$CLI" watch')
+    assert "create_desktop_shortcut" in installer
+    assert "launch_desktop_dashboard" in installer
+    assert 'discord-api-trace-gui' in installer
+    assert "discord-api-trace-watch.sh" not in installer
+    assert "launch_monitor_terminal" not in installer
 
-    assert auth_check < watch_command
-    assert "DISCORD_API_TRACE_GITHUB_CLIENT_ID" in installer
-    assert "discord-api-trace-watch.sh" in installer
-    assert "discord-api-trace-watch.command" in installer
 
 
 def test_shell_installer_supports_no_launch_and_custom_install_paths():
@@ -70,10 +69,10 @@ def test_shell_installer_supports_no_launch_and_custom_install_paths():
     assert "DISCORD_API_TRACE_BIN_DIR" in installer
 
 
-def test_shell_installer_does_not_persist_github_access_tokens():
+def test_shell_installer_does_not_embed_or_persist_github_access_tokens():
     installer = INSTALLER.read_text(encoding="utf-8")
 
-    assert '"$CLI" auth' in installer
     assert "access_token" not in installer
     assert "gho_" not in installer
     assert "ghu_" not in installer
+    assert '"$CLI" auth' not in installer
