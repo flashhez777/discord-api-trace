@@ -107,7 +107,7 @@ discord-api-trace history --json
 | Gateway | Direct TCP/443 samples, opens the returned WSS URL, validates Hello (opcode 10), then sends one WebSocket Ping | TCP connect RTT, connect-to-Hello duration, advertised heartbeat interval and separate WebSocket Ping/Pong RTT |
 | Developer documentation | HTTPS request to `docs.discord.com` | Reachability, HTTP status, latency and TLS details |
 | CDN | HTTPS request to `cdn.discordapp.com` | CDN edge reachability, DNS results, HTTP status and TLS details |
-| CDN AVIF | Range request to a documented public user-avatar `.avif` image | AVIF delivery and `image/avif` content type, independently of generic CDN reachability |
+| CDN AVIF | Bounded range request to the public Discord Developers server icon as animated `.avif` (`?animated=true`) | AVIF delivery, `image/avif` content type and AVIF file signature, independently of generic CDN reachability |
 | Media Proxy | HTTPS request to `media.discordapp.net` | Media edge reachability, DNS results, HTTP status and TLS details |
 | Invite edge | HTTPS request to `discord.gg` | Redirect/edge reachability and latency |
 | Direct service-edge RTT | Repeated TCP connection handshakes to resolved public service hosts on port 443 | Per-edge connect RTT samples, min/average/max/jitter and failed-sample percentage; direct socket path, not ICMP and not the HTTP proxy path |
