@@ -218,7 +218,7 @@ def test_windows_installer_diagnoses_and_recovers_python_virtual_environment_cre
     assert 'Scripts\\python.exe' in installer
     assert 'Scripts\\pythonw.exe' in installer
     assert 'Removing incomplete virtual environment' in installer
-    assert 'Could not create a working venv in the installation directory' in installer
+    assert 'Could not create a working venv in the dedicated runtime directory' in installer
     assert 'Controlled Folder Access' in installer
     assert 'new virtual-environment Python failed its startup check' in installer
 
@@ -315,7 +315,7 @@ def test_windows_python_selection_defers_venv_validation_until_install_filesyste
     selection = installer[start:end]
 
     assert "Test-PythonVenvSupport" not in selection
-    assert "venv creation will be validated on the installation filesystem" in selection
+    assert "Selected Python {0} using the actual interpreter executable" in selection
     assert "function Install-PythonRuntime" in installer
     assert 'ArgumentList @("help", "install")' in installer
     assert '"install", "--force", $PythonVersion' in installer
