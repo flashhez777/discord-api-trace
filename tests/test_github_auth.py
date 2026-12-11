@@ -87,6 +87,7 @@ def test_polling_honors_pending_slow_down_and_returns_bearer_token():
         body = parse_qs(request.read().decode())
         assert body["grant_type"] == [DEVICE_GRANT_TYPE]
         assert body["device_code"] == ["private-device-code"]
+        assert body["repository_id"] == ["1490786436"]
         return httpx.Response(200, json=next(responses))
 
     clock = [0.0]
