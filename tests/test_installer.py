@@ -88,5 +88,8 @@ def test_installer_launches_watch_in_a_new_powershell_window():
     assert 'Get-Command "powershell.exe"' in installer
     assert '"-NoExit"' in installer
     assert "discord-api-trace-watch.ps1" in installer
+    assert "discord-api-trace.cmd') auth" in installer
     assert "discord-api-trace.cmd') watch" in installer
+    assert installer.index("discord-api-trace.cmd') auth") < installer.index("discord-api-trace.cmd') watch")
+    assert "DISCORD_API_TRACE_GITHUB_CLIENT_ID" in installer
     assert "Start-MonitorWindow" in installer
