@@ -905,11 +905,9 @@ def _safe_probe(name: str, protocol: str, operation: Callable[[], dict[str, Any]
 
         if is_certificate_verification_error(exc):
             message = (
-                "TLS certificate verification failed: the server or HTTPS-inspection proxy "
-                "presented an untrusted/self-signed certificate chain. Install the verified "
-                "issuing root CA in the operating-system trust store or configure an approved "
-                "PEM bundle with SSL_CERT_FILE or DISCORD_API_TRACE_CA_FILE. Keep hostname and "
-                "certificate verification enabled."
+                "TLS certificate untrusted/self-signed. Install the verified issuing root CA "
+                "in the OS trust store or set SSL_CERT_FILE/DISCORD_API_TRACE_CA_FILE to its "
+                "PEM CA bundle. Keep certificate and hostname verification enabled."
             )
         elif is_dns_resolution_error(exc):
             message = (
