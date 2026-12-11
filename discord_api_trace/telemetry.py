@@ -265,6 +265,24 @@ def _uses_tls_https_proxy() -> bool:
 def _transport_error_message(exc: BaseException) -> str:
     """Return actionable network diagnostics without exposing proxy credentials."""
     https_proxy = _uses_tls_https_proxy()
+    lowered = str(exc).casefold()
+    handshake_timeout = (
+        "handshake operation timed out" in lowered
+        or ("_ssl.c:" in lowered and "timed out" in lowered)
+    )
+    if handshake_timeout:
+        if https_proxy:
+            return (
+                "The TLS handshake timed out. HTTPS_PROXY uses an HTTPS-scheme proxy; "
+                "if that proxy listener only supports plain HTTP CONNECT, configure the "
+                "proxy URL with an http:// scheme. The destination remains HTTPS and "
+                "certificate-verified."
+            )
+        return (
+            "The TLS handshake timed out before response headers arrived. Check proxy/VPN "
+            "routing, outbound TCP/443, DNS, IPv4/IPv6 reachability, the system clock, and "
+            "the trusted CA chain. Keep certificate verification enabled."
+        )
     if isinstance(exc, httpx.ProxyError):
         message = "The configured proxy failed while negotiating the HTTPS tunnel/TLS connection."
         if https_proxy:
