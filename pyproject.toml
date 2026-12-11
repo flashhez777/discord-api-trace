@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "discord-api-trace"
-version = "0.7.2"
+version = "0.7.3"
 description = "Real-time Discord edge ICMP/TCP latency, authenticated multi-vantage telemetry, Gateway diagnostics and API change tracking."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -24,6 +24,9 @@ discord-api-trace = "discord_api_trace.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["discord_api_trace*"]
+
+[tool.setuptools.package-data]
+discord_api_trace = ["assets/*.ico"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
