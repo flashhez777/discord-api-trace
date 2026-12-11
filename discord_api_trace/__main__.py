@@ -1,10 +1,6 @@
-"""Module entry point: open the desktop app by default, or use explicit CLI subcommands."""
+"""Module entry point for the interactive CLI and explicit command workflows."""
 
-import sys
+from .cli import main
 
 if __name__ == "__main__":
-    if len(sys.argv) == 1:
-        from .gui import main
-    else:
-        from .cli import main
     raise SystemExit(main())

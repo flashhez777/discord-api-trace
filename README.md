@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml)
 
-- **Version:** `0.9.2`
+- **Version:** `0.10.0`
 - **Runtime:** Python 3.11+
 - **Windows installer:** PowerShell 5.1+
 - **Platforms:** iOS/iPadOS (PWA), Windows, Linux, and macOS
@@ -42,6 +42,29 @@ On macOS, the installer creates a lightweight app launcher. On Linux, it creates
 ## iPhone and iPad (PWA)
 
 The same responsive dashboard is packaged as an installable Progressive Web App. To publish it for iPhone/iPad, enable **Settings → Pages → Build and deployment → Source: GitHub Actions** in this repository, then run **Actions → Deploy PWA to GitHub Pages → Run workflow**. After deployment succeeds, open [the PWA](https://flashhez777.github.io/discord-api-trace/) in Safari, tap **Share → Add to Home Screen**, enable **Open as Web App**, and add it. The PWA can run browser-safe HTTPS, DNS-over-HTTPS, CDN image and Gateway WebSocket checks. iOS browser apps cannot open arbitrary raw TCP/UDP sockets, send ICMP, inspect the system route table or expose TLS peer certificates; use the desktop local agent for those OS-level probes.
+
+## Interactive CLI and complete Discord API catalog
+
+Run `discord-api-trace` in an interactive terminal to open the redesigned terminal workspace, or start it explicitly with `discord-api-trace ui`. The workspace brings monitoring, diagnostics, API exploration, change tracking, history, system checks, metrics and multi-vantage tools into one menu.
+
+The API explorer downloads and caches Discord's official public sources on first use:
+
+```powershell
+discord-api-trace api sync
+discord-api-trace api summary
+discord-api-trace api routes
+discord-api-trace api routes --method GET --query guild
+discord-api-trace api routes --preview
+discord-api-trace api schemas
+discord-api-trace api schemas --show Message
+discord-api-trace api gateway --section all
+discord-api-trace api gateway --section intents
+discord-api-trace api docs --query oauth
+discord-api-trace api search interaction
+discord-api-trace api --offline summary
+```
+
+The catalog includes stable and preview REST operations, reusable OpenAPI components, documented Gateway send/receive events, intents, opcodes and the complete published Discord Developer Documentation index. Preview remains separate from stable; documentation wins when the public spec is incomplete or disagrees. Full definitions are cached locally in `api-catalog.json`, so subsequent browsing can work offline. See [API catalog coverage and limitations](docs/API_CATALOG.md).
 
 ## Desktop dashboard and live Discord telemetry
 

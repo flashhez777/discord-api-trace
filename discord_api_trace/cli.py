@@ -1413,6 +1413,33 @@ def main(argv: list[str] | None = None) -> int:
         logger.exception("Fatal CLI error")
         return 1
 
+_BASE_CLI_MAIN = main
+
+
+def _dispatch_console_command(command: list[str] | tuple[str, ...]) -> int:
+    """Run one menu action through the same command handlers as the scripted CLI."""
+    if command and command[0] == "api":
+        from .api_catalog import main as api_main
+        return api_main(["--data-dir", str(default_data_dir()), *command[1:]])
+    return _BASE_CLI_MAIN(["--data-dir", str(default_data_dir()), *command])
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Enter the interactive CLI home screen by default in a real terminal."""
+    actual = list(sys.argv[1:] if argv is None else argv)
+    if actual and actual[0] == "api":
+        from .api_catalog import main as api_main
+        return api_main(actual[1:])
+    if actual == ["ui"] or (not actual and sys.stdin.isatty() and sys.stdout.isatty()):
+        from .console_ui import run_console_ui
+        return run_console_ui(_dispatch_console_command)
+    if not actual:
+        build_parser().print_help()
+        console.print()
+        console.print("[dim]Run 'discord-api-trace ui' in an interactive terminal.[/dim]")
+        return 0
+    return _BASE_CLI_MAIN(actual)
+
 
 if __name__ == "__main__":
     sys.exit(main())
