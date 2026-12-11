@@ -208,13 +208,17 @@ def test_windows_installer_keeps_failure_visible_when_console_would_close():
     assert '[Console]::IsInputRedirected' in installer
 
 
-def test_windows_installer_diagnoses_python_virtual_environment_creation():
+def test_windows_installer_diagnoses_and_recovers_python_virtual_environment_creation():
     installer = Path('install.ps1').read_text(encoding='utf-8')
 
     assert 'function New-PythonVirtualEnvironment' in installer
+    assert 'function Test-PythonVenvSupport' in installer
     assert 'import sys, venv, ensurepip' in installer
-    assert "'-m', 'venv', '--clear', $fullVenvPath" in installer
-    assert "did not create '$expectedPython'" in installer
+    assert "@('-m', 'venv', $fullVenvPath)" in installer
+    assert 'Scripts\\python.exe' in installer
+    assert 'Scripts\\pythonw.exe' in installer
+    assert 'Removing incomplete virtual environment' in installer
+    assert 'Could not create a working venv in the installation directory' in installer
     assert 'Controlled Folder Access' in installer
     assert 'new virtual-environment Python failed its startup check' in installer
 
