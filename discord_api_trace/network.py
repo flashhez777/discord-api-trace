@@ -8,10 +8,13 @@ or worldwide RTT from a single host.
 from __future__ import annotations
 
 import ctypes
+import errno
 import ipaddress
 import math
 import os
 import re
+import selectors
+import shutil
 import socket
 import subprocess
 import sys
@@ -265,6 +268,369 @@ def probe_tcp_connect(
         "jitter_ms": jitter_ms,
         "errors": errors,
         "error": error_text,
+    }
+
+
+
+def _interleave_address_info(
+    address_info: Sequence[tuple[Any, ...]],
+) -> list[tuple[Any, ...]]:
+    """Interleave IPv6 and IPv4 candidates while preserving resolver family preference."""
+    ipv6: list[tuple[Any, ...]] = []
+    ipv4: list[tuple[Any, ...]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for item in address_info:
+        if len(item) < 5 or item[0] not in (socket.AF_INET6, socket.AF_INET):
+            continue
+        key = (item[0], item[4])
+        if key in seen:
+            continue
+        seen.add(key)
+        (ipv6 if item[0] == socket.AF_INET6 else ipv4).append(item)
+    first_family = next(
+        (item[0] for item in address_info if item[0] in (socket.AF_INET6, socket.AF_INET)),
+        socket.AF_INET6 if ipv6 else socket.AF_INET,
+    )
+    first, second = (ipv6, ipv4) if first_family == socket.AF_INET6 else (ipv4, ipv6)
+    ordered: list[tuple[Any, ...]] = []
+    for index in range(max(len(first), len(second))):
+        if index < len(first):
+            ordered.append(first[index])
+        if index < len(second):
+            ordered.append(second[index])
+    return ordered
+
+
+def probe_happy_eyeballs(
+    host: str,
+    *,
+    port: int = 443,
+    timeout: float = 3.0,
+    attempt_delay: float = 0.25,
+    resolver: Callable[..., Any] = socket.getaddrinfo,
+    socket_factory: Callable[..., Any] = socket.socket,
+) -> dict[str, Any]:
+    """Race interleaved IPv6/IPv4 TCP attempts with a bounded Happy Eyeballs v2 delay."""
+    if not isinstance(host, str) or not host.strip() or any(ch.isspace() for ch in host) or "/" in host:
+        raise ValueError("host must be a hostname, not a URL or path")
+    if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+        raise ValueError("port must be between 1 and 65535")
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout must be finite and positive")
+    if not math.isfinite(attempt_delay) or not 0.01 <= attempt_delay <= 2.0:
+        raise ValueError("attempt_delay must be between 0.01 and 2 seconds")
+
+    dns_started = time.perf_counter()
+    try:
+        resolved = resolver(host, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
+    except OSError as exc:
+        return {
+            "status": "down", "transport": "happy_eyeballs_tcp",
+            "host": host, "port": port, "family": None, "address": None,
+            "dns_ms": round((time.perf_counter() - dns_started) * 1000, 2),
+            "rtt_ms": None, "attempts": 0, "addresses": [],
+            "attempt_delay_ms": round(attempt_delay * 1000, 1),
+            "error_type": type(exc).__name__, "error": str(exc)[:240],
+        }
+    dns_ms = round((time.perf_counter() - dns_started) * 1000, 2)
+    candidates = _interleave_address_info(list(resolved or []))
+    if not candidates:
+        return {
+            "status": "unknown", "transport": "happy_eyeballs_tcp",
+            "host": host, "port": port, "family": None, "address": None,
+            "dns_ms": dns_ms, "rtt_ms": None, "attempts": 0, "addresses": [],
+            "attempt_delay_ms": round(attempt_delay * 1000, 1),
+            "error": "The resolver returned no IPv4 or IPv6 stream addresses",
+        }
+
+    pending_codes = {
+        0,
+        errno.EINPROGRESS,
+        errno.EWOULDBLOCK,
+        errno.EALREADY,
+        errno.EINTR,
+        getattr(errno, "WSAEWOULDBLOCK", 10035),
+        getattr(errno, "WSAEINPROGRESS", 10036),
+    }
+    selector = selectors.DefaultSelector()
+    pending: dict[Any, tuple[tuple[Any, ...], dict[str, Any]]] = {}
+    attempt_records: list[dict[str, Any]] = []
+    winner: dict[str, Any] | None = None
+    connect_started = time.perf_counter()
+    deadline = connect_started + timeout
+    next_launch_at = connect_started
+    next_index = 0
+
+    def close_pending() -> None:
+        for active_socket in list(pending):
+            try:
+                selector.unregister(active_socket)
+            except (KeyError, ValueError, OSError):
+                pass
+            try:
+                active_socket.close()
+            except OSError:
+                pass
+            pending.pop(active_socket, None)
+
+    try:
+        while time.perf_counter() < deadline:
+            now = time.perf_counter()
+            should_launch = next_index < len(candidates) and (
+                not pending or now >= next_launch_at
+            )
+            if should_launch:
+                candidate = candidates[next_index]
+                next_index += 1
+                family, socktype, protocol, _canonical_name, sockaddr = candidate
+                address = str(sockaddr[0])
+                record: dict[str, Any] = {
+                    "family": "IPv6" if family == socket.AF_INET6 else "IPv4",
+                    "address": address,
+                    "started_ms": round((now - connect_started) * 1000, 2),
+                }
+                attempt_records.append(record)
+                active_socket: Any = None
+                try:
+                    active_socket = socket_factory(family, socktype, protocol)
+                    active_socket.setblocking(False)
+                    error_code = active_socket.connect_ex(sockaddr)
+                    if error_code == 0 or error_code == getattr(errno, "EISCONN", 106):
+                        winner = {
+                            "family": record["family"],
+                            "address": address,
+                            "rtt_ms": round((time.perf_counter() - connect_started) * 1000, 2),
+                        }
+                        active_socket.close()
+                        break
+                    if error_code not in pending_codes:
+                        record["error"] = f"socket error {error_code}"
+                        active_socket.close()
+                        active_socket = None
+                        next_launch_at = time.perf_counter()
+                    else:
+                        selector.register(active_socket, selectors.EVENT_WRITE)
+                        pending[active_socket] = (candidate, record)
+                        next_launch_at = time.perf_counter() + attempt_delay
+                except OSError as exc:
+                    record["error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+                    if active_socket is not None:
+                        try:
+                            active_socket.close()
+                        except OSError:
+                            pass
+                    next_launch_at = time.perf_counter()
+                continue
+
+            if not pending and next_index >= len(candidates):
+                break
+
+            wait_until = deadline
+            if next_index < len(candidates):
+                wait_until = min(wait_until, next_launch_at)
+            wait_for = max(0.0, wait_until - time.perf_counter())
+            events = selector.select(wait_for)
+            for key, _mask in events:
+                active_socket = key.fileobj
+                candidate, record = pending.pop(active_socket)
+                try:
+                    selector.unregister(active_socket)
+                except (KeyError, ValueError, OSError):
+                    pass
+                try:
+                    error_code = active_socket.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                except OSError as exc:
+                    error_code = getattr(exc, "errno", None) or 1
+                if error_code == 0:
+                    family, _socktype, _protocol, _canonical_name, sockaddr = candidate
+                    winner = {
+                        "family": "IPv6" if family == socket.AF_INET6 else "IPv4",
+                        "address": str(sockaddr[0]),
+                        "rtt_ms": round((time.perf_counter() - connect_started) * 1000, 2),
+                    }
+                    try:
+                        active_socket.close()
+                    except OSError:
+                        pass
+                    break
+                record["error"] = f"socket error {error_code}"
+                try:
+                    active_socket.close()
+                except OSError:
+                    pass
+                next_launch_at = time.perf_counter()
+            if winner is not None:
+                break
+    finally:
+        close_pending()
+        selector.close()
+
+    addresses = [
+        {"family": "IPv6" if item[0] == socket.AF_INET6 else "IPv4", "address": str(item[4][0])}
+        for item in candidates
+    ]
+    common = {
+        "transport": "happy_eyeballs_tcp",
+        "host": host,
+        "port": port,
+        "dns_ms": dns_ms,
+        "attempts": len(attempt_records),
+        "attempt_delay_ms": round(attempt_delay * 1000, 1),
+        "addresses": addresses,
+        "attempt_history": attempt_records,
+    }
+    if winner is None:
+        errors = [item.get("error") for item in attempt_records if item.get("error")]
+        return {
+            "status": "down", **common,
+            "family": None, "address": None, "rtt_ms": None,
+            "error": "; ".join(errors[:3]) or "No address completed a TCP connection before the timeout",
+        }
+    return {
+        "status": "up", **common,
+        **winner,
+        "connection_attempt_delay_ms": round(attempt_delay * 1000, 1),
+    }
+
+
+_ROUTE_RTT_PATTERN = re.compile(
+    r"(?<![\w.])(<)?(\d+(?:[.,]\d+)?)\s*ms\b",
+    re.IGNORECASE,
+)
+
+
+def _parse_route_output(
+    output: str, *, max_hops: int,
+) -> tuple[list[dict[str, Any]], int | None]:
+    """Extract hop addresses, RTTs, timeout markers and path-MTU hints from native tools."""
+    hops: list[dict[str, Any]] = []
+    for line in (output or "").splitlines():
+        match = re.match(r"^\s*(\d+)\s+(.*)$", line)
+        if not match:
+            continue
+        number = int(match.group(1))
+        if not 1 <= number <= max_hops:
+            continue
+        tail = match.group(2)
+        addresses: list[str] = []
+        for token in re.findall(r"[0-9A-Fa-f:.%]+", tail):
+            if "." not in token and ":" not in token:
+                continue
+            try:
+                parsed = ipaddress.ip_address(token.split("%", 1)[0])
+            except ValueError:
+                continue
+            normalized = str(parsed)
+            if normalized not in addresses:
+                addresses.append(normalized)
+        samples: list[float] = []
+        for less_than, raw_value in _ROUTE_RTT_PATTERN.findall(tail):
+            value = float(raw_value.replace(",", "."))
+            samples.append(round(value / 2.0 if less_than else value, 3))
+        hops.append({
+            "hop": number,
+            "address": addresses[0] if addresses else None,
+            "rtt_samples_ms": samples,
+            "avg_rtt_ms": round(mean(samples), 3) if samples else None,
+            "status": "replied" if addresses or samples else "timeout",
+        })
+    mtu_match = re.search(r"\bpmtu\s+(\d+)\b", output or "", re.IGNORECASE)
+    return hops, int(mtu_match.group(1)) if mtu_match else None
+
+
+def probe_route_trace(
+    host: str,
+    *,
+    timeout: float = 1.0,
+    max_hops: int = 8,
+    platform_name: str | None = None,
+    runner: Callable[..., Any] | None = None,
+    which: Callable[[str], str | None] | None = None,
+) -> dict[str, Any]:
+    """Run a bounded OS-native route trace without raw sockets or shell execution."""
+    if (
+        not isinstance(host, str) or not host.strip()
+        or any(ch.isspace() for ch in host) or any(ch in host for ch in "/?#")
+    ):
+        raise ValueError("host must be a hostname or IP address, not a URL")
+    if not math.isfinite(timeout) or not 0.2 <= timeout <= 30:
+        raise ValueError("timeout must be between 0.2 and 30 seconds")
+    if not isinstance(max_hops, int) or isinstance(max_hops, bool) or not 1 <= max_hops <= 30:
+        raise ValueError("max_hops must be between 1 and 30")
+
+    platform_name = platform_name or ("win32" if os.name == "nt" else sys.platform)
+    find_executable = which or shutil.which
+    timeout_per_hop = min(timeout, 0.5)
+    wait_ms = max(100, int(timeout_per_hop * 1000))
+    if platform_name.startswith("win"):
+        executable = find_executable("tracert") or find_executable("tracert.exe")
+        if not executable:
+            return {
+                "status": "unavailable", "transport": "icmp_traceroute",
+                "host": host, "reason": "Windows tracert is not available on this system",
+            }
+        command = [executable, "-d", "-h", str(max_hops), "-w", str(wait_ms), host]
+        transport = "icmp_traceroute"
+        process_timeout = max(4.0, min(30.0, max_hops * timeout_per_hop * 3 + 2))
+    else:
+        executable = find_executable("traceroute")
+        if executable:
+            command = [
+                executable, "-n", "-m", str(max_hops), "-q", "1",
+                "-w", f"{timeout_per_hop:.2f}", host,
+            ]
+            transport = "udp_traceroute"
+            process_timeout = max(4.0, min(30.0, max_hops * timeout_per_hop + 2))
+        else:
+            executable = find_executable("tracepath")
+            if not executable:
+                return {
+                    "status": "unavailable", "transport": "udp_traceroute",
+                    "host": host,
+                    "reason": "Neither traceroute nor tracepath is installed on this system",
+                }
+            command = [executable, "-n", "-m", str(max_hops), host]
+            transport = "udp_tracepath"
+            process_timeout = max(4.0, min(30.0, max_hops * timeout_per_hop + 2))
+
+    environment = os.environ.copy()
+    environment["LC_ALL"] = "C"
+    environment["LANG"] = "C"
+    kwargs: dict[str, Any] = {
+        "capture_output": True, "text": True, "encoding": "utf-8",
+        "errors": "replace", "timeout": process_timeout, "check": False,
+        "shell": False, "env": environment,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        completed = (runner or subprocess.run)(command, **kwargs)
+    except subprocess.TimeoutExpired:
+        return {
+            "status": "degraded", "transport": transport, "host": host,
+            "max_hops": max_hops, "error": "Native route trace exceeded its bounded process timeout",
+        }
+    except OSError as exc:
+        return {
+            "status": "down", "transport": transport, "host": host,
+            "error_type": type(exc).__name__, "error": str(exc)[:240],
+        }
+
+    output = "\n".join(
+        part for part in (getattr(completed, "stdout", ""), getattr(completed, "stderr", ""))
+        if part
+    )
+    hops, path_mtu = _parse_route_output(output, max_hops=max_hops)
+    responded = sum(item["status"] == "replied" for item in hops)
+    status = "up" if hops and responded == len(hops) and completed.returncode == 0 else (
+        "degraded" if responded else "down"
+    )
+    return {
+        "status": status, "transport": transport, "host": host,
+        "max_hops": max_hops, "hop_count": len(hops),
+        "responding_hops": responded, "path_mtu_bytes": path_mtu,
+        "hops": hops[:max_hops], "process_exit_code": int(completed.returncode),
+        "error": None if hops else (" ".join(output.split())[:240] or "No route hops were reported"),
     }
 
 
