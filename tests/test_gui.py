@@ -203,7 +203,7 @@ def test_pwa_is_packaged_and_declares_installable_mobile_metadata():
     assert manifest["display"] == "standalone"
     assert manifest["start_url"] == "./"
     assert 'apple-mobile-web-app-capable' in html
-    assert "serviceWorker" in html
+    assert 'src="./app.js"' in html
     assert "serviceWorker.register" in app_script
     assert 'addEventListener("fetch"' in worker
 
