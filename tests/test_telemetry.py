@@ -760,3 +760,69 @@ def test_summarize_history_keeps_tcp_success_when_http_probe_is_down():
 
     assert metrics["discord-web"]["availability_pct"] == 0.0
     assert metrics["discord-web"]["tcp_connect_ms_p50"] == 18.0
+
+
+
+def test_http_probe_uses_retry_after_json_fallback_and_records_bucket_metadata():
+    target = HttpTarget(
+        "discord-api",
+        "Discord API",
+        "api",
+        "https://discord.com/api/v10/gateway",
+    )
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                429,
+                headers={
+                    "X-RateLimit-Limit": "10",
+                    "X-RateLimit-Remaining": "0",
+                    "X-RateLimit-Reset": "1796900000.125",
+                    "X-RateLimit-Reset-After": "64.57",
+                    "X-RateLimit-Bucket": "discord-api-bucket",
+                    "X-RateLimit-Scope": "global",
+                    "X-RateLimit-Global": "true",
+                },
+                json={"message": "rate limited", "retry_after": 4.25, "global": True},
+                request=request,
+            )
+        )
+    )
+
+    probe, _payload = _probe_http(client, target, fake_resolver)
+
+    assert probe["status"] == "degraded"
+    assert probe["http_classification"] == "rate_limited"
+    assert probe["retry_after_seconds"] == pytest.approx(4.25)
+    assert probe["rate_limit"] == {
+        "limit": "10",
+        "remaining": "0",
+        "reset_epoch": pytest.approx(1796900000.125),
+        "reset_after_seconds": pytest.approx(64.57),
+        "bucket": "discord-api-bucket",
+        "scope": "global",
+        "global": True,
+    }
+
+
+def test_http_probe_prefers_retry_after_header_over_json_body():
+    target = HttpTarget(
+        "discord-api",
+        "Discord API",
+        "api",
+        "https://discord.com/api/v10/gateway",
+    )
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                429,
+                headers={"Retry-After": "17"},
+                json={"message": "rate limited", "retry_after": 4.25, "global": False},
+                request=request,
+            )
+        )
+    )
+
+    probe, _payload = _probe_http(client, target, fake_resolver)
+
+    assert probe["retry_after_seconds"] == 17.0
