@@ -598,7 +598,7 @@ install_application() {
     if [[ -e "$gui_link" && ! -L "$gui_link" ]]; then
         die "Refusing to overwrite an existing non-symlink: $gui_link"
     fi
-    local cli_tmp="$command_path.tmp.$" gui_tmp="$gui_link.tmp.$"
+    local cli_tmp="$command_path.tmp.$$" gui_tmp="$gui_link.tmp.$$"
     rm -f "$cli_tmp" "$gui_tmp"
     ln -s "$cli_path" "$cli_tmp" && mv -f "$cli_tmp" "$command_path" \
         || die "Could not create CLI launcher symlink: $command_path"
