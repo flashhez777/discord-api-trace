@@ -216,3 +216,39 @@ def test_windows_installer_diagnoses_python_virtual_environment_creation():
     assert "did not create '$expectedPython'" in installer
     assert 'Controlled Folder Access' in installer
     assert 'new virtual-environment Python failed its startup check' in installer
+
+
+def test_windows_python_selection_smoke_tests_real_venv_launchers_before_install():
+    installer = Path('install.ps1').read_text(encoding='utf-8')
+
+    assert 'function Test-PythonVenvSupport' in installer
+    assert "'-m', 'venv', '--without-pip', $probePath" in installer
+    assert 'Scripts\\pythonw.exe' in installer
+    assert 'could not create a working Windows venv' in installer
+    assert 'Install the standard Python 3.12 distribution' in installer
+
+
+def test_posix_installers_keep_errors_visible_and_smoke_test_python_venvs():
+    installer = Path('install.sh').read_text(encoding='utf-8')
+
+    assert 'probe_python_venv()' in installer
+    assert 'No Python 3.11+ runtime passed the virtual-environment smoke test' in installer
+    assert 'venv --without-pip' in installer
+    assert 'run_logged()' in installer
+    assert 'trap on_exit EXIT' in installer
+    assert 'Press Enter to close this terminal' in installer
+    assert '--no-pause' in installer
+    assert 'venv --clear' in installer
+
+
+def test_ios_pwa_surfaces_startup_offline_and_service_worker_errors():
+    app = Path('discord_api_trace/web/app.js').read_text(encoding='utf-8')
+    html = Path('discord_api_trace/web/index.html').read_text(encoding='utf-8')
+
+    assert 'function setupRuntimeDiagnostics()' in app
+    assert "addEventListener('unhandledrejection'" in app
+    assert "addEventListener('offline'" in app
+    assert 'Offline cache unavailable' in app
+    assert 'reportRuntimeError("Dashboard startup failed", error)' in app
+    assert 'no Python installer or local agent is required' in app
+    assert 'no Python download or virtual environment is needed' in html

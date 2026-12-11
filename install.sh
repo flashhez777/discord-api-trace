@@ -18,12 +18,14 @@ cleanup_temp_root() {
         rm -rf "$TEMP_ROOT"
     fi
 }
-trap cleanup_temp_root EXIT
+# Exit and error handlers are installed after the logging helpers are defined.
 
 INSTALL_DIR="${DISCORD_API_TRACE_INSTALL_DIR:-${HOME:-}/.local/share/discord-api-trace}"
 BIN_DIR="${DISCORD_API_TRACE_BIN_DIR:-${HOME:-}/.local/bin}"
 NO_LAUNCH=0
+NO_PAUSE=0
 SELF_TEST=0
+ERROR_REPORTED=0
 
 log() {
     local message="$*"
@@ -35,6 +37,7 @@ log() {
 
 die() {
     local message="$*"
+    ERROR_REPORTED=1
     printf '[discord-api-trace] ERROR: %s\n' "$message" >&2
     if [[ -n "${LOG_PATH:-}" ]]; then
         printf '%s [ERROR] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$message" >> "$LOG_PATH" 2>/dev/null || LOG_PATH=""
@@ -50,6 +53,36 @@ init_installer_log() {
     : > "$LOG_PATH" 2>/dev/null || LOG_PATH=""
 }
 
+on_error() {
+    local status="$1" command_text="$2" line_number="$3"
+    if ((ERROR_REPORTED == 0)); then
+        ERROR_REPORTED=1
+        printf '[discord-api-trace] ERROR: command failed at line %s (exit %s): %s\n' "$line_number" "$status" "$command_text" >&2
+        if [[ -n "${LOG_PATH:-}" ]]; then
+            printf '%s [ERROR] line=%s exit=%s command=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$line_number" "$status" "$command_text" >> "$LOG_PATH" 2>/dev/null || LOG_PATH=""
+        fi
+    fi
+    return 0
+}
+
+on_exit() {
+    local status=$?
+    trap - EXIT ERR
+    cleanup_temp_root
+    if ((status != 0)); then
+        printf '\n[discord-api-trace] Installer failed (exit %s).\n' "$status" >&2
+        if [[ -n "${LOG_PATH:-}" ]]; then
+            printf '[discord-api-trace] Diagnostic log: %s\n' "$LOG_PATH" >&2
+        else
+            printf '[discord-api-trace] Could not create a persistent installer log.\n' >&2
+        fi
+        if ((NO_PAUSE == 0)) && [[ -t 0 && -t 1 && -r /dev/tty && -w /dev/tty ]]; then
+            read -r -p '[discord-api-trace] Press Enter to close this terminal...' _ </dev/tty || true
+            printf '\n' >/dev/tty 2>/dev/null || true
+        fi
+    fi
+    exit "$status"
+}
 usage() {
     cat <<'USAGE'
 Discord API Trace installer (Linux / macOS)
@@ -59,6 +92,7 @@ Usage:
 
 Options:
   --no-launch           Install without automatically opening the dashboard.
+  --no-pause            Do not wait for Enter if installation fails.
   --install-dir PATH    Installation directory (default: ~/.local/share/discord-api-trace).
   --bin-dir PATH        CLI symlink directory (default: ~/.local/bin).
   --self-test           Run local installer checks; no downloads or system changes.
@@ -103,6 +137,9 @@ run_self_tests() {
     [[ "$(absolute_path "/")" == "/" ]] || die "Filesystem root normalization self-test failed."
     [[ "$RELEASE_BASE" == "https://github.com/flashhez777/discord-api-trace/releases/latest/download" ]] \
         || die "Release URL self-test failed."
+    local python_command
+    python_command="$(find_python)" || die "Python venv smoke test failed."
+    log "Python virtual-environment smoke test passed using $python_command."
     rm -rf "$temp_dir"
     log "self-test passed (no downloads or system changes)."
 }
@@ -116,6 +153,10 @@ parse_arguments() {
                 ;;
             --self-test)
                 SELF_TEST=1
+                shift
+                ;;
+            --no-pause)
+                NO_PAUSE=1
                 shift
                 ;;
             --install-dir)
@@ -293,17 +334,67 @@ download_file() {
     [[ -s "$destination" ]] || die "The download from $url completed with an empty file."
 }
 
+probe_python_venv() {
+    local python_command="$1" probe_dir probe_python
+    probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/discord-api-trace-python-probe.XXXXXX")" || return 1
+    probe_python="$probe_dir/bin/python"
+    if "$python_command" -m venv --without-pip "$probe_dir" >> "${LOG_PATH:-/dev/null}" 2>&1 && [[ -x "$probe_python" ]] &&
+        "$probe_python" -c 'import sys; raise SystemExit(0 if sys.prefix != sys.base_prefix else 1)' >/dev/null 2>&1; then
+        rm -rf "$probe_dir"
+        return 0
+    fi
+    printf '[discord-api-trace] Python candidate failed the virtual-environment smoke test: %s\n' "$python_command" >&2
+    if [[ -n "${LOG_PATH:-}" ]]; then tail -n 12 "$LOG_PATH" >&2 || true; fi
+    rm -rf "$probe_dir"
+    return 1
+}
+
+run_logged() {
+    local description="$1"
+    shift
+    local -a pipeline_status
+    local command_status output_tail
+    log "$description"
+    if "$@" 2>&1 | tee -a "${LOG_PATH:-/dev/null}"; then
+        return 0
+    else
+        pipeline_status=("${PIPESTATUS[@]}")
+        command_status="${pipeline_status[0]:-1}"
+        output_tail=""
+        if [[ -n "${LOG_PATH:-}" ]]; then output_tail="$(tail -n 18 "$LOG_PATH" 2>/dev/null || true)"; fi
+        die "$description failed (exit code $command_status). Last output: ${output_tail:-unavailable}. Check the installer log: ${LOG_PATH:-unavailable}."
+    fi
+}
+
+run_optional_logged() {
+    local description="$1"
+    shift
+    local -a pipeline_status
+    local command_status
+    if "$@" 2>&1 | tee -a "${LOG_PATH:-/dev/null}"; then
+        log "$description completed."
+        return 0
+    else
+        pipeline_status=("${PIPESTATUS[@]}")
+        command_status="${pipeline_status[0]:-1}"
+        log "WARNING: $description failed (exit code $command_status); core monitoring remains available."
+        if [[ -n "${LOG_PATH:-}" ]]; then tail -n 12 "$LOG_PATH" >&2 || true; fi
+        return 1
+    fi
+}
 find_python() {
-    local candidate
+    local candidate resolved version
     for candidate in python3.12 python3.11 python3 python; do
-        if command -v "$candidate" >/dev/null 2>&1 && \
-            "$candidate" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' \
-                >/dev/null 2>&1; then
-            command -v "$candidate"
+        resolved="$(command -v "$candidate" 2>/dev/null || true)"
+        [[ -n "$resolved" ]] || continue
+        version="$("$resolved" -c 'import sys, venv, ensurepip; print("%d.%d.%d" % sys.version_info[:3]); raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null)" || continue
+        if probe_python_venv "$resolved"; then
+            printf '%s\n' "$resolved"
             return 0
         fi
+        printf '[discord-api-trace] Skipping Python %s at %s: venv smoke test failed.\n' "$version" "$resolved" >&2
     done
-    die "Python 3.11 or newer is required. Install Python and run this installer again."
+    die "No Python 3.11+ runtime passed the virtual-environment smoke test. Install a standard Python 3.12 or 3.11 distribution, then rerun the installer."
 }
 
 create_desktop_shortcut() {
@@ -566,28 +657,23 @@ install_application() {
 
     venv_dir="$INSTALL_DIR/.venv"
     log "Creating the isolated Python environment."
-    "$python_command" -m venv "$venv_dir" \
-        || die "Could not create the Python virtual environment."
-    "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade pip \
-        || die "Could not upgrade pip in the isolated Python environment."
-    "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade "$INSTALL_DIR" \
-        || die "Could not install the core Discord API Trace package. See the installer output and log."
-    if "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade "$INSTALL_DIR[quic]"; then
-        log "Optional QUIC / HTTP/3 support installed."
-    else
-        log "WARNING: optional QUIC / HTTP/3 dependencies could not be installed; the core monitor and dashboard remain available."
+    run_logged "Creating and bootstrapping the isolated Python environment at $venv_dir." "$python_command" -m venv --clear "$venv_dir"
+    [[ -x "$venv_dir/bin/python" ]] || die "Python returned success but did not create $venv_dir/bin/python. Check permissions, antivirus and free disk space."
+    run_logged "Verifying the new virtual environment." "$venv_dir/bin/python" -c 'import sys, venv, ensurepip; assert sys.prefix != sys.base_prefix; print("Virtual environment:", sys.executable)'
+    run_logged "Upgrading pip in the isolated environment." "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade pip
+    run_logged "Installing the core Discord API Trace package." "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade "$INSTALL_DIR"
+    if ! run_optional_logged "Optional QUIC / HTTP/3 dependency installation" "$venv_dir/bin/python" -m pip install --disable-pip-version-check --retries 5 --timeout 30 --upgrade "$INSTALL_DIR[quic]"; then
+        log "QUIC probes will be marked unavailable; the core monitor and dashboard are installed."
     fi
-    "$venv_dir/bin/python" -m pip check \
-        || die "The installed Python environment contains inconsistent package dependencies."
+    run_logged "Checking installed Python dependencies." "$venv_dir/bin/python" -m pip check
 
     cli_path="$venv_dir/bin/discord-api-trace"
     [[ -x "$cli_path" ]] || die "The CLI executable was not created by pip."
-    "$cli_path" --version >/dev/null || die "The installed CLI self-test failed."
+    run_logged "Verifying the installed CLI." "$cli_path" --version
 
     gui_path="$venv_dir/bin/discord-api-trace-gui"
     [[ -x "$gui_path" ]] || die "The cross-platform dashboard launcher was not created by pip."
-    "$venv_dir/bin/python" -c 'from pathlib import Path; import discord_api_trace.gui as gui; assert (Path(gui.__file__).parent / "web" / "index.html").is_file()' \
-        || die "The cross-platform web dashboard assets are missing from the installed package."
+    run_logged "Verifying packaged dashboard assets." "$venv_dir/bin/python" -c 'from pathlib import Path; import discord_api_trace.gui as gui; assert (Path(gui.__file__).parent / "web" / "index.html").is_file()'
 
     mkdir -p "$BIN_DIR"
     command_path="$BIN_DIR/discord-api-trace"
@@ -627,6 +713,12 @@ install_application() {
     fi
 }
 
+[[ -n "${HOME:-}" ]] || die "HOME is not set; run this installer as a regular user."
+init_installer_log
+trap 'on_error "$?" "$BASH_COMMAND" "${BASH_LINENO[0]:-$LINENO}"' ERR
+trap on_exit EXIT
+log "Installer log: ${LOG_PATH:-unavailable (log directory is not writable)}"
+
 parse_arguments "$@"
 
 if ((SELF_TEST)); then
@@ -634,7 +726,4 @@ if ((SELF_TEST)); then
     exit 0
 fi
 
-[[ -n "${HOME:-}" ]] || die "HOME is not set; run this installer as a regular user."
-init_installer_log
-log "Installer log: ${LOG_PATH:-unavailable (log directory is not writable)}"
 install_application

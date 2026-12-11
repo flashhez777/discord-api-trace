@@ -193,6 +193,35 @@ function Refresh-Path {
     $env:Path = $entries -join ";"
 }
 
+function Test-PythonVenvSupport {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$ArgumentList = @()
+    )
+    $probePath = Join-Path ([IO.Path]::GetTempPath()) ('discord-api-trace-python-probe-' + [Guid]::NewGuid().ToString('N'))
+    $probePython = Join-Path $probePath 'Scripts\python.exe'
+    $probePythonw = Join-Path $probePath 'Scripts\pythonw.exe'
+    $result = $null
+    $check = $null
+    try {
+        $arguments = @($ArgumentList) + @('-m', 'venv', '--without-pip', $probePath)
+        $result = Invoke-NativeProcess -FilePath $FilePath -ArgumentList $arguments -FailureMessage 'Python virtual-environment smoke test failed' -AllowFailure
+        if ($result.ExitCode -eq 0 -and (Test-Path -LiteralPath $probePython -PathType Leaf) -and (Test-Path -LiteralPath $probePythonw -PathType Leaf)) {
+            $check = Invoke-NativeProcess -FilePath $probePython -ArgumentList @('-c', "import sys; assert sys.prefix != sys.base_prefix; print(sys.version.split()[0])") -FailureMessage 'Python virtual-environment smoke test could not run' -AllowFailure
+            if ($check.ExitCode -eq 0) { return $true }
+        }
+        $details = @($result.Output | ForEach-Object { [string]$_ })
+        if ($null -ne $check) { $details += @($check.Output | ForEach-Object { [string]$_ }) }
+        $detailText = @($details | Select-Object -Last 10) -join ' | '
+        Write-Log -Level WARN -Message ("Rejected Python runtime '{0}' because it could not create a working Windows venv. Output: {1}" -f $FilePath, $detailText)
+        return $false
+    } catch {
+        Write-Log -Level WARN -Message ("Python venv smoke test failed for '{0}': {1}" -f $FilePath, $_.Exception.GetBaseException().Message)
+        return $false
+    } finally {
+        if (Test-Path -LiteralPath $probePath) { Remove-Item -LiteralPath $probePath -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
 function Find-Python {
     $candidates = @(
         # Prefer runtimes covered by the project's Windows CI matrix. The
@@ -220,11 +249,15 @@ function Find-Python {
 
         if ($probe.ExitCode -eq 0) {
             $version = [string]($probe.Output | Select-Object -Last 1)
-            return @{
-                Exe = $application.Source
-                Args = @($candidate.Args)
-                Version = $version
+            if (Test-PythonVenvSupport -FilePath $application.Source -ArgumentList @($candidate.Args)) {
+                Write-Log -Level INFO -Message ("Selected Python {0} from {1}; Windows venv launcher smoke test passed." -f $version, $application.Source)
+                return @{
+                    Exe = $application.Source
+                    Args = @($candidate.Args)
+                    Version = $version
+                }
             }
+            Write-Log -Level WARN -Message ("Python {0} at '{1}' was skipped because its Windows venv launcher could not be created." -f $version, $application.Source)
         }
 
         Write-Log -Level DEBUG -Message ("Rejected Python candidate {0}: {1}" -f $application.Source, (($probe.Output | ForEach-Object { [string]$_ }) -join " "))
@@ -240,7 +273,7 @@ function Ensure-Python {
     if (-not $python) {
         $winget = Get-Command "winget" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($null -eq $winget) {
-            throw "Python 3.11+ is required. Install it from https://www.python.org/downloads/ and rerun this installer."
+            throw "No installed Python 3.11+ runtime passed the Windows virtual-environment test. A Python runtime with missing or blocked venv launcher files was detected. Install the standard Python 3.12 distribution from https://www.python.org/downloads/ and rerun this installer. See installer log: $script:LogPath"
         }
 
         Write-Step "Installing Python 3.12 with winget ..."

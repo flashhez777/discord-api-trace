@@ -31,6 +31,8 @@
   function setNotice(kind, title, body) {
     const notice = $("mode-notice");
     notice.className = "notice " + (kind || "notice-info");
+    notice.setAttribute("role", kind === "error" ? "alert" : "status");
+    notice.setAttribute("aria-live", kind === "error" ? "assertive" : "polite");
     notice.replaceChildren();
     const mark = document.createElement("span");
     mark.className = "notice-mark";
@@ -44,6 +46,40 @@
     notice.append(mark, content);
   }
 
+  function reportRuntimeError(title, error) {
+    const message = error && error.message ? error.message : String(error || 'Unknown browser error');
+    console.error('Discord API Trace ' + title, error);
+    setNotice('error', title, message + ' Check the connection, then use Refresh to retry.');
+    if ($('overall-state')) $('overall-state').textContent = 'UNAVAILABLE';
+    if ($('overall-subtitle')) $('overall-subtitle').textContent = 'Dashboard runtime error';
+    if ($('agent-mode')) $('agent-mode').textContent = 'Dashboard error';
+    if ($('agent-pulse')) $('agent-pulse').className = 'pulse bad';
+    toast(title + ': ' + message);
+  }
+
+  function setupRuntimeDiagnostics() {
+    window.addEventListener('error', (event) => {
+      reportRuntimeError('Dashboard script error', event.error || event.message);
+    });
+    window.addEventListener('unhandledrejection', (event) => {
+      reportRuntimeError('Dashboard background task failed', event.reason);
+    });
+    window.addEventListener('offline', () => {
+      setNotice('warning', 'Device is offline', 'The app can remain open, but live Discord checks need an internet connection. Results will refresh when the device reconnects.');
+    });
+    window.addEventListener('online', () => {
+      setNotice('warning', 'Network connection restored', 'Refreshing browser-safe Discord checks.');
+      if (!state.running) refresh();
+    });
+    const appleMobile = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (appleMobile) {
+      $('diagnostic-mode-help').textContent = 'iPhone and iPad use browser-only mode. No Python installer or local agent is required; Safari provides HTTPS, DNS-over-HTTPS, CDN and Gateway WebSocket checks.';
+    }
+    if (!window.isSecureContext && location.hostname !== 'localhost') {
+      setNotice('error', 'Secure HTTPS connection required', 'Open this dashboard from its HTTPS website. iPhone/iPad Home Screen installation and service-worker caching require a secure context.');
+    }
+  }
   function navigate(view) {
     if (!pages[view]) return;
     state.currentView = view;
@@ -808,7 +844,12 @@
     });
     window.addEventListener("appinstalled", () => toast("Discord API Trace was installed."));
     if ("serviceWorker" in navigator && window.isSecureContext) {
-      navigator.serviceWorker.register("./sw.js").catch((error) => console.warn("PWA offline cache unavailable:", error));
+      navigator.serviceWorker.register("./sw.js").catch((error) => {
+        console.warn("PWA offline cache unavailable:", error);
+        setNotice("warning", "Offline cache unavailable", "The dashboard can still run while online, but this browser could not enable offline app caching. On iPhone/iPad, use the latest iOS Safari and open the HTTPS website.");
+      });
+    } else if (!window.isSecureContext) {
+      setNotice("warning", "Offline app installation unavailable", "Open the dashboard from HTTPS. A secure connection is required for Home Screen app caching.");
     }
   }
 
@@ -843,6 +884,7 @@
   }
 
   async function start() {
+    setupRuntimeDiagnostics();
     setupNavigation();
     setupEvents();
     setupInstallPrompt();
@@ -853,7 +895,6 @@
   }
 
   start().catch((error) => {
-    console.error("Discord API Trace dashboard startup failed", error);
-    setNotice("error", "Dashboard startup failed", error.message || String(error));
+    reportRuntimeError("Dashboard startup failed", error);
   });
 })();
