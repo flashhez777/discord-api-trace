@@ -88,9 +88,11 @@ discord-api-trace doctor --json
 # Diagnose TLS, proxy CONNECT, DNS and network timeout issues
 # See docs/NETWORKING_TROUBLESHOOTING.md
 
-# Deep network stack: ICMP, DNS UDP/TCP/DoT/DoH/DoQ, IPv4/IPv6 TCP/TLS, HTTP/1.1/2, WSS, STUN UDP and HTTP/3 QUIC
+# Deep network stack: ICMP, Happy Eyeballs, route trace, DNS UDP/TCP/DoT/DoH/DoQ/DoH3, IPv4/IPv6 TCP/TLS, HTTP/1.1/2/3, WSS and STUN
 discord-api-trace netdiag
 discord-api-trace netdiag --host gateway.discord.gg --samples 5 --json
+# Skip optional route tracing or DNS-over-HTTP/3
+# discord-api-trace netdiag --no-path --no-doh3
 
 # Install the optional QUIC/HTTP/3 implementation
 python -m pip install "discord-api-trace[quic]"
@@ -133,14 +135,15 @@ The dedicated \`netdiag\` command runs a bounded protocol matrix independently o
 | Layer | Measurements |
 |---|---|
 | DNS | OS resolver A/AAAA answers and latency; classic DNS over UDP and TCP; EDNS(0), DNSSEC DO/AD signals; AAAA and HTTPS/SVCB (types 64/65), including ECH-config presence |
-| Encrypted DNS | Cloudflare DNS-over-TLS (DoT), Cloudflare/Google DNS-over-HTTPS (DoH), and optional Quad9 DNS-over-QUIC (DoQ) |
+| Encrypted DNS | Cloudflare DNS-over-TLS (DoT), Cloudflare/Google DNS-over-HTTPS (DoH), optional Quad9 DNS-over-QUIC (DoQ), and DNS-over-HTTPS over HTTP/3 (DoH3) |
 | ICMP | Platform-native ICMP Echo RTT with bounded samples, packet loss and address failover; ICMP filtering is reported separately from TCP/HTTPS availability |
-| TCP | Direct TCP connect handshake RTT with separate IPv4 and IPv6 probes, repeated samples, loss and jitter, plus dual-stack address failover |
+| Route trace | Windows tracert (ICMP) or POSIX traceroute / tracepath (UDP where supported), per-hop RTT, responding-hop count and discovered path-MTU hints |
+| TCP | Direct TCP connect RTT with separate IPv4 and IPv6 probes, repeated samples, loss and jitter; Happy Eyeballs v2 races interleaved address families with a bounded 250 ms attempt delay |
 | UDP | DNS request/response RTT plus STUN Binding RTT, loss, jitter and NAT-mapped endpoint |
 | TLS | Separate TCP and TLS handshake timings, TLS version, cipher, ALPN, certificate expiry and SHA-256 fingerprint; system certificate and hostname verification remain enabled |
 | HTTPS | Independent HTTP/1.1 and HTTP/2 requests with negotiated protocol, response code, RTT and available TLS metadata |
 | WebSocket | Discord Gateway WSS upgrade timing, Hello wait and application Ping/Pong RTT; does not Identify or authenticate |
-| HTTP/3 / QUIC | Optional HTTP/3 over UDP/443 and DNS-over-QUIC (DoQ) to Quad9 9.9.9.9 over UDP/853 using aioquic; install with \`python -m pip install "discord-api-trace[quic]"\` |
+| HTTP/3 / QUIC | Optional HTTP/3 over UDP/443, DNS-over-QUIC (DoQ), and binary DNS-over-HTTPS over HTTP/3 (DoH3) using aioquic; install with `python -m pip install "discord-api-trace[quic]"` |
 
 Direct socket probes do not use HTTP proxy settings. HTTPS and DoH use HTTPX and honour its environment proxy and CA configuration. A blocked UDP path can make STUN/QUIC fail while HTTPS remains healthy; those are separate findings, not proof that the whole network is down. STUN reports the public mapped endpoint locally; diagnostic output is not uploaded. DNSSEC AD is the resolver's assertion and is not a local cryptographic DNSSEC validation result. ECH visibility reports only the DNS-advertised ECH config; it does not claim that ECH was negotiated by the TLS client.
 
