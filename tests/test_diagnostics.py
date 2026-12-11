@@ -211,3 +211,156 @@ def test_doq_query_uses_zero_dns_id_and_length_prefix():
     assert length == len(frame) - 2
     assert frame[2:4] == b"\x00\x00"
     assert frame[-15:-11] == struct.pack("!HH", 65, 1)
+
+
+
+def test_happy_eyeballs_v2_interleaves_ipv6_and_ipv4():
+    from discord_api_trace.network import _interleave_address_info
+
+    addresses = [
+        (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("2001:db8::1", 443, 0, 0)),
+        (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("2001:db8::2", 443, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("192.0.2.1", 443)),
+        (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("192.0.2.2", 443)),
+    ]
+
+    ordered = _interleave_address_info(addresses)
+
+    assert [item[0] for item in ordered] == [
+        socket.AF_INET6, socket.AF_INET, socket.AF_INET6, socket.AF_INET,
+    ]
+
+
+def test_happy_eyeballs_v2_falls_back_to_ipv4_when_ipv6_is_unreachable():
+    import threading
+
+    from discord_api_trace.network import probe_happy_eyeballs
+
+    try:
+        probe = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        probe.close()
+    except OSError:
+        pytest.skip("IPv6 sockets are unavailable on this runner")
+
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    accepted = threading.Event()
+
+    def accept_one():
+        try:
+            connection, _address = listener.accept()
+            connection.close()
+            accepted.set()
+        finally:
+            listener.close()
+
+    thread = threading.Thread(target=accept_one, daemon=True)
+    thread.start()
+    resolved = [
+        (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("::1", port, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", port)),
+    ]
+
+    result = probe_happy_eyeballs(
+        "discord.test", port=port, timeout=1.0,
+        resolver=lambda *_args, **_kwargs: resolved,
+    )
+
+    thread.join(timeout=2)
+    assert accepted.is_set()
+    assert result["status"] == "up"
+    assert result["family"] == "IPv4"
+    assert result["address"] == "127.0.0.1"
+    assert result["attempts"] == 2
+    assert result["rtt_ms"] >= 0
+
+
+def test_route_trace_parser_extracts_hop_rtt_and_timeout():
+    from discord_api_trace.network import _parse_route_output
+
+    hops, path_mtu = _parse_route_output(
+        "  1  192.0.2.1  1.25 ms\n"
+        "  2  * * *\n"
+        "  3  2001:db8::1  4.50 ms\n"
+        "Resume: pmtu 1420 hops 3\n",
+        max_hops=3,
+    )
+
+    assert hops[0]["address"] == "192.0.2.1"
+    assert hops[0]["avg_rtt_ms"] == 1.25
+    assert hops[1]["status"] == "timeout"
+    assert hops[2]["address"] == "2001:db8::1"
+    assert path_mtu == 1420
+
+
+def test_route_trace_uses_native_traceroute_without_a_shell():
+    from types import SimpleNamespace
+
+    from discord_api_trace.network import probe_route_trace
+
+    captured = {}
+
+    def runner(command, **kwargs):
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+        return SimpleNamespace(
+            stdout=" 1 192.0.2.1 1.10 ms\n 2 203.0.113.8 4.20 ms\n",
+            stderr="", returncode=0,
+        )
+
+    result = probe_route_trace(
+        "discord.com", timeout=0.5, max_hops=2, platform_name="linux",
+        which=lambda name: "/usr/bin/traceroute" if name == "traceroute" else None,
+        runner=runner,
+    )
+
+    assert result["status"] == "up"
+    assert result["transport"] == "udp_traceroute"
+    assert result["hop_count"] == 2
+    assert captured["command"][0] == "/usr/bin/traceroute"
+    assert captured["kwargs"]["shell"] is False
+    assert captured["kwargs"]["timeout"] > 0
+
+
+def test_dns_over_http3_reports_optional_quic_dependency_cleanly(monkeypatch):
+    import builtins
+
+    original_import = builtins.__import__
+
+    def without_aioquic(name, *args, **kwargs):
+        if name.startswith("aioquic"):
+            raise ImportError("aioquic deliberately hidden by test")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", without_aioquic)
+
+    result = diagnostics.probe_dns_over_http3("discord.com", timeout=0.5)
+
+    assert result["status"] == "unavailable"
+    assert result["transport"] == "dns_over_http3"
+    assert "discord-api-trace[quic]" in result["reason"]
+
+
+def test_network_diagnostics_includes_happy_eyeballs_route_trace_and_doh3(monkeypatch):
+    selected = []
+
+    def record_probe(name, protocol, _operation):
+        selected.append((name, protocol))
+        return {"name": name, "protocol": protocol, "status": "up"}
+
+    monkeypatch.setattr(diagnostics, "_safe_probe", record_probe)
+
+    report = diagnostics.run_network_diagnostics(
+        "discord.com", timeout=0.5, samples=1,
+        include_udp=False, include_doh=False, include_dot=False,
+        include_icmp=False, include_websocket=False,
+        include_http3=False, include_doq=False,
+    )
+
+    names = {name for name, _protocol in selected}
+    assert "TCP Happy Eyeballs v2" in names
+    assert "Route trace" in names
+    assert "DNS · Cloudflare DoH3" in names
+    assert report["summary"]["up"] == len(selected)
