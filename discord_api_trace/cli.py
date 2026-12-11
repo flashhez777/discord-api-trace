@@ -78,6 +78,7 @@ def _apply_windows_console_icon() -> None:
             ctypes.c_int, ctypes.c_int, wintypes.UINT,
         ]
         user32.LoadImageW.restype = wintypes.HANDLE
+        kernel32.GetConsoleWindow.restype = wintypes.HWND
         handle = user32.LoadImageW(None, str(icon_path), 1, 0, 0, 0x0010)
         window = kernel32.GetConsoleWindow()
         if handle and window:
