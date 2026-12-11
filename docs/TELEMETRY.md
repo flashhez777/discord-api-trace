@@ -18,7 +18,7 @@ The live sampler probes the public web, REST, developer docs, CDN, media and inv
 
 ## Probe sequence
 
-1. Resolve each target hostname through the operating-system DNS resolver and record returned A/AAAA addresses and resolver duration.
+1. Resolve each target hostname through the shared operating-system resolver using one AF_UNSPEC call for both A/AAAA families. Transient resolver errors (including Windows WSAHOST_NOT_FOUND 11001) receive up to five bounded attempts with 0.2/0.4/0.8/1.2-second backoff; per-family TCP diagnostics reuse the resulting addresses rather than issuing separate AF_INET and AF_INET6 lookups.
 2. Perform bounded HTTPS requests to Discord Web, developer docs, CDN, media proxy, invite edge and the official Statuspage summary. Each target has a body-size limit; JSON endpoints are rejected when their body is truncated or malformed.
 3. On first use, call the documented `GET /api/v10/gateway`, validate that the returned WSS URL uses the official `discord.gg` domain, and cache it in local state. Reuse it for routine samples.
 4. For the Gateway host, record direct TCP connect RTT separately. Open the cached Gateway WebSocket and time the WebSocket connect call separately from the wait for the JSON Hello event (opcode 10) and positive `d.heartbeat_interval`. Then issue one RFC 6455 Ping and wait up to three seconds for Pong. Report TCP connect RTT, connect-to-Hello duration, Hello wait and Ping/Pong RTT as distinct values, then close normally.
@@ -119,4 +119,4 @@ The command writes metrics to stdout so it can be redirected to a Prometheus tex
 - A successful Ping/Pong is an additional local RTT sample, not a regional or Discord-internal metric.
 - DNS answers depend on local resolver configuration. If an HTTP proxy is used, the actual connection may resolve the destination remotely; the DNS measurement is still labelled as the local OS resolver.
 - Certificate metadata is omitted when the HTTP transport does not expose the TLS socket.
-- The monitor does not access undocumented/private endpoints, authenticate as a user or bot, send intents, inspect client state or generate user-level traffic.
+- The monitor does not access undocumented/private endpoints, authenticate as a user or bot, send intents, inspect client state or generate user-level traffic. HTTPX clients and direct TLS/DoT/WebSocket diagnostics share the verified native OS trust context and optional application CA bundle; aioquic keeps certifi's public-root baseline and adds the configured CA file/directory without disabling verification.
