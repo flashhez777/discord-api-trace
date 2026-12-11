@@ -69,7 +69,7 @@ After authorization, the command verifies:
 - Whether that account starred [flashhez777/discord-api-trace](https://github.com/flashhez777/discord-api-trace).
 - Whether that account follows [flashhez777](https://github.com/flashhez777).
 
-If an action is missing, the CLI prints the corresponding GitHub page. Complete it manually, then run `discord-api-trace auth` again. GitHub does not allow an account to star its own repository or follow itself, so the repository-owner account is explicitly exempted from those two self-referential checks.
+If an action is missing, the CLI prints the corresponding GitHub page. Complete it manually, then run `discord-api-trace auth` again. GitHub does not allow an account to follow itself, so the maintainer account is exempt from that follow check. The repository-star check is still performed for the owner account.
 
 ## Privacy and security
 
