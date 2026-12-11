@@ -392,3 +392,12 @@ def test_windows_installer_stops_processes_from_legacy_and_external_venvs():
     assert "Stop both the legacy in-project venv and the new LocalAppData runtime." in installer
     assert "$scriptsDirectories += (Join-Path $script:VenvPath \"Scripts\")" in installer
     assert "foreach ($scriptsRoot in $scriptsRoots)" in installer
+
+
+def test_windows_installer_logger_accepts_empty_native_output_lines():
+    installer = Path("install.ps1").read_text(encoding="utf-8")
+
+    assert "[AllowEmptyString()]" in installer
+    assert "[AllowNull()]" in installer
+    assert 'Write-Log -Level INFO -Message ""' in installer
+    assert "empty message self-test" in installer
