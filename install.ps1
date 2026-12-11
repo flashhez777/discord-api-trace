@@ -4,7 +4,8 @@ param(
     [string]$InstallDir = (Join-Path $env:USERPROFILE "discord-api-trace"),
     [string]$Version = $env:DISCORD_API_TRACE_TAG,
     [string]$LogPath,
-    [switch]$SelfTest
+    [switch]$SelfTest,
+    [switch]$NoLaunch
 )
 
 Set-StrictMode -Version Latest
@@ -401,6 +402,51 @@ function Invoke-InstallerSelfTests {
     Write-Ok "Installer self-tests passed."
 }
 
+function Start-MonitorWindow {
+    if ($NoLaunch) {
+        Write-Log -Level INFO -Message "Skipping the automatic PowerShell monitor window because -NoLaunch was requested"
+        return
+    }
+
+    $startScript = Join-Path $script:InstallDir "discord-api-trace-watch.ps1"
+    @'
+$ErrorActionPreference = 'Continue'
+Set-Location -LiteralPath $PSScriptRoot
+Write-Host 'Discord API Trace · live monitor' -ForegroundColor Cyan
+Write-Host 'Press Ctrl+C to stop the live watch. This PowerShell window will remain open.' -ForegroundColor DarkGray
+& (Join-Path $PSScriptRoot 'discord-api-trace.cmd') watch
+if ($LASTEXITCODE -ne 0) {
+    Write-Warning "Discord API Trace exited with code $LASTEXITCODE."
+}
+'@ | Set-Content -LiteralPath $startScript -Encoding UTF8
+
+    $shell = Get-Command "pwsh.exe" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $shell) {
+        $shell = Get-Command "powershell.exe" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    }
+    if ($null -eq $shell) {
+        Write-Log -Level WARN -Message "Could not locate PowerShell to open the live monitor window"
+        Write-Warning "The monitor is installed. Open PowerShell and run 'discord-api-trace watch'."
+        return
+    }
+
+    try {
+        $arguments = @(
+            "-NoLogo",
+            "-NoExit",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            ('"{0}"' -f $startScript)
+        )
+        Start-Process -FilePath $shell.Source -ArgumentList $arguments -WorkingDirectory $script:InstallDir -ErrorAction Stop | Out-Null
+        Write-Ok "Opened a new PowerShell window running discord-api-trace watch"
+    } catch {
+        Write-Log -Level WARN -Message ("Could not open the live monitor window: " + $_.Exception.GetBaseException().Message)
+        Write-Warning "The monitor is installed. Open PowerShell and run 'discord-api-trace watch'."
+    }
+}
+
 function Install-DiscordApiTrace {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $ProgressPreference = "SilentlyContinue"
@@ -519,6 +565,7 @@ exit /b %ERRORLEVEL%
         Write-Host "  State: $env:LOCALAPPDATA\discord-api-trace\state.json" -ForegroundColor DarkGray
         Write-Host "  Log:   $script:LogPath" -ForegroundColor DarkGray
         Write-Log -Level INFO -Message "Installation completed successfully"
+        Start-MonitorWindow
     } finally {
         if ($script:TempRoot -and (Test-Path -LiteralPath $script:TempRoot)) {
             Remove-Item -LiteralPath $script:TempRoot -Recurse -Force -ErrorAction SilentlyContinue
