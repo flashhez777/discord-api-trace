@@ -1240,3 +1240,64 @@ def test_proxy_summary_distinguishes_http_environment_from_system_websocket_prox
 
     assert result["https"] == {"enabled": False, "source": "direct", "scheme": None}
     assert result["websocket"] == {"enabled": True, "source": "system", "scheme": "http"}
+
+
+
+def test_discord_web_probe_retries_one_transient_response_read_timeout(monkeypatch):
+    calls = 0
+    target = next(item for item in telemetry.HTTP_TARGETS if item.id == "discord-web")
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.ReadTimeout("simulated stalled response", request=request)
+        return httpx.Response(200, text="ok", request=request)
+
+    monkeypatch.setattr(telemetry.time, "sleep", lambda _seconds: None)
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    probe, _payload = _probe_http(client, target, fake_resolver)
+
+    assert calls == 2
+    assert probe["status"] == "up"
+    assert probe["request_attempts"] == 2
+    assert probe["total_elapsed_ms"] >= probe["latency_ms"]
+
+
+def test_gateway_connection_retries_one_transient_tls_handshake_timeout(monkeypatch):
+    calls = 0
+    monkeypatch.setattr(telemetry.time, "sleep", lambda _seconds: None)
+
+    def flaky_connect(_uri, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise TimeoutError("_ssl.c:1149: The handshake operation timed out")
+        return FakeGateway()
+
+    result = telemetry._probe_gateway(
+        "wss://gateway.discord.gg/",
+        fake_resolver,
+        flaky_connect,
+    )
+
+    assert calls == 2
+    assert result["status"] == "up"
+    assert result["hello_received"] is True
+    assert result["connect_attempts"] == 2
+
+
+def test_gateway_tls_proxy_timeout_diagnostic_uses_wss_proxy_without_leaking_secrets(monkeypatch):
+    monkeypatch.setattr(telemetry, "getproxies", lambda: {})
+    monkeypatch.setenv("WSS_PROXY", "https://proxy-user:proxy-secret@proxy.example:443")
+
+    message = telemetry._transport_error_message(
+        TimeoutError("_ssl.c:1149: The handshake operation timed out"),
+        transport="websocket",
+    )
+
+    assert "WSS_PROXY" in message
+    assert "http://" in message
+    assert "proxy-user" not in message
+    assert "proxy-secret" not in message
+    assert "proxy.example" not in message

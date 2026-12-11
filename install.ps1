@@ -244,7 +244,9 @@ function Find-Python {
         [string]$ExcludeVersion
     )
     $candidates = @(
+        @{ Exe = "py"; Args = @("-V:3.12") },
         @{ Exe = "py"; Args = @("-3.12") },
+        @{ Exe = "py"; Args = @("-V:3.11") },
         @{ Exe = "py"; Args = @("-3.11") },
         @{ Exe = "python3.12"; Args = @() },
         @{ Exe = "python3.11"; Args = @()}
@@ -277,16 +279,12 @@ function Find-Python {
                 Write-Log -Level DEBUG -Message ("Skipping Python {0} because recovery excludes that runtime." -f $version)
                 continue
             }
-            if (Test-PythonVenvSupport -FilePath $application.Source -ArgumentList @($candidate.Args)) {
-                Write-Log -Level INFO -Message ("Selected Python {0} from {1}; Windows venv launcher smoke test passed." -f $version, $application.Source)
-                return @{
-                    Exe = $application.Source
-                    Args = @($candidate.Args)
-                    Version = $version
-                }
+            Write-Log -Level INFO -Message ("Selected Python {0} from {1}; virtual-environment validation is deferred to the installation filesystem." -f $version, $application.Source)
+            return @{
+                Exe = $application.Source
+                Args = @($candidate.Args)
+                Version = $version
             }
-            Write-Log -Level WARN -Message ("Python {0} at '{1}' was skipped because its Windows venv launcher or pip bootstrap could not be created." -f $version, $application.Source)
-            Write-Warning ("Python {0} was detected, but its test virtual environment could not be created. The installer will try another Python runtime." -f $version)
         }
 
         Write-Log -Level DEBUG -Message ("Rejected Python candidate {0}: {1}" -f $application.Source, (($probe.Output | ForEach-Object { [string]$_ }) -join " "))
@@ -300,26 +298,61 @@ function Ensure-Python {
     $python = Find-Python
 
     if (-not $python) {
-        $winget = Get-Command "winget" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($null -eq $winget) {
-            throw "No installed Python 3.11+ runtime passed the Windows virtual-environment test. A Python runtime with missing or blocked venv launcher files was detected. Install the standard Python 3.12 distribution from https://www.python.org/downloads/ and rerun this installer. See installer log: $script:LogPath"
+        Write-Step "No usable Python runtime was found; trying the Python install manager and WinGet for Python 3.12 ..."
+        if (Install-PythonRuntime -PythonVersion "3.12") {
+            Refresh-Path
+            $python = Find-Python
         }
-
-        Write-Step "Installing Python 3.12 with winget ..."
-        Invoke-LoggedCommand -FilePath $winget.Source -ArgumentList @("install", "--exact", "--id", "Python.Python.3.12", "--silent", "--accept-package-agreements", "--accept-source-agreements") -FailureMessage "winget could not install Python. Install Python 3.11+ and rerun this installer"
-
-        Refresh-Path
-        $python = Find-Python
     }
 
     if (-not $python) {
-        throw "Python 3.11+ was not found after installation. Restart PowerShell and rerun this installer."
+        throw "No usable Python 3.11+ runtime was found. The installer tried the Python install manager and WinGet for Python 3.12. Install the standard Python 3.12 distribution from https://www.python.org/downloads/ (or run 'py install 3.12' with the Python install manager), then rerun this installer. Virtual-environment creation will be tested on the actual installation filesystem. See installer log: $script:LogPath"
     }
 
     Write-Ok "Python $($python.Version) found"
     Write-Log -Level INFO -Message ("Python executable: {0}" -f $python.Exe)
     Write-Log -Level INFO -Message ("Python launcher arguments: {0}" -f (@($python.Args) -join ' '))
     return $python
+}
+
+function Install-PythonRuntime {
+    param([string]$PythonVersion = "3.12")
+
+    # Python install manager 26.x provides "py install" / "pymanager install".
+    # Feature-detect its subcommand before invoking it so the legacy py.exe
+    # launcher isn't mistaken for a package manager.
+    $manager = Get-Command "pymanager" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $manager) {
+        $manager = Get-Command "py" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    }
+
+    if ($null -ne $manager) {
+        $help = Invoke-NativeProcess -FilePath $manager.Source -ArgumentList @("help", "install") -FailureMessage "Python install-manager capability check failed" -AllowFailure
+        if ($help.ExitCode -eq 0) {
+            Write-Step ("Installing Python {0} with the Python install manager ..." -f $PythonVersion)
+            $install = Invoke-NativeProcess -FilePath $manager.Source -ArgumentList @("install", $PythonVersion) -FailureMessage "Python install manager could not install the requested runtime" -AllowFailure -ShowOutput
+            if ($install.ExitCode -eq 0) {
+                Refresh-Path
+                return $true
+            }
+            Write-Log -Level WARN -Message ("Python install manager failed to install {0} (exit {1})." -f $PythonVersion, $install.ExitCode)
+        }
+    }
+
+    $winget = Get-Command "winget" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $winget) {
+        Write-Step ("Installing Python {0} with WinGet ..." -f $PythonVersion)
+        $packageId = if ($PythonVersion -eq "3.12") { "Python.Python.3.12" } else { "Python.Python.$PythonVersion" }
+        $install = Invoke-NativeProcess -FilePath $winget.Source -ArgumentList @("install", "--exact", "--id", $packageId, "--silent", "--accept-package-agreements", "--accept-source-agreements") -FailureMessage "WinGet could not install the requested Python runtime" -AllowFailure -ShowOutput
+        if ($install.ExitCode -eq 0) {
+            Refresh-Path
+            return $true
+        }
+        Write-Log -Level WARN -Message ("WinGet failed to install {0} (exit {1})." -f $PythonVersion, $install.ExitCode)
+    }
+
+    Write-Log -Level WARN -Message ("No available installer could provision Python {0}; tried Python install manager and WinGet." -f $PythonVersion)
+    return $false
 }
 
 function New-PythonVirtualEnvironment {
@@ -405,10 +438,8 @@ function New-PythonVirtualEnvironment {
             $fallback = Find-Python -SupportedOnly -ExcludeVersion $excludeVersion
 
             if ($null -eq $fallback -and $excludeVersion -ne "3.12") {
-                $winget = Get-Command "winget" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-                if ($null -ne $winget) {
-                    Write-Step "Installing supported Python 3.12 as a recovery runtime ..."
-                    Invoke-LoggedCommand -FilePath $winget.Source -ArgumentList @("install", "--exact", "--id", "Python.Python.3.12", "--silent", "--accept-package-agreements", "--accept-source-agreements") -FailureMessage "Could not install supported Python 3.12 after the selected runtime failed at the installation path"
+                Write-Step "No alternate installed runtime passed the destination-filesystem test; trying Python 3.12 recovery ..."
+                if (Install-PythonRuntime -PythonVersion "3.12") {
                     Refresh-Path
                     $fallback = Find-Python -SupportedOnly -ExcludeVersion $excludeVersion
                 }

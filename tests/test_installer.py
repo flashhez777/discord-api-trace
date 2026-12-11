@@ -305,3 +305,18 @@ def test_windows_installer_smoke_tests_destination_filesystem_and_falls_back_to_
     assert "Python.Python.3.12" in installer
     assert "Removing incomplete virtual environment" in installer
     assert "Could not create a working venv in the installation directory" in installer
+
+
+
+def test_windows_python_selection_defers_venv_validation_until_install_filesystem():
+    installer = Path("install.ps1").read_text(encoding="utf-8")
+    start = installer.index("function Find-Python")
+    end = installer.index("function Ensure-Python", start)
+    selection = installer[start:end]
+
+    assert "Test-PythonVenvSupport" not in selection
+    assert "virtual-environment validation is deferred to the installation filesystem" in selection
+    assert "function Install-PythonRuntime" in installer
+    assert 'ArgumentList @("help", "install")' in installer
+    assert 'ArgumentList @("install", $PythonVersion)' in installer
+    assert 'py install 3.12' in installer

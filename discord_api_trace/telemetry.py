@@ -53,6 +53,7 @@ class HttpTarget:
     write_timeout: float = 10.0
     pool_timeout: float = 10.0
     connect_retries: int = 1
+    read_retries: int = 0
 
     def __post_init__(self) -> None:
         if self.max_body_bytes < 1:
@@ -63,10 +64,12 @@ class HttpTarget:
                 raise ValueError(f"{name} must be a finite positive number")
         if self.connect_retries < 0:
             raise ValueError("connect_retries must be non-negative")
+        if self.read_retries < 0:
+            raise ValueError("read_retries must be non-negative")
 
 
 HTTP_TARGETS = (
-    HttpTarget("discord-web", "Discord Web", "web", "https://discord.com/"),
+    HttpTarget("discord-web", "Discord Web", "web", "https://discord.com/", read_retries=1),
     HttpTarget(
         "discord-api",
         "Discord REST API / Get Gateway",
@@ -344,9 +347,22 @@ def _uses_tls_https_proxy() -> bool:
     return bool(proxy and urlsplit(str(proxy)).scheme.casefold() == "https")
 
 
-def _transport_error_message(exc: BaseException) -> str:
+def _uses_tls_websocket_proxy() -> bool:
+    """Return whether websockets will use an HTTPS-scheme proxy for WSS."""
+    for name in ("WSS_PROXY", "wss_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        value = os.environ.get(name)
+        if value and urlsplit(value).scheme.casefold() == "https":
+            return True
+    proxies = getproxies()
+    proxy = proxies.get("wss") or proxies.get("https") or proxies.get("all")
+    return bool(proxy and urlsplit(str(proxy)).scheme.casefold() == "https")
+
+
+def _transport_error_message(exc: BaseException, *, transport: str = "https") -> str:
     """Return actionable network diagnostics without exposing proxy credentials."""
-    https_proxy = _uses_tls_https_proxy()
+    websocket_transport = transport == "websocket"
+    https_proxy = _uses_tls_websocket_proxy() if websocket_transport else _uses_tls_https_proxy()
+    proxy_name = "WSS_PROXY" if websocket_transport else "HTTPS_PROXY"
     lowered = str(exc).casefold()
     if (
         "certificate_verify_failed" in lowered
@@ -374,10 +390,9 @@ def _transport_error_message(exc: BaseException) -> str:
     if handshake_timeout:
         if https_proxy:
             return (
-                "The TLS handshake timed out. HTTPS_PROXY uses an HTTPS-scheme proxy; "
-                "if that proxy listener only supports plain HTTP CONNECT, configure the "
-                "proxy URL with an http:// scheme. The destination remains HTTPS and "
-                "certificate-verified."
+                f"The TLS handshake timed out. {proxy_name} uses an HTTPS-scheme proxy; "
+                f"if that proxy listener only supports plain HTTP CONNECT, configure {proxy_name} "
+                "with an http:// proxy URL. The destination remains HTTPS/WSS and certificate-verified."
             )
         return (
             "The TLS handshake timed out before response headers arrived. Check proxy/VPN "
@@ -385,17 +400,16 @@ def _transport_error_message(exc: BaseException) -> str:
             "the trusted CA chain. Keep certificate verification enabled."
         )
     if isinstance(exc, httpx.ProxyError):
-        message = "The configured proxy failed while negotiating the HTTPS tunnel/TLS connection."
+        message = f"The configured proxy for {proxy_name} failed while negotiating the HTTPS/WSS tunnel or TLS connection."
         if https_proxy:
             message += (
-                " HTTPX documents this timeout when HTTPS_PROXY points to an HTTPS-scheme "
-                "proxy that does not accept TLS on its proxy listener. For a conventional "
-                "HTTP CONNECT proxy, set HTTPS_PROXY to an http:// proxy URL; the destination "
-                "connection remains HTTPS and certificate-verified."
+                f" {proxy_name} uses an HTTPS-scheme proxy; for a conventional HTTP CONNECT "
+                f"proxy, set {proxy_name} to an http:// proxy URL. Destination TLS remains "
+                "certificate-verified."
             )
         else:
             message += (
-                " Check HTTPS_PROXY/ALL_PROXY, whether the proxy supports HTTP CONNECT, "
+                f" Check {proxy_name}/ALL_PROXY, whether the proxy supports HTTP CONNECT, "
                 "and whether its certificate chain is trusted."
             )
         return message
@@ -411,7 +425,12 @@ def _transport_error_message(exc: BaseException) -> str:
             "routing, DNS, firewall inspection, IPv4/IPv6 reachability, and the remote edge."
         )
     if isinstance(exc, httpx.ReadTimeout):
-        return "The server or proxy did not deliver response data before the read timeout."
+        return (
+            "The server or configured proxy did not deliver response data before the read-idle "
+            "timeout expired. Repeated failures indicate a stalled or lossy route; check "
+            "HTTPS_PROXY/ALL_PROXY, VPN routing and packet loss. A read timeout alone does not "
+            "establish a Discord-wide outage."
+        )
     if isinstance(exc, httpx.PoolTimeout):
         return "The HTTP connection pool was saturated; reduce probe concurrency or increase pool capacity."
     if isinstance(exc, httpx.ConnectError):
@@ -482,7 +501,7 @@ def create_http_client() -> httpx.Client:
     )
 
 
-def _probe_http(
+def _probe_http_once(
     client: httpx.Client,
     target: HttpTarget,
     resolver: Callable[[str], tuple[list[str], float, str | None]],
@@ -759,6 +778,31 @@ def _probe_http(
         return probe, None
 
 
+def _probe_http(
+    client: httpx.Client,
+    target: HttpTarget,
+    resolver: Callable[[str], tuple[list[str], float, str | None]],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Retry a safe GET once when response reading times out, without reusing partial bytes."""
+    started = time.perf_counter()
+    attempts = 0
+    while True:
+        attempts += 1
+        probe, payload = _probe_http_once(client, target, resolver)
+        probe["request_attempts"] = attempts
+        probe["total_elapsed_ms"] = round((time.perf_counter() - started) * 1000, 2)
+        retryable_read_failure = probe.get("error_type") in {"ReadTimeout", "ReadError"}
+        if not retryable_read_failure or attempts > target.read_retries:
+            return probe, payload
+        logger.info(
+            "Retrying %s after a transient response-read failure (%d/%d)",
+            target.id,
+            attempts,
+            target.read_retries,
+        )
+        time.sleep(min(0.25 * attempts, 1.0))
+
+
 def _compact_status_record(record: dict[str, Any]) -> dict[str, Any]:
     raw_updates = record.get("incident_updates") or []
     recent_updates = []
@@ -965,6 +1009,7 @@ def _probe_gateway(
     tcp_connect = empty_tcp
     connect_ms: float | None = None
     hello_wait_ms: float | None = None
+    connect_attempts = 0
     try:
         uri = _gateway_uri(gateway_url)
         host = urlsplit(uri).hostname or ""
@@ -986,13 +1031,36 @@ def _probe_gateway(
 
         connect_started = time.perf_counter()
         try:
-            connection = websocket_connect(
-                uri,
-                open_timeout=10,
-                close_timeout=2,
-                max_size=1_048_576,
-                compression=None,
-            )
+            for attempt in range(2):
+                connect_attempts = attempt + 1
+                try:
+                    connection = websocket_connect(
+                        uri,
+                        open_timeout=12,
+                        close_timeout=2,
+                        max_size=1_048_576,
+                        compression=None,
+                    )
+                    break
+                except Exception as exc:
+                    # Retry only transient socket / TLS-handshake timeouts. Never
+                    # retry certificate validation failures or protocol rejections.
+                    timed_out_ssl = isinstance(exc, ssl.SSLError) and "timed out" in str(exc).casefold()
+                    retryable_socket_error = (
+                        not isinstance(exc, ssl.SSLError)
+                        and isinstance(
+                            exc,
+                            (TimeoutError, socket.timeout, ConnectionError, OSError, httpx.ConnectError, httpx.ProxyError),
+                        )
+                    )
+                    if attempt >= 1 or not (timed_out_ssl or retryable_socket_error):
+                        raise
+                    logger.info(
+                        "Retrying Gateway WebSocket connection after transient setup failure (%d/2): %s",
+                        connect_attempts,
+                        _transport_error_message(exc, transport="websocket"),
+                    )
+                    time.sleep(0.5)
         finally:
             connect_ms = round((time.perf_counter() - connect_started) * 1000, 2)
 
@@ -1036,6 +1104,7 @@ def _probe_gateway(
             "host": host,
             "latency_ms": hello_latency_ms,
             "connect_ms": connect_ms,
+            "connect_attempts": connect_attempts,
             "hello_wait_ms": hello_wait_ms,
             "probe_duration_ms": probe_duration_ms,
             "tcp_connect": tcp_connect,
@@ -1057,7 +1126,7 @@ def _probe_gateway(
     except Exception as exc:
         probe_duration_ms = round((time.perf_counter() - probe_started) * 1000, 2)
         message = (
-            _transport_error_message(exc)
+            _transport_error_message(exc, transport="websocket")
             if isinstance(exc, (httpx.HTTPError, OSError, ssl.SSLError))
             else f"{type(exc).__name__}: {str(exc)[:300]}"
         )
@@ -1076,6 +1145,7 @@ def _probe_gateway(
             "host": host,
             "latency_ms": hello_latency_ms,
             "connect_ms": connect_ms,
+            "connect_attempts": connect_attempts,
             "hello_wait_ms": hello_wait_ms,
             "probe_duration_ms": probe_duration_ms,
             "tcp_connect": tcp_connect,
