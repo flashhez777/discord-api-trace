@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111318">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Cross-platform Discord service health, WebSocket, DNS and network diagnostics.">
+  <meta name="application-name" content="Discord API Trace">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Discord API Trace">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icons/icon.svg">
+  <link rel="stylesheet" href="./styles.css">
+  <title>Discord API Trace</title>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="./" aria-label="Discord API Trace home">
+        <img src="./icons/icon.svg" alt="" width="42" height="42">
+        <span><strong>Discord API Trace</strong><small>NETWORK INTELLIGENCE</small></span>
+      </a>
+      <nav class="side-nav" aria-label="Main navigation">
+        <button class="nav-item active" data-view="dashboard"><span class="nav-icon">◫</span> Overview</button>
+        <button class="nav-item" data-view="diagnostics"><span class="nav-icon">⌁</span> Network diagnostics</button>
+        <button class="nav-item" data-view="events"><span class="nav-icon">◷</span> Incidents & events</button>
+        <button class="nav-item" data-view="settings"><span class="nav-icon">⚙</span> Settings</button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="agent-indicator"><span class="pulse" id="agent-pulse"></span><span id="agent-mode">Detecting local agent</span></div>
+        <p>Browser-first · cross-platform</p>
+        <p class="version" id="version-text">Version 0.9.2</p>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <div class="eyebrow" id="page-eyebrow">LIVE SERVICE MONITOR</div>
+          <h1 id="page-title">Overview</h1>
+          <p class="page-description" id="page-description">Discord service availability and edge connectivity.</p>
+        </div>
+        <div class="top-actions">
+          <span class="last-updated" id="last-updated">Waiting for first sample</span>
+          <button class="button button-secondary" id="install-button" hidden>Install app</button>
+          <button class="button button-primary" id="refresh-button"><span class="button-symbol">↻</span> Refresh</button>
+        </div>
+      </header>
+
+      <div class="notice notice-info" id="mode-notice" role="status">
+        <span class="notice-mark">i</span>
+        <div><strong>Checking available capabilities</strong><p>Connecting to the local diagnostics agent. A browser-only mode is available on iPhone and iPad.</p></div>
+      </div>
+
+      <section class="view active" id="view-dashboard" aria-labelledby="page-title">
+        <div class="metric-grid">
+          <article class="metric-card metric-primary">
+            <div class="metric-heading"><span class="metric-icon">◎</span><span>Discord services</span></div>
+            <strong id="overall-state">CONNECTING</strong>
+            <small id="overall-subtitle">Checking public service edges</small>
+          </article>
+          <article class="metric-card">
+            <div class="metric-heading"><span class="metric-icon">◉</span><span>Official status</span></div>
+            <strong id="status-state">Checking</strong>
+            <small id="status-subtitle">Discord Statuspage</small>
+          </article>
+          <article class="metric-card">
+            <div class="metric-heading"><span class="metric-icon">⌁</span><span>Active incidents</span></div>
+            <strong id="incident-count">—</strong>
+            <small id="incident-subtitle">Current published incidents</small>
+          </article>
+          <article class="metric-card">
+            <div class="metric-heading"><span class="metric-icon">◷</span><span>Last sample</span></div>
+            <strong class="metric-time" id="sample-time">—</strong>
+            <small id="sample-source">Local network vantage</small>
+          </article>
+        </div>
+
+        <div class="section-heading">
+          <div><span class="eyebrow">PUBLIC EDGE HEALTH</span><h2>Service connectivity</h2></div>
+          <span class="section-caption" id="service-caption">Waiting for measurements</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Service</th><th>State</th><th>HTTP</th><th>Response RTT</th><th>TCP RTT</th><th>WebSocket RTT</th><th>DNS</th><th>TLS</th></tr></thead>
+            <tbody id="service-rows"><tr><td colspan="8" class="empty-state">Collecting first service sample…</td></tr></tbody>
+          </table>
+        </div>
+
+        <div class="lower-grid">
+          <article class="panel">
+            <div class="panel-heading"><div><span class="eyebrow">DISCORD STATUSPAGE</span><h2>Published service health</h2></div><span class="live-dot"></span></div>
+            <div id="status-details" class="status-details"><p class="muted">Waiting for the official status summary.</p></div>
+          </article>
+          <article class="panel">
+            <div class="panel-heading"><div><span class="eyebrow">NETWORK VANTAGE</span><h2>Active measurement mode</h2></div></div>
+            <div class="mode-summary" id="mode-summary"><strong>Detecting local agent…</strong><p>Browser checks and operating-system diagnostics are separated so unavailable APIs are never reported as network failures.</p></div>
+            <button class="text-button" data-navigate="diagnostics">Open network diagnostics <span>→</span></button>
+          </article>
+        </div>
+      </section>
+
+      <section class="view" id="view-diagnostics" aria-labelledby="page-title">
+        <div class="panel diagnostics-controls">
+          <div class="control-grid">
+            <label>Target host<input id="target-host" type="text" value="discord.com" spellcheck="false" autocomplete="off"></label>
+            <label>Per-probe timeout<select id="target-timeout"><option value="2">2 seconds</option><option value="3" selected>3 seconds</option><option value="5">5 seconds</option><option value="10">10 seconds</option></select></label>
+            <label>TCP/STUN samples<select id="target-samples"><option>1</option><option>2</option><option selected>3</option><option>5</option><option>10</option></select></label>
+            <button class="button button-primary run-button" id="run-diagnostics">Run full network test <span>→</span></button>
+          </div>
+          <p class="muted control-help" id="diagnostic-mode-help">Full OS-level checks are used when the local agent is running. Browser mode tests only protocols exposed by the browser.</p>
+        </div>
+        <div class="diagnostic-summary" id="diagnostic-summary">
+          <div><strong id="diag-up">—</strong><span>Operational</span></div>
+          <div><strong id="diag-degraded">—</strong><span>Degraded</span></div>
+          <div><strong id="diag-down">—</strong><span>Failed</span></div>
+          <div><strong id="diag-unavailable">—</strong><span>Unavailable</span></div>
+        </div>
+        <div class="section-heading">
+          <div><span class="eyebrow">TRANSPORT MATRIX</span><h2>Probe results</h2></div>
+          <button class="text-button" id="copy-diagnostics">Copy JSON report</button>
+        </div>
+        <div class="table-wrap">
+          <table class="diagnostic-table">
+            <thead><tr><th>Probe</th><th>Protocol</th><th>Status</th><th>RTT / details</th></tr></thead>
+            <tbody id="diagnostic-rows"><tr><td colspan="4" class="empty-state">Run a network test to populate this table.</td></tr></tbody>
+          </table>
+        </div>
+        <article class="panel protocol-note">
+          <strong>Browser sandbox boundary</strong>
+          <p>Web apps can measure HTTPS, DNS-over-HTTPS, CDN asset loading and WebSocket behaviour. They cannot open arbitrary raw TCP/UDP sockets, send ICMP, inspect the system route table or read peer certificates. Install the desktop agent on Windows, macOS or Linux to unlock the complete diagnostics matrix.</p>
+        </article>
+      </section>
+
+      <section class="view" id="view-events" aria-labelledby="page-title">
+        <div class="section-heading">
+          <div><span class="eyebrow">SERVICE HISTORY</span><h2>Incidents, maintenance & changes</h2></div>
+          <span class="section-caption" id="events-caption">Official Statuspage and detected publications</span>
+        </div>
+        <div class="event-list" id="event-list"><div class="empty-state">No events loaded yet.</div></div>
+      </section>
+
+      <section class="view" id="view-settings" aria-labelledby="page-title">
+        <div class="settings-grid">
+          <article class="panel settings-panel">
+            <span class="eyebrow">LIVE MONITORING</span><h2>Refresh preferences</h2>
+            <label class="toggle-row"><span><strong>Automatic refresh</strong><small>Refresh telemetry while the dashboard is open.</small></span><input type="checkbox" id="auto-refresh" checked><i></i></label>
+            <label class="field-row"><span>Refresh interval</span><select id="refresh-interval"><option value="15">15 seconds</option><option value="30" selected>30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option></select></label>
+          </article>
+          <article class="panel settings-panel">
+            <span class="eyebrow">PLATFORM SUPPORT</span><h2>Browser and local agent</h2>
+            <div id="capability-list" class="capability-list"><p>Detecting browser capabilities…</p></div>
+            <p class="muted">The same web interface runs on iOS/iPadOS, macOS, Windows and Linux. A desktop local agent adds privileged operating-system network measurements without changing system network settings.</p>
+          </article>
+          <article class="panel settings-panel">
+            <span class="eyebrow">IPHONE & IPAD</span><h2>Install as a Home Screen app</h2>
+            <ol class="install-steps">
+              <li>Open this secure HTTPS page in Safari.</li>
+              <li>Tap <strong>Share</strong>, then <strong>Add to Home Screen</strong>.</li>
+              <li>Enable <strong>Open as Web App</strong>, then tap <strong>Add</strong>.</li>
+            </ol>
+            <p class="muted">The iOS PWA provides browser-safe checks. For raw TCP/UDP, ICMP and route tracing, use a Windows, macOS or Linux agent.</p>
+          </article>
+          <article class="panel settings-panel" id="local-agent-panel" hidden>
+            <span class="eyebrow">LOCAL DESKTOP AGENT</span><h2>Local service</h2>
+            <p class="muted" id="local-agent-location">The agent accepts connections from this computer only.</p>
+            <button class="button button-danger" id="stop-agent">Stop local agent</button>
+          </article>
+        </div>
+      </section>
+
+      <footer class="app-footer">
+        <span>Discord API Trace <span id="footer-version">0.9.2</span></span>
+        <span>Browser-first · no Discord account token required</span>
+      </footer>
+    </main>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <noscript><div class="noscript">JavaScript is required to run live diagnostics.</div></noscript>
+</body>
+</html>
