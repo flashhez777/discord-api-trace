@@ -4,7 +4,7 @@ Discord API Trace keeps TLS hostname checking and certificate validation enabled
 
 ## TLS: `CERTIFICATE_VERIFY_FAILED` / self-signed certificate in chain
 
-The telemetry HTTP client now validates using the native operating-system CA store through Truststore:
+The telemetry HTTP client and Gateway WebSocket now validate using the native operating-system CA store through Truststore:
 
 - Windows: Windows CryptoAPI certificate stores.
 - macOS: the macOS Security certificate store.
@@ -17,23 +17,24 @@ If the error remains, the presented certificate chain is not trusted by the oper
 1. Open the failing Discord URL in a normal browser on the same machine and inspect the certificate issuer.
 2. Obtain the issuing **root CA certificate** and its fingerprint from the network/security administrator or the security product's official documentation.
 3. Verify that fingerprint through an independent trusted channel before installing it.
-4. Install only that approved root CA in the appropriate system Trusted Root CA store, or provide an approved PEM CA bundle through `SSL_CERT_FILE`. An optional directory of CA certificates can be configured with `SSL_CERT_DIR`.
-5. Restart Discord API Trace and run a fresh telemetry sample.
+4. Install only that approved root CA in the appropriate system Trusted Root CA store, or provide an approved PEM CA bundle through `SSL_CERT_FILE` or the application-specific `DISCORD_API_TRACE_CA_FILE`. An optional OpenSSL-hashed CA directory can be configured with `SSL_CERT_DIR`. These locations are added to the native OS store; they do not replace certificate validation.
+5. Restart Discord API Trace and run `discord-api-trace doctor --json`. Its `tls` section confirms which configured CA sources exist without exposing their local paths, then run a fresh telemetry sample.
 
 Do not import an unknown certificate, do not install a server/leaf certificate as a root, and do not set `verify=False` or disable certificate checks.
 
 Example for the current PowerShell session when your administrator has supplied an approved PEM bundle:
 
 ```powershell
-$env:SSL_CERT_FILE = 'C:\Path\To\Approved-Network-Root-CA.pem'
-& 'C:\Path\To\discord-api-trace.cmd' telemetry
+$env:DISCORD_API_TRACE_CA_FILE = 'C:\Path\To\Approved-Network-Root-CA.pem'
+& 'C:\Path\To\discord-api-trace.cmd' doctor --json
+& 'C:\Path\To\discord-api-trace.cmd' trace
 ```
 
-For a persistent setting, configure `SSL_CERT_FILE` in the user's environment and restart the application. The variable must point to a PEM-encoded CA certificate or CA bundle, not a private key or an arbitrary HTTPS server certificate.
+For a persistent setting, configure `DISCORD_API_TRACE_CA_FILE` or `SSL_CERT_FILE` in the user's environment and restart the application/service so the background process inherits the updated setting. The variable must point to a PEM-encoded CA certificate or CA bundle, not a private key or an arbitrary HTTPS server certificate. `DISCORD_API_TRACE_CA_FILE` is application-specific; `SSL_CERT_FILE` and `SSL_CERT_DIR` retain their standard Python/OpenSSL meanings. Multiple configured CA sources are loaded additively alongside the system trust store.
 
 ## DNS: `[Errno 11001] getaddrinfo failed`
 
-The monitor now retries transient operating-system DNS resolution failures three times with a short bounded delay. If all attempts fail, it reports a DNS-specific diagnostic rather than a generic TLS/connection failure.
+The monitor now requests A and AAAA results together with `AF_UNSPEC`, which is also Microsoft's recommended resolver pattern for avoiding a documented Windows search-suffix issue involving separate IPv6/IPv4 lookups. Transient resolver failures, including Windows `WSAHOST_NOT_FOUND (11001)` and `WSATRY_AGAIN (11002)`, receive up to five bounded attempts with delays of 0.2, 0.4, 0.8 and 1.2 seconds. Permanent resolver errors are not needlessly retried. The Gateway WebSocket connect path also retries one transient DNS setup failure. If all attempts fail, the monitor reports a DNS-specific diagnostic rather than a generic TLS/connection failure.
 
 On Windows, inspect the active adapter's DNS configuration and test a Discord hostname:
 
@@ -51,7 +52,9 @@ A DNS failure and a TLS certificate failure can occur together, but they are sep
 ## What the fix changes
 
 - Uses the native system trust store for HTTP and Gateway WebSocket TLS.
-- Preserves mandatory hostname and certificate validation.
-- Adds `SSL_CERT_FILE` and `SSL_CERT_DIR` as additional CA locations.
-- Retries transient `getaddrinfo` failures; persistent resolver failures include Windows diagnostic guidance.
-- Preserves configured HTTP/HTTPS proxy handling.
+- Preserves mandatory hostname and certificate validation; certificate-verification errors are never retried as if they were transient network errors.
+- Adds `SSL_CERT_FILE`, `SSL_CERT_DIR` and `DISCORD_API_TRACE_CA_FILE` as additional CA locations.
+- Reports missing or invalid additional CA paths before starting network operations.
+- Requests IPv4/IPv6 resolution with `AF_UNSPEC` and retries transient `getaddrinfo` failures with a bounded backoff.
+- Retries transient DNS errors surfaced by the WebSocket client as well as by the standalone resolver.
+- Preserves configured HTTP/HTTPS proxy handling and never exposes proxy credentials or private CA filesystem paths in the doctor summary.
