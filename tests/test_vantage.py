@@ -190,6 +190,41 @@ def test_sqlite_vantage_store_bounds_retention_and_computes_per_node_rollups(tmp
     assert summary["rtt_p50_ms"] == 30.0
 
 
+
+def test_send_measurement_uses_shared_verified_ca_context_for_https(monkeypatch):
+    from discord_api_trace import vantage
+
+    sentinel_context = object()
+    captured = {}
+
+    class FakeResponse:
+        status_code = 201
+
+        def json(self):
+            return {"accepted": True, "id": 7, "node_id": "node-a"}
+
+    def fake_post(url, **kwargs):
+        captured["url"] = url
+        captured.update(kwargs)
+        return FakeResponse()
+
+    monkeypatch.setattr(vantage, "create_verified_ssl_context", lambda: sentinel_context)
+    monkeypatch.setattr(vantage.httpx, "post", fake_post)
+
+    result = send_measurement(
+        sample_payload(),
+        collector_url="https://monitor.example.net",
+        node_id="node-a",
+        region="Frankfurt",
+        secret=SECRET,
+    )
+
+    assert result["accepted"] is True
+    assert captured["verify"] is sentinel_context
+    assert captured["trust_env"] is True
+    assert captured["follow_redirects"] is False
+
+
 def test_send_measurement_requires_tls_for_non_loopback_collectors():
     with pytest.raises(ValueError, match="HTTPS"):
         send_measurement(
