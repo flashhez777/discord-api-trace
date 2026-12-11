@@ -36,8 +36,18 @@ function Write-Log {
         [ValidateSet("DEBUG", "INFO", "WARN", "ERROR")]
         [string]$Level,
         [Parameter(Mandatory = $true)]
+        [AllowNull()]
+        [AllowEmptyString()]
         [string]$Message
     )
+
+    if ($null -eq $Message) {
+        $Message = "<null message>"
+    } elseif ($Message.Length -eq 0) {
+        # Native processes may emit blank output lines. Keep them visible in
+        # the log without allowing parameter binding to abort installation.
+        $Message = "<empty message>"
+    }
 
     $line = "{0} [{1}] {2}" -f ([DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")), $Level, $Message
     try {
@@ -993,6 +1003,22 @@ function Invoke-InstallerSelfTests {
     $testRoot = Join-Path ([IO.Path]::GetTempPath()) ("discord-api-trace-installer-test-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force -Path $testRoot | Out-Null
     try {
+        $originalLogPath = $script:LogPath
+        $originalLogReady = $script:LogReady
+        try {
+            $script:LogPath = Join-Path $testRoot "empty-message-self-test.log"
+            $script:LogReady = $false
+            Write-Log -Level INFO -Message ""
+            Write-Log -Level INFO -Message $null
+            $loggerOutput = [IO.File]::ReadAllText($script:LogPath)
+            if ($loggerOutput -notmatch '\[INFO\] <empty message>' -or $loggerOutput -notmatch '\[INFO\] <null message>') {
+                throw "Self-test failed: empty message self-test did not preserve empty and null log entries."
+            }
+        } finally {
+            $script:LogPath = $originalLogPath
+            $script:LogReady = $originalLogReady
+        }
+
         $manifestPath = Join-Path $testRoot "SHA256SUMS"
         $expectedHash = "a" * 64
         [IO.File]::WriteAllText($manifestPath, ("{0}  {1}{2}" -f $expectedHash, $script:ArchiveName, [Environment]::NewLine), [Text.Encoding]::UTF8)
