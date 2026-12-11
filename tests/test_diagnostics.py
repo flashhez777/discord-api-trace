@@ -490,7 +490,7 @@ def test_network_diagnostics_resolves_dual_stack_once_and_reuses_addresses(monke
                 1,
                 "[SSL: CERTIFICATE_VERIFY_FAILED] self-signed certificate in certificate chain",
             ),
-            "TLS certificate verification failed",
+            "TLS certificate untrusted",
         ),
     ],
 )
