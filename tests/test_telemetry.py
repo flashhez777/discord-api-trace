@@ -889,6 +889,68 @@ def test_http_probe_prefers_retry_after_header_over_json_body():
 
 
 
+
+def test_status_history_retries_transient_tls_handshake_timeouts(monkeypatch):
+    target = HttpTarget(
+        "discord-status-incidents",
+        "Discord Recent Incident History",
+        "status-history",
+        "https://discordstatus.com/api/v2/incidents.json",
+        parse_json=True,
+        connect_retries=2,
+    )
+    attempts = 0
+
+    def handler(request):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ConnectTimeout("TLS handshake operation timed out", request=request)
+        return httpx.Response(
+            200,
+            json={"page": status_payload()["page"], "incidents": []},
+            request=request,
+        )
+
+    monkeypatch.setattr(telemetry.time, "sleep", lambda _seconds: None)
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+
+    probe, payload = _probe_http(client, target, fake_resolver)
+
+    assert attempts == 2
+    assert probe["status"] == "up"
+    assert probe["http_status"] == 200
+    assert payload == {"page": status_payload()["page"], "incidents": []}
+
+
+def test_proxy_tls_handshake_error_explains_http_connect_scheme_without_secrets(monkeypatch):
+    target = HttpTarget(
+        "discord-status-incidents",
+        "Discord Recent Incident History",
+        "status-history",
+        "https://discordstatus.com/api/v2/incidents.json",
+        parse_json=True,
+    )
+    monkeypatch.setattr(
+        telemetry,
+        "getproxies",
+        lambda: {"https": "https://private-user:private-password@proxy.example:443"},
+    )
+
+    def handler(request):
+        raise httpx.ProxyError("TLS handshake operation timed out", request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    probe, payload = _probe_http(client, target, fake_resolver)
+
+    assert probe["status"] == "down"
+    assert probe["error_type"] == "ProxyError"
+    assert "HTTPS_PROXY" in probe["error"]
+    assert "http://" in probe["error"]
+    assert "private-user" not in probe["error"]
+    assert "private-password" not in probe["error"]
+    assert payload is None
+
 def test_discord_cdn_avif_probe_validates_documented_image_output():
     target = next(item for item in telemetry.HTTP_TARGETS if item.id == "discord-cdn-avif")
     client = httpx.Client(

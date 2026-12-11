@@ -66,8 +66,8 @@ def test_watch_json_writes_only_json_records_to_stdout(monkeypatch, capsys, tmp_
 
     assert len(records) == 1
     assert json.loads(records[0]) == sample
-    assert "Watching Discord" in captured.err
-    assert "watch stopped" in captured.err.lower()
+    assert captured.err == ""
+    assert "Watching Discord" not in captured.out
 
 
 @pytest.mark.parametrize(
@@ -77,6 +77,31 @@ def test_watch_json_writes_only_json_records_to_stdout(monkeypatch, capsys, tmp_
 def test_watch_cadence_uses_remaining_interval(interval, elapsed, expected):
     assert cli.watch_sleep_duration(interval, elapsed) == expected
 
+
+
+def test_watch_text_dashboard_has_no_startup_or_cadence_log_lines(monkeypatch, capsys, tmp_path):
+    sample = {
+        "timestamp": "2026-12-11T15:07:04+00:00",
+        "overall": "operational",
+        "vantage": "local",
+        "probes": [],
+        "status_page": None,
+        "status_history": {},
+        "errors": [],
+        "new_events": [],
+    }
+    monkeypatch.setattr(cli, "collect_telemetry", lambda *_args: sample)
+    monkeypatch.setattr(cli.time, "sleep", lambda _seconds: (_ for _ in ()).throw(KeyboardInterrupt()))
+    args = argparse.Namespace(interval=15, json=False, data_dir=tmp_path)
+
+    assert cmd_watch(args) == 0
+    output = capsys.readouterr().out
+
+    assert "DISCORD API TRACE" in output
+    assert "Watching Discord live service telemetry" not in output
+    assert "Next sample in" not in output
+    assert "Sample duration:" not in output
+    assert "INFO     discord_api_trace" not in output
 
 def test_metrics_command_emits_prometheus_text(monkeypatch, capsys, tmp_path):
     import discord_api_trace.cli as cli
