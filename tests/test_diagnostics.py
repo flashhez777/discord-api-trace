@@ -1,3 +1,4 @@
+import json
 import socket
 import struct
 
@@ -242,7 +243,6 @@ def test_https_probe_uses_shared_verified_ca_context(monkeypatch):
 
 
 def test_tls_handshake_probe_uses_shared_verified_ca_context(monkeypatch):
-    sentinel_context = object()
     captured = {}
 
     class FakeSecureSocket:
@@ -276,10 +276,7 @@ def test_tls_handshake_probe_uses_shared_verified_ca_context(monkeypatch):
             return FakeSecureSocket()
 
     context = FakeContext()
-    monkeypatch.setattr(diagnostics, "create_verified_ssl_context", lambda: sentinel_context)
-    # Use a context object with the SSLContext API, while checking the factory
-    # is the shared verified-context factory used by the other transports.
-    sentinel_context = context
+    monkeypatch.setattr(diagnostics, "create_verified_ssl_context", lambda: context)
     monkeypatch.setattr(
         diagnostics.socket,
         "create_connection",
@@ -684,6 +681,11 @@ def test_dns_over_http3_reports_optional_quic_dependency_cleanly(monkeypatch):
 
 def test_network_diagnostics_includes_happy_eyeballs_route_trace_and_doh3(monkeypatch):
     selected = []
+    monkeypatch.setattr(
+        diagnostics,
+        "resolve_address_info",
+        lambda *_args, **_kwargs: ([], 0.1, None, 1),
+    )
 
     def record_probe(name, protocol, _operation):
         selected.append((name, protocol))
