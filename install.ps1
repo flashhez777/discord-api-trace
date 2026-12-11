@@ -241,45 +241,75 @@ function Test-PythonVenvSupport {
 function Find-Python {
     param(
         [switch]$SupportedOnly,
-        [string]$ExcludeVersion
+        [string[]]$ExcludeVersion = @()
     )
+
     $candidates = @(
+        @{ Exe = "pymanager"; Args = @("exec", "-V:3.15") },
+        @{ Exe = "py"; Args = @("exec", "-V:3.15") },
+        @{ Exe = "py"; Args = @("-V:3.15") },
+        @{ Exe = "py"; Args = @("-3.15") },
+        @{ Exe = "python3.15"; Args = @() },
+        @{ Exe = "pymanager"; Args = @("exec", "-V:3.14") },
+        @{ Exe = "py"; Args = @("exec", "-V:3.14") },
+        @{ Exe = "py"; Args = @("-V:3.14") },
+        @{ Exe = "py"; Args = @("-3.14") },
+        @{ Exe = "python3.14"; Args = @() },
         @{ Exe = "py"; Args = @("-V:3.12") },
         @{ Exe = "py"; Args = @("-3.12") },
+        @{ Exe = "python3.12"; Args = @() },
         @{ Exe = "py"; Args = @("-V:3.11") },
         @{ Exe = "py"; Args = @("-3.11") },
-        @{ Exe = "python3.12"; Args = @() },
         @{ Exe = "python3.11"; Args = @()}
     )
+
     if (-not $SupportedOnly) {
         $candidates += @(
             @{ Exe = "py"; Args = @("-3") },
             @{ Exe = "python"; Args = @() },
-            @{ Exe = "python3"; Args = @() }
+            @{ Exe = "python3"; Args = @()}
         )
     }
 
     foreach ($candidate in $candidates) {
         $application = Get-Command $candidate.Exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($null -eq $application) {
-            continue
-        }
+        if ($null -eq $application) { continue }
 
         $invokeArgs = @($candidate.Args) + @(
             "-c",
             "import os, sys, venv, ensurepip; print('%d.%d.%d' % sys.version_info[:3]); sys.exit(0 if sys.version_info >= (3, 11) and os.path.isfile(os.path.join(sys.base_prefix, 'pythonw.exe')) else 1)"
         )
-        $probe = Invoke-NativeProcess -FilePath $application.Source -ArgumentList $invokeArgs -FailureMessage "Python version probe failed" -AllowFailure
+
+        $previousConfirm = $env:PYTHON_MANAGER_CONFIRM
+        $previousAutomaticInstall = $env:PYTHON_MANAGER_AUTOMATIC_INSTALL
+        try {
+            if ($candidate.Exe -in @("pymanager", "py") -and $candidate.Args.Count -gt 0 -and $candidate.Args[0] -eq "exec") {
+                $env:PYTHON_MANAGER_CONFIRM = "false"
+                $env:PYTHON_MANAGER_AUTOMATIC_INSTALL = "true"
+            }
+            $probe = Invoke-NativeProcess -FilePath $application.Source -ArgumentList $invokeArgs -FailureMessage "Python version probe failed" -AllowFailure
+        } finally {
+            if ($null -eq $previousConfirm) {
+                Remove-Item Env:\PYTHON_MANAGER_CONFIRM -ErrorAction SilentlyContinue
+            } else {
+                $env:PYTHON_MANAGER_CONFIRM = $previousConfirm
+            }
+            if ($null -eq $previousAutomaticInstall) {
+                Remove-Item Env:\PYTHON_MANAGER_AUTOMATIC_INSTALL -ErrorAction SilentlyContinue
+            } else {
+                $env:PYTHON_MANAGER_AUTOMATIC_INSTALL = $previousAutomaticInstall
+            }
+        }
 
         if ($probe.ExitCode -eq 0) {
             $version = [string]($probe.Output | Select-Object -Last 1)
             $versionParts = @($version -split '\.')
             $versionKey = if ($versionParts.Count -ge 2) { "$($versionParts[0]).$($versionParts[1])" } else { $version }
-            if (-not [string]::IsNullOrWhiteSpace($ExcludeVersion) -and $versionKey -eq $ExcludeVersion) {
+            if ($ExcludeVersion -contains $versionKey) {
                 Write-Log -Level DEBUG -Message ("Skipping Python {0} because recovery excludes that runtime." -f $version)
                 continue
             }
-            Write-Log -Level INFO -Message ("Selected Python {0} from {1}; virtual-environment validation is deferred to the installation filesystem." -f $version, $application.Source)
+            Write-Log -Level INFO -Message ("Selected Python {0} from {1}; venv creation will be validated on the installation filesystem." -f $version, $application.Source)
             return @{
                 Exe = $application.Source
                 Args = @($candidate.Args)
@@ -287,26 +317,101 @@ function Find-Python {
             }
         }
 
-        Write-Log -Level DEBUG -Message ("Rejected Python candidate {0}: {1}" -f $application.Source, (($probe.Output | ForEach-Object { [string]$_ }) -join " "))
+        Write-Log -Level DEBUG -Message ("Rejected Python candidate {0} {1}: {2}" -f $application.Source, (@($candidate.Args) -join ' '), (($probe.Output | ForEach-Object { [string]$_ }) -join " "))
     }
 
     return $null
 }
+function Add-PythonManagerPaths {
+    # The manager exposes command aliases in WindowsApps and interpreter
+    # aliases in LocalAppData\Python\bin.
+    $candidatePaths = @()
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $candidatePaths += (Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps")
+        $candidatePaths += (Join-Path $env:LOCALAPPDATA "Python\bin")
+    }
 
+    $existing = @([string]$env:Path -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    foreach ($candidate in $candidatePaths) {
+        $alreadyPresent = @($existing | Where-Object {
+            $_.Trim().Trim('"').TrimEnd('\') -ieq $candidate.TrimEnd('\')
+        }).Count -gt 0
+        if ((Test-Path -LiteralPath $candidate -PathType Container) -and -not $alreadyPresent) {
+            $env:Path = "$candidate;$env:Path"
+            $existing += $candidate
+        }
+    }
+}
+
+function Get-PythonInstallManagerCommand {
+    Add-PythonManagerPaths
+    foreach ($commandName in @("pymanager", "py")) {
+        $application = Get-Command $commandName -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -eq $application) { continue }
+
+        $help = Invoke-NativeProcess -FilePath $application.Source -ArgumentList @("help", "install") -FailureMessage "Python install-manager capability check failed" -AllowFailure
+        if ($help.ExitCode -eq 0) {
+            Write-Log -Level INFO -Message ("Python install manager found at '{0}'." -f $application.Source)
+            return $application
+        }
+    }
+    return $null
+}
+
+function Install-PythonManager {
+    $manager = Get-PythonInstallManagerCommand
+    if ($null -ne $manager) { return $manager }
+
+    $winget = Get-Command "winget" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $winget) {
+        Write-Step "Installing the official Python install manager with WinGet ..."
+        $wingetResult = Invoke-NativeProcess -FilePath $winget.Source -ArgumentList @(
+            "install", "9NQ7512CXL7T", "--exact", "--silent",
+            "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"
+        ) -FailureMessage "WinGet could not install the official Python install manager" -AllowFailure -ShowOutput
+
+        Refresh-Path
+        Add-PythonManagerPaths
+        $manager = Get-PythonInstallManagerCommand
+        if ($null -ne $manager) { return $manager }
+        Write-Log -Level WARN -Message ("WinGet Python manager installation returned exit code {0}, but its commands were not found." -f $wingetResult.ExitCode)
+    }
+
+    # The signed python.org AppInstaller feed is the supported PowerShell
+    # fallback when the Microsoft Store / WinGet route is unavailable.
+    Write-Step "Trying the official Python.org Python install manager AppInstaller ..."
+    try {
+        Add-AppxPackage -AppInstallerFile "https://www.python.org/ftp/python/pymanager/pymanager.appinstaller" -ErrorAction Stop
+        Refresh-Path
+        Add-PythonManagerPaths
+        $manager = Get-PythonInstallManagerCommand
+        if ($null -ne $manager) {
+            Write-Ok "Official Python install manager installed and verified"
+            return $manager
+        }
+        Write-Log -Level WARN -Message "Python.org AppInstaller completed, but manager commands were not found on PATH."
+    } catch {
+        Write-Log -Level WARN -Message ("Python.org AppInstaller installation failed: {0}" -f $_.Exception.GetBaseException().Message)
+    }
+
+    return $null
+}
 function Ensure-Python {
     Refresh-Path
+    Add-PythonManagerPaths
     $python = Find-Python
 
     if (-not $python) {
-        Write-Step "No usable Python runtime was found; trying the Python install manager and WinGet for Python 3.12 ..."
-        if (Install-PythonRuntime -PythonVersion "3.12") {
+        Write-Step "No usable Python runtime was found; installing the official Python install manager and a managed Python 3.15 runtime ..."
+        if (Install-PythonRuntime -PythonVersion "3.15") {
             Refresh-Path
+            Add-PythonManagerPaths
             $python = Find-Python
         }
     }
 
     if (-not $python) {
-        throw "No usable Python 3.11+ runtime was found. The installer tried the Python install manager and WinGet for Python 3.12. Install the standard Python 3.12 distribution from https://www.python.org/downloads/ (or run 'py install 3.12' with the Python install manager), then rerun this installer. Virtual-environment creation will be tested on the actual installation filesystem. See installer log: $script:LogPath"
+        throw "No usable Python 3.11+ runtime was found. The installer attempted to bootstrap the official Python install manager using WinGet and the signed python.org AppInstaller, then provision Python 3.15. If both package sources are blocked, install the standard Python 3.12 distribution from https://www.python.org/downloads/. Venv creation is tested on the actual installation filesystem. See installer log: $script:LogPath"
     }
 
     Write-Ok "Python $($python.Version) found"
@@ -314,47 +419,64 @@ function Ensure-Python {
     Write-Log -Level INFO -Message ("Python launcher arguments: {0}" -f (@($python.Args) -join ' '))
     return $python
 }
-
 function Install-PythonRuntime {
-    param([string]$PythonVersion = "3.12")
+    param([string]$PythonVersion = "3.15")
 
-    # Python install manager 26.x provides "py install" / "pymanager install".
-    # Feature-detect its subcommand before invoking it so the legacy py.exe
-    # launcher isn't mistaken for a package manager.
-    $manager = Get-Command "pymanager" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($null -eq $manager) {
-        $manager = Get-Command "py" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $manager = Install-PythonManager
+    if ($null -ne $manager) {
+        Write-Step ("Downloading and installing a clean standard Python {0} runtime ..." -f $PythonVersion)
+        $previousConfirm = $env:PYTHON_MANAGER_CONFIRM
+        $previousAutomaticInstall = $env:PYTHON_MANAGER_AUTOMATIC_INSTALL
+        try {
+            $env:PYTHON_MANAGER_CONFIRM = "false"
+            $env:PYTHON_MANAGER_AUTOMATIC_INSTALL = "true"
+            # --force ignores cached packages and replaces a damaged managed runtime.
+            $install = Invoke-NativeProcess -FilePath $manager.Source -ArgumentList @(
+                "install", "--force", $PythonVersion
+            ) -FailureMessage ("Python install manager could not provision Python {0}" -f $PythonVersion) -AllowFailure -ShowOutput
+        } finally {
+            if ($null -eq $previousConfirm) {
+                Remove-Item Env:\PYTHON_MANAGER_CONFIRM -ErrorAction SilentlyContinue
+            } else {
+                $env:PYTHON_MANAGER_CONFIRM = $previousConfirm
+            }
+            if ($null -eq $previousAutomaticInstall) {
+                Remove-Item Env:\PYTHON_MANAGER_AUTOMATIC_INSTALL -ErrorAction SilentlyContinue
+            } else {
+                $env:PYTHON_MANAGER_AUTOMATIC_INSTALL = $previousAutomaticInstall
+            }
+        }
+
+        if ($install.ExitCode -eq 0) {
+            Refresh-Path
+            Add-PythonManagerPaths
+            return $true
+        }
+
+        Write-Log -Level WARN -Message ("Python install manager failed to provision Python {0} (exit {1})." -f $PythonVersion, $install.ExitCode)
     }
 
-    if ($null -ne $manager) {
-        $help = Invoke-NativeProcess -FilePath $manager.Source -ArgumentList @("help", "install") -FailureMessage "Python install-manager capability check failed" -AllowFailure
-        if ($help.ExitCode -eq 0) {
-            Write-Step ("Installing Python {0} with the Python install manager ..." -f $PythonVersion)
-            $install = Invoke-NativeProcess -FilePath $manager.Source -ArgumentList @("install", $PythonVersion) -FailureMessage "Python install manager could not install the requested runtime" -AllowFailure -ShowOutput
-            if ($install.ExitCode -eq 0) {
+    # Keep the direct CPython 3.12 WinGet route as a fallback where MSIX
+    # deployment is unavailable but the standard Python package is available.
+    if ($PythonVersion -eq "3.12") {
+        $winget = Get-Command "winget" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $winget) {
+            Write-Step "Trying the standalone Python 3.12 package through WinGet ..."
+            $legacyInstall = Invoke-NativeProcess -FilePath $winget.Source -ArgumentList @(
+                "install", "--exact", "--id", "Python.Python.3.12", "--silent",
+                "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"
+            ) -FailureMessage "WinGet could not install standard Python 3.12" -AllowFailure -ShowOutput
+            if ($legacyInstall.ExitCode -eq 0) {
                 Refresh-Path
                 return $true
             }
-            Write-Log -Level WARN -Message ("Python install manager failed to install {0} (exit {1})." -f $PythonVersion, $install.ExitCode)
+            Write-Log -Level WARN -Message ("WinGet standard Python 3.12 install failed (exit {0})." -f $legacyInstall.ExitCode)
         }
     }
 
-    $winget = Get-Command "winget" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($null -ne $winget) {
-        Write-Step ("Installing Python {0} with WinGet ..." -f $PythonVersion)
-        $packageId = if ($PythonVersion -eq "3.12") { "Python.Python.3.12" } else { "Python.Python.$PythonVersion" }
-        $install = Invoke-NativeProcess -FilePath $winget.Source -ArgumentList @("install", "--exact", "--id", $packageId, "--silent", "--accept-package-agreements", "--accept-source-agreements") -FailureMessage "WinGet could not install the requested Python runtime" -AllowFailure -ShowOutput
-        if ($install.ExitCode -eq 0) {
-            Refresh-Path
-            return $true
-        }
-        Write-Log -Level WARN -Message ("WinGet failed to install {0} (exit {1})." -f $PythonVersion, $install.ExitCode)
-    }
-
-    Write-Log -Level WARN -Message ("No available installer could provision Python {0}; tried Python install manager and WinGet." -f $PythonVersion)
+    Write-Log -Level WARN -Message ("No available installer could provision a clean Python {0} runtime." -f $PythonVersion)
     return $false
 }
-
 function New-PythonVirtualEnvironment {
     param(
         [Parameter(Mandatory = $true)][hashtable]$Python,
@@ -372,7 +494,8 @@ function New-PythonVirtualEnvironment {
     $pythonCandidates = New-Object 'System.Collections.Generic.List[object]'
     $pythonCandidates.Add($Python)
     $lastFailure = $null
-    $fallbackAttempted = $false
+    $excludedVersions = New-Object 'System.Collections.Generic.List[string]'
+    $runtimeProvisionAttempts = New-Object 'System.Collections.Generic.List[string]'
 
     while ($pythonCandidates.Count -gt 0) {
         $candidate = $pythonCandidates[0]
@@ -431,30 +554,51 @@ function New-PythonVirtualEnvironment {
         }
 
         Write-Log -Level WARN -Message $lastFailure
-        if (-not $fallbackAttempted) {
-            $fallbackAttempted = $true
-            $versionParts = @(([string]$candidate.Version) -split '\.')
-            $excludeVersion = if ($versionParts.Count -ge 2) { "$($versionParts[0]).$($versionParts[1])" } else { "" }
-            $fallback = Find-Python -SupportedOnly -ExcludeVersion $excludeVersion
+        $versionParts = @(([string]$candidate.Version) -split '\.')
+        $excludeVersion = if ($versionParts.Count -ge 2) { "$($versionParts[0]).$($versionParts[1])" } else { "" }
+        if (-not [string]::IsNullOrWhiteSpace($excludeVersion) -and -not $excludedVersions.Contains($excludeVersion)) {
+            $excludedVersions.Add($excludeVersion)
+        }
 
-            if ($null -eq $fallback -and $excludeVersion -ne "3.12") {
-                Write-Step "No alternate installed runtime passed the destination-filesystem test; trying Python 3.12 recovery ..."
-                if (Install-PythonRuntime -PythonVersion "3.12") {
+        $fallback = Find-Python -SupportedOnly -ExcludeVersion $excludedVersions.ToArray()
+        if ($null -eq $fallback) {
+            $provisionVersions = @($excludeVersion, "3.15", "3.14", "3.12", "3.11")
+            foreach ($fallbackVersion in $provisionVersions) {
+                if ([string]::IsNullOrWhiteSpace($fallbackVersion) -or
+                    $excludedVersions.Contains($fallbackVersion) -or
+                    $runtimeProvisionAttempts.Contains($fallbackVersion)) {
+                    continue
+                }
+
+                $runtimeProvisionAttempts.Add($fallbackVersion)
+                Write-Step ("Provisioning clean Python {0} through the official install manager ..." -f $fallbackVersion)
+                if (Install-PythonRuntime -PythonVersion $fallbackVersion) {
+                    $manager = Get-PythonInstallManagerCommand
+                    if ($null -ne $manager) {
+                        $fallback = @{
+                            Exe = $manager.Source
+                            Args = @("exec", "-V:$fallbackVersion")
+                            Version = $fallbackVersion
+                        }
+                        break
+                    }
                     Refresh-Path
-                    $fallback = Find-Python -SupportedOnly -ExcludeVersion $excludeVersion
+                    Add-PythonManagerPaths
+                    $fallback = Find-Python -SupportedOnly -ExcludeVersion $excludedVersions.ToArray()
+                    if ($null -ne $fallback) { break }
                 }
             }
+        }
 
-            if ($null -ne $fallback) {
-                Write-Log -Level INFO -Message ("Retrying venv creation with supported Python {0} from {1}." -f $fallback.Version, $fallback.Exe)
-                $pythonCandidates.Add($fallback)
-            } else {
-                Write-Log -Level WARN -Message "No alternate CI-tested Python 3.11/3.12 runtime is available for venv recovery."
-            }
+        if ($null -ne $fallback) {
+            Write-Log -Level INFO -Message ("Retrying venv creation with Python {0} from {1}." -f $fallback.Version, $fallback.Exe)
+            $pythonCandidates.Add($fallback)
+        } else {
+            Write-Log -Level WARN -Message "No untried installed or provisionable Python 3.11+ runtime remains for venv recovery."
         }
     }
 
-    throw "Could not create a working venv in the installation directory '$parent'. $lastFailure Selected Python runtime: $($Python.Exe) ($($Python.Version)). The installer checked the destination filesystem, removed incomplete venv files and tried a supported Python fallback. Close any remaining Discord API Trace process, check antivirus/Controlled Folder Access and folder permissions, or install standard Python 3.12 from https://www.python.org/downloads/. See installer log: $script:LogPath"
+    throw "Could not create a working venv in the installation directory '$parent'. $lastFailure Selected Python runtime: $($Python.Exe) ($($Python.Version)). The installer tested the destination filesystem, removed incomplete venv files, bootstrapped the official Python install manager and tried clean Python 3.15/3.14/3.12/3.11 runtimes. Check antivirus/Controlled Folder Access and folder permissions. See installer log: $script:LogPath"
 }
 function Resolve-ReleaseTag {
     param(
