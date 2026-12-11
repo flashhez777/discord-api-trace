@@ -43,6 +43,11 @@ jobs:
       - name: Install Node.js tooling
         run: npm install --no-audit --no-fund
 
+      - name: Validate cross-platform PWA JavaScript
+        run: |
+          node --check discord_api_trace/web/app.js
+          node --check discord_api_trace/web/sw.js
+
       - name: Run Python tests
         run: python -m pytest -q
 
