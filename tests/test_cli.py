@@ -150,6 +150,8 @@ def test_doctor_json_reports_safe_runtime_proxy_dns_and_state_details(
     assert report["state"]["writable"] is True
     assert report["state"]["schema_version"] >= 4
     assert report["network"]["proxy_schemes_configured"] == ["https"]
+    assert report["network"]["https_proxy_scheme"] == "http"
+    assert report["network"]["proxy_guidance"] is None
     assert report["network"]["discord_proxy_bypass"] is True
     assert report["network"]["dns"]["addresses"] == ["203.0.113.8"]
     assert "secret-user" not in output
@@ -376,3 +378,36 @@ def test_cmd_auth_requires_client_id_without_network(monkeypatch, capsys):
 
     assert cli.cmd_auth(args) == 2
     assert "DISCORD_API_TRACE_GITHUB_CLIENT_ID" in capsys.readouterr().err
+def test_doctor_explains_https_proxy_listener_mismatch_without_leaking_credentials(
+    monkeypatch, capsys, tmp_path
+):
+    monkeypatch.setattr(cli, "resolve_host", lambda _host: (["203.0.113.8"], 1.25, None))
+    monkeypatch.setattr(
+        cli,
+        "getproxies",
+        lambda: {"https": "https://private-name:private-secret@proxy.example:443"},
+    )
+    monkeypatch.setattr(cli, "proxy_bypass", lambda _host: False)
+    args = build_parser().parse_args(["doctor", "--json"])
+    args.data_dir = tmp_path
+
+    assert cli.cmd_doctor(args) == 0
+    output = capsys.readouterr().out
+    report = json.loads(output)
+
+    assert report["network"]["https_proxy_scheme"] == "https"
+    assert "HTTP CONNECT" in report["network"]["proxy_guidance"]
+    assert "http://" in report["network"]["proxy_guidance"]
+    assert "private-name" not in output
+    assert "private-secret" not in output
+    assert "proxy.example" not in output
+
+
+def test_discord_ico_is_bundled_as_a_valid_windows_icon():
+    from pathlib import Path
+
+    icon = Path(cli.__file__).resolve().parent / "assets" / "discord.ico"
+    data = icon.read_bytes()
+
+    assert data[:4] == bytes((0, 0, 1, 0))
+    assert data[4] >= 1
