@@ -12,7 +12,7 @@ This document is a technical research index, not a promise that Discord's API be
 3. Discord's `discord-api-spec` repository contains a standard OpenAPI file and a separate preview file. The repository warns that the public preview may change without notice and directs developers to follow the docs when they disagree.
 4. Wrapper libraries, community posts, and issue threads can help find edge cases but are not authoritative statements of platform behavior.
 
-## Publication scanner behavior retained in version 0.4.0
+## Current publication scanner behavior (v0.7.1)
 
 Discord API Trace performs read-only GET requests to public source material and stores compact local state.
 
@@ -23,7 +23,7 @@ Discord API Trace performs read-only GET requests to public source material and 
 - **Change classification:** Added, removed, or changed definitions are emitted as events. Removed routes and selected reusable components receive a `potentially-breaking` review priority; added definitions are `new-surface`; other modifications are `review`. These labels are heuristics, not formal semantic-versioning or compatibility guarantees.
 - **State:** Stores source validators, heads, fingerprints, health, and bounded event history. State schema v1, v2 and v3 migrate to v4 without discarding the previous changelog IDs, repository heads, validators, or event history.
 - **Logging:** Console diagnostics go to stderr. Structured JSON records are written to a rotating log file by default; HTTP retries, rate limits, source errors, and scan summaries are recorded.
-- **Installer:** PowerShell verifies the published SHA-256 checksum, installs Python 3.11+ into an isolated virtual environment, checks the installed CLI, and writes a timestamped installer log. Node.js/npm are development tooling only, not monitor runtime prerequisites.
+- **Installers:** Windows PowerShell and the Linux/macOS Bash installer verify the published ZIP SHA-256 manifest, create an isolated Python 3.11+ environment, install and validate the CLI, and can launch GitHub onboarding followed by the live monitor. Node.js/npm are development tooling only, not monitor runtime prerequisites.
 
 ### Publication scanner detection boundaries
 
@@ -31,17 +31,18 @@ The changelog/docs/OpenAPI scanner monitors public artifacts, not a complete Dis
 
 A history-gap warning is emitted when a saved documentation/spec commit head is outside the 100-commit fetch window. A source's validators and baseline advance only after that source fetch and parse succeeds.
 
-## Live telemetry behavior in version 0.4.0
+## Current live telemetry behavior (v0.7.1)
 
 Live telemetry is separate from the publication scanner:
 
 - **Web/API:** Checks Discord Web and the documented unauthenticated Get Gateway REST endpoint.
 - **Gateway:** Measures direct TCP/443 connection RTT to the returned Gateway host, times the WebSocket connect call separately from the Hello wait (opcode 10), validates the advertised heartbeat interval, measures one WebSocket Ping/Pong RTT, and closes without sending Identify.
 - **Documentation/CDN/media/invites:** Measures local HTTPS/DNS/TLS reachability for the public Discord sites and direct TCP/443 handshake RTT to the resolved service edge. A dedicated CDN probe also requests the documented AVIF output at `cdn.discordapp.com/embed/avatars/0.avif` and verifies the returned `image/avif` content type.
-- **Continuous ping:** Adds a `ping` command with a one-second default cadence, target selection (Gateway, REST host, Web, CDN, media proxy, invite edge, Statuspage, docs or all), optional finite count, JSON-lines output and rolling min/average/median/max/jitter/failed-sample statistics. The measurement is direct TCP connect RTT, not ICMP.
+- **Continuous ping:** Provides true ICMP Echo measurements with a one-second default cadence, target selection (Gateway, REST host, Web, CDN, media proxy, invite edge, Statuspage, docs or all), optional finite count, JSON-lines output and rolling min/average/median/max/jitter/failed-sample statistics. Windows IPv4 uses the native IP Helper API; Windows IPv6 and Linux/macOS use the native ping utility. Auto mode uses clearly labelled direct TCP-connect RTT fallback when ICMP is unavailable or blocked; forced ICMP does not silently fall back.
 - **Statuspage:** Reads the public Statuspage summary endpoint and dynamically enumerates status components, groups, Voice-region children, active incidents and upcoming maintenance. It also polls the documented incidents and scheduled-maintenance history endpoints every five minutes to retain resolved incidents and completed maintenance.
 - **Change detection:** Detects local probe transitions, Statuspage rollup/component transitions, and new or updated incident/maintenance entries.
-- **Metrics:** Stores HTTP request latency, TTFB, body-download duration, direct TCP connect RTT and Gateway Ping/Pong RTT independently in rolling samples. Status reports p50/p95, packet-loss percentage and historical RTT. Prometheus exports the new network metrics.
+- **Multi-vantage:** Optional remote agents reuse the same ICMP-first/TCP-fallback probe engine and send HMAC-authenticated samples to a loopback-only collector behind an HTTPS reverse proxy. Per-agent keys are unique, timestamp/nonce replay protection is persistent, and SQLite retention is bounded. Agent-reported region labels are never presented as verified geolocation.
+- **Metrics:** Stores HTTP request latency, TTFB, body-download duration, direct TCP connect RTT and Gateway Ping/Pong RTT independently in rolling samples. Status reports p50/p95, packet-loss percentage and historical RTT. Prometheus exports local and remote-vantage metrics plus upstream rate-limit retry delays.
 - **State:** Schema v4 stores telemetry, history-feed baselines, Gateway cache and scanner state. Cross-process locking and merge-safe atomic writes prevent concurrent scanner/telemetry processes from clobbering each other's changes.
 
 ### Reliability and diagnostics
@@ -52,7 +53,7 @@ The optional `doctor` command checks the local Python runtime, state read/write 
 
 ### Worldwide telemetry boundary
 
-Voice-region states come from Discord's own public Statuspage. DNS, direct TCP/443 connect RTT, HTTP timings, TLS and Gateway WebSocket Ping/Pong RTT are measured from the machine running the monitor. ICMP Echo RTT is measured when Windows IP Helper is available. If it is unavailable or receives no reply, auto mode falls back to a separately labelled TCP connect handshake; Linux/macOS use TCP fallback in this release. TCP connect RTT is not an ICMP Echo measurement and does not include application/server processing time.
+Voice-region states come from Discord's own public Statuspage. DNS, direct TCP/443 connect RTT, HTTP timings, TLS and Gateway WebSocket Ping/Pong RTT are measured from the machine running the monitor. ICMP Echo RTT uses the native Windows IP Helper path for IPv4, the native ping utility for Windows IPv6 and Linux/macOS, and a separately labelled direct TCP-connect fallback in auto mode when ICMP is unavailable or blocked. TCP connect RTT is not an ICMP Echo measurement and does not include application/server processing time.
 
 A single PC cannot directly measure the latency of every Discord point of presence. The public Statuspage component list does not expose a probeable host per voice region. A live voice endpoint is returned only after a voice-state update and is tied to a voice session identifier and temporary server token; connecting to it requires the voice protocol's Identify handshake. This monitor does not claim per-region voice-server RTT. Independent multi-vantage edge RTT requires agents in remote locations; genuine voice-region RTT would require a separately designed authenticated voice-session probe and explicit session lifecycle handling.
 
