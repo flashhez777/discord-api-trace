@@ -545,9 +545,9 @@ def _parse_route_output(
         hop["avg_rtt_ms"] = round(mean(all_samples), 3) if all_samples else None
         if hop["address"] is not None or all_samples:
             hop["status"] = "replied"
-    mtu_match = re.search(r"\bpmtu\s+(\d+)\b", output or "", re.IGNORECASE)
+    mtu_matches = re.findall(r"\bpmtu\s+(\d+)\b", output or "", re.IGNORECASE)
     hops = [parsed_hops[number] for number in sorted(parsed_hops)]
-    return hops, int(mtu_match.group(1)) if mtu_match else None
+    return hops, int(mtu_matches[-1]) if mtu_matches else None
 
 def probe_route_trace(
     host: str,

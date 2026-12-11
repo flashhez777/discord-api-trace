@@ -1102,6 +1102,16 @@ def cmd_netdiag(args: argparse.Namespace) -> int:
             values.append(f"{probe['hop_count']} hops")
         if probe.get("path_mtu_bytes") is not None:
             values.append(f"PMTU {probe['path_mtu_bytes']} B")
+        if isinstance(probe.get("hops"), list):
+            route_parts = []
+            for hop in probe["hops"][:6]:
+                hop_id = hop.get("hop", "?")
+                hop_address = hop.get("address") or "*"
+                hop_rtt = hop.get("avg_rtt_ms")
+                suffix = f" {hop_rtt:.2f}ms" if isinstance(hop_rtt, (int, float)) else ""
+                route_parts.append(f"{hop_id}:{hop_address}{suffix}")
+            if route_parts:
+                values.append("path " + " -> ".join(route_parts))
         if probe.get("http_version"):
             values.append(str(probe["http_version"]))
         if probe.get("http_status") is not None:
