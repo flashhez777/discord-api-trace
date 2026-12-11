@@ -201,6 +201,7 @@ def test_pwa_is_packaged_and_declares_installable_mobile_metadata():
     assert 'rel="manifest"' in html
     assert 'name' in manifest and manifest["name"] == "Discord API Trace"
     assert manifest["display"] == "standalone"
+    assert {icon["sizes"] for icon in manifest["icons"] if icon["sizes"] != "any"} == {"192x192", "512x512"}
     assert manifest["start_url"] == "./"
     assert 'apple-mobile-web-app-capable' in html
     assert 'src="./app.js"' in html
