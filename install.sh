@@ -41,16 +41,15 @@ Usage:
   bash install.sh [options]
 
 Options:
-  --no-launch           Install without opening a terminal running the monitor.
+  --no-launch           Install without automatically opening the dashboard.
   --install-dir PATH    Installation directory (default: ~/.local/share/discord-api-trace).
   --bin-dir PATH        CLI symlink directory (default: ~/.local/bin).
   --self-test           Run local installer checks; no downloads or system changes.
   -h, --help            Show this help.
 
 Optional GitHub onboarding:
-  Set DISCORD_API_TRACE_GITHUB_CLIENT_ID before installation. The monitor
-  terminal will run 'discord-api-trace auth' before starting 'watch'.
-  Without a Client ID, the monitor starts directly.
+  Set DISCORD_API_TRACE_GITHUB_CLIENT_ID before installation. The desktop dashboard can be opened from the application menu or Start Menu.
+  The optional command-line auth workflow remains available for repository tooling.
 
 You can also configure the Client ID later and run:
   discord-api-trace auth
@@ -152,109 +151,85 @@ find_python() {
     die "Python 3.11 or newer is required. Install Python and run this installer again."
 }
 
-write_monitor_launcher() {
-    local cli_path="$1"
-    local launcher="$2"
-
-    {
-        printf '#!/usr/bin/env bash\n'
-        printf 'CLI=%q\n' "$cli_path"
-        cat <<'WATCH'
-set -u
-
-pause_before_close() {
-    if [[ -t 0 ]]; then
-        printf '\nPress Enter to close this window...'
-        read -r _ || true
-    fi
-}
-
-if [[ -n "${DISCORD_API_TRACE_GITHUB_CLIENT_ID:-}" ]]; then
-    printf '\nDiscord API Trace · GitHub authorization\n'
-    printf 'Checking GitHub sign-in, repository star, and maintainer follow...\n'
-    if ! "$CLI" auth; then
-        printf '\nGitHub verification did not complete. Finish the actions shown above, then run:\n'
-        printf '  discord-api-trace auth\n'
-        printf '\nTo start monitoring without the onboarding check, run:\n'
-        printf '  discord-api-trace watch\n'
-        pause_before_close
-        exit 1
-    fi
-fi
-
-printf '\nDiscord API Trace · live monitor\n'
-printf 'Press Ctrl+C to stop the live watch.\n\n'
-"$CLI" watch
-status=$?
-if ((status != 0)); then
-    printf '\nDiscord API Trace exited with code %s.\n' "$status"
-fi
-pause_before_close
-exit "$status"
-WATCH
-    } > "$launcher"
-    chmod 755 "$launcher"
-}
-
-launch_monitor_terminal() {
+create_desktop_shortcut() {
     local os_name="$1"
-    local watch_script="$2"
-    local mac_command="$3"
-    local watch_command
+    local gui_path="$2"
+    local icon_path="$3"
 
-    if ((NO_LAUNCH)); then
-        log "Automatic monitor launch skipped (--no-launch)."
+    if [[ "$os_name" == "Darwin" ]]; then
+        local app_bundle="$HOME/Applications/Discord API Trace.app"
+        mkdir -p "$app_bundle/Contents/MacOS" "$app_bundle/Contents/Resources"
+        cp "$icon_path" "$app_bundle/Contents/Resources/discord-api-trace.svg"
+        cat > "$app_bundle/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Discord API Trace</string>
+  <key>CFBundleDisplayName</key><string>Discord API Trace</string>
+  <key>CFBundleIdentifier</key><string>com.flashhez777.discord-api-trace</string>
+  <key>CFBundleVersion</key><string>0.9.2</string>
+  <key>CFBundleShortVersionString</key><string>0.9.2</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleExecutable</key><string>DiscordAPITrace</string>
+  <key>LSUIElement</key><true/>
+</dict>
+</plist>
+PLIST
+        cat > "$app_bundle/Contents/MacOS/DiscordAPITrace" <<LAUNCH
+#!/bin/sh
+exec "$gui_path"
+LAUNCH
+        chmod 755 "$app_bundle/Contents/MacOS/DiscordAPITrace"
+        log "Created macOS app launcher: $app_bundle"
         return 0
     fi
 
-    if [[ "$os_name" == "Darwin" ]]; then
-        if command -v open >/dev/null 2>&1 && open -a Terminal "$mac_command" >/dev/null 2>&1; then
-            log "Opened Terminal running GitHub onboarding (when configured) and discord-api-trace watch."
-            return 0
-        fi
-        log "Could not open macOS Terminal automatically."
+    local applications="$HOME/.local/share/applications"
+    mkdir -p "$applications"
+    cat > "$applications/discord-api-trace.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Discord API Trace
+Comment=Discord service health and cross-platform network diagnostics
+Exec="$gui_path"
+Icon=$icon_path
+Terminal=false
+Categories=Network;Utility;Development;
+StartupNotify=true
+DESKTOP
+    chmod 644 "$applications/discord-api-trace.desktop"
+    log "Created Linux application launcher: $applications/discord-api-trace.desktop"
+}
+
+launch_desktop_dashboard() {
+    local os_name="$1"
+    local gui_path="$2"
+
+    if ((NO_LAUNCH)); then
+        log "Automatic dashboard launch skipped (--no-launch)."
+        return 0
+    fi
+
+    if [[ "$os_name" == "Linux" && -z "$DISPLAY" && -z "$WAYLAND_DISPLAY" ]]; then
+        log "No graphical session detected; the application is installed and can be opened from the desktop application menu."
         return 1
     fi
 
-    if [[ -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]]; then
-        log "No graphical terminal session detected; skipping automatic monitor launch."
-        return 1
+    if command -v nohup >/dev/null 2>&1; then
+        nohup "$gui_path" >> "$INSTALL_DIR/dashboard.log" 2>&1 </dev/null &
+        log "Started the Discord API Trace dashboard and local diagnostics agent."
+        return 0
     fi
 
-    if command -v x-terminal-emulator >/dev/null 2>&1; then
-        x-terminal-emulator -e bash "$watch_script" >/dev/null 2>&1 &
-    elif command -v gnome-terminal >/dev/null 2>&1; then
-        gnome-terminal -- bash "$watch_script" >/dev/null 2>&1 &
-    elif command -v konsole >/dev/null 2>&1; then
-        konsole -e bash "$watch_script" >/dev/null 2>&1 &
-    elif command -v mate-terminal >/dev/null 2>&1; then
-        mate-terminal -- bash "$watch_script" >/dev/null 2>&1 &
-    elif command -v lxterminal >/dev/null 2>&1; then
-        lxterminal -e bash "$watch_script" >/dev/null 2>&1 &
-    elif command -v xfce4-terminal >/dev/null 2>&1; then
-        printf -v watch_command 'bash %q' "$watch_script"
-        xfce4-terminal --command="$watch_command" >/dev/null 2>&1 &
-    elif command -v xterm >/dev/null 2>&1; then
-        xterm -e bash "$watch_script" >/dev/null 2>&1 &
-    elif command -v kitty >/dev/null 2>&1; then
-        kitty bash "$watch_script" >/dev/null 2>&1 &
-    elif command -v alacritty >/dev/null 2>&1; then
-        alacritty -e bash "$watch_script" >/dev/null 2>&1 &
-    elif command -v foot >/dev/null 2>&1; then
-        foot bash "$watch_script" >/dev/null 2>&1 &
-    else
-        log "No supported terminal emulator was found; skipping automatic monitor launch."
-        return 1
-    fi
-
-    log "Opened a terminal running GitHub onboarding (when configured) and discord-api-trace watch."
-    return 0
+    log "Could not locate nohup; use the Discord API Trace desktop launcher."
+    return 1
 }
 
 install_application() {
     local os_name archive manifest expected_hash actual_hash
     local extract_root project_root python_command venv_dir cli_path command_path
-    local watch_script mac_command
+    local gui_path icon_path
 
     os_name="$(uname -s 2>/dev/null || printf 'unknown')"
     case "$os_name" in
@@ -314,11 +289,16 @@ install_application() {
     "$python_command" -m venv "$venv_dir" \
         || die "Could not create the Python virtual environment."
     "$venv_dir/bin/python" -m pip install --disable-pip-version-check --upgrade pip
-    "$venv_dir/bin/python" -m pip install --disable-pip-version-check --upgrade "$INSTALL_DIR"
+    "$venv_dir/bin/python" -m pip install --disable-pip-version-check --upgrade "$INSTALL_DIR[quic]"
 
     cli_path="$venv_dir/bin/discord-api-trace"
     [[ -x "$cli_path" ]] || die "The CLI executable was not created by pip."
     "$cli_path" --version >/dev/null || die "The installed CLI self-test failed."
+
+    gui_path="$venv_dir/bin/discord-api-trace-gui"
+    [[ -x "$gui_path" ]] || die "The cross-platform dashboard launcher was not created by pip."
+    "$venv_dir/bin/python" -c 'from pathlib import Path; import discord_api_trace.gui as gui; assert (Path(gui.__file__).parent / "web" / "index.html").is_file()' \
+        || die "The cross-platform web dashboard assets are missing from the installed package."
 
     mkdir -p "$BIN_DIR"
     command_path="$BIN_DIR/discord-api-trace"
@@ -326,12 +306,11 @@ install_application() {
         die "Refusing to overwrite an existing non-symlink: $command_path"
     fi
     ln -sfn "$cli_path" "$command_path"
+    ln -sfn "$gui_path" "$BIN_DIR/discord-api-trace-gui"
 
-    watch_script="$INSTALL_DIR/discord-api-trace-watch.sh"
-    mac_command="$INSTALL_DIR/discord-api-trace-watch.command"
-    write_monitor_launcher "$cli_path" "$watch_script"
-    cp "$watch_script" "$mac_command"
-    chmod 755 "$mac_command"
+    icon_path="$INSTALL_DIR/discord_api_trace/web/icons/icon.svg"
+    [[ -f "$icon_path" ]] || die "The dashboard app icon was not installed."
+    create_desktop_shortcut "$os_name" "$gui_path" "$icon_path"
 
     if [[ -f "$INSTALL_DIR/VERSION" ]]; then
         APP_VERSION="$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION")"
@@ -342,11 +321,11 @@ install_application() {
         *":$BIN_DIR:"*) ;;
         *) log "Add this directory to PATH if needed: $BIN_DIR" ;;
     esac
-    log "To authenticate manually later, run: discord-api-trace auth"
-    log "To monitor manually later, run: discord-api-trace watch"
-
-    if ! launch_monitor_terminal "$os_name" "$watch_script" "$mac_command"; then
-        log "Installation completed; automatic terminal launch was unavailable."
+    log "GUI launcher: $gui_path"
+    log "The responsive dashboard runs in a browser app window; no terminal is required."
+    log "iPhone/iPad support is provided by the installable HTTPS PWA."
+    if ! launch_desktop_dashboard "$os_name" "$gui_path"; then
+        log "Installation completed; open Discord API Trace from the desktop application launcher."
     fi
 }
 
