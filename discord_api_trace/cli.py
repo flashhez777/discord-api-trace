@@ -43,6 +43,7 @@ from .metrics import render_prometheus, render_vantage_prometheus
 from .network import probe_icmp_echo, probe_tcp_connect
 from .diagnostics import run_network_diagnostics
 from .state import StateStore
+from .tls import create_verified_ssl_context
 from .telemetry import (
     _gateway_uri,
     collect_telemetry,
@@ -696,7 +697,12 @@ def cmd_agent(args: argparse.Namespace) -> int:
     }
     # Keep one HTTP client alive for the agent process so repeated uploads
     # reuse HTTPS/TCP connections instead of handshaking on every sample.
-    with httpx.Client(timeout=args.upload_timeout, follow_redirects=False) as client:
+    with httpx.Client(
+        timeout=args.upload_timeout,
+        follow_redirects=False,
+        trust_env=True,
+        verify=create_verified_ssl_context(),
+    ) as client:
         args.agent_config["client"] = client
         return cmd_ping(args)
 
@@ -1207,7 +1213,12 @@ def cmd_auth(args: argparse.Namespace) -> int:
         return 2
 
     try:
-        with httpx.Client(timeout=15.0, follow_redirects=False) as client:
+        with httpx.Client(
+            timeout=15.0,
+            follow_redirects=False,
+            trust_env=True,
+            verify=create_verified_ssl_context(),
+        ) as client:
             device = request_device_authorization(client, client_id)
             console.print("\n[bold cyan]Discord API Trace · GitHub authorization[/bold cyan]")
             console.print(f"Open: [link={device.verification_uri}]{device.verification_uri}[/link]")
