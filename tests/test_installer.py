@@ -101,3 +101,49 @@ def test_windows_installer_registers_always_running_logon_task():
     assert "-RestartCount 99" in installer
     assert "Start-ScheduledTask -TaskName" in installer
     assert "Skipping immediate dashboard launch" in installer
+
+
+
+def test_powershell_installer_preflights_paths_retries_downloads_and_validates_archives():
+    installer = Path("install.ps1").read_text(encoding="utf-8")
+
+    assert "function Test-SafeInstallDirectory" in installer
+    assert "function Invoke-DownloadWithRetry" in installer
+    assert "function Assert-ReleaseArchive" in installer
+    assert "Stop-ExistingStartupTask" in installer
+    assert "Invoke-DownloadWithRetry -Uri" in installer
+    assert "Assert-ReleaseArchive -ArchivePath" in installer
+
+
+def test_shell_installer_validates_targets_and_release_archive_entries():
+    installer = Path("install.sh").read_text(encoding="utf-8")
+
+    assert "validate_install_paths()" in installer
+    assert "validate_archive_entries()" in installer
+    assert "expected_sha256()" in installer
+    assert "conflicting checksums" in installer
+    assert "validate_install_paths" in installer
+    assert "validate_archive_entries" in installer
+
+
+def test_shell_installer_escapes_systemd_and_macos_launch_agent_paths():
+    installer = Path("install.sh").read_text(encoding="utf-8")
+
+    assert "systemd_quote()" in installer
+    assert "xml_escape()" in installer
+    assert 'WorkingDirectory=$(systemd_quote "$INSTALL_DIR")' in installer
+    assert '<string>$(xml_escape "$gui_path")</string>' in installer
+
+
+def test_shell_installer_uses_release_version_in_macos_bundle():
+    installer = Path("install.sh").read_text(encoding="utf-8")
+
+    assert "APP_VERSION=.*VERSION" in installer
+    assert '<string>0.11.1</string>' not in installer
+
+
+def test_shell_installer_refuses_to_overwrite_unrelated_launcher_files():
+    installer = Path("install.sh").read_text(encoding="utf-8")
+
+    assert "gui_link" in installer
+    assert "Refusing to overwrite an existing non-symlink" in installer
