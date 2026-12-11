@@ -107,7 +107,6 @@ Attach the output of `discord-api-trace doctor --json` only after checking that 
 - [Discord brand guidelines](https://discord.com/branding)
 - [Simple Icons Discord source artwork](https://github.com/simple-icons/simple-icons/blob/develop/icons/discord.svg)
 
-
 ## Advanced protocol diagnostics
 
 Run the full, bounded network matrix from the affected machine:
