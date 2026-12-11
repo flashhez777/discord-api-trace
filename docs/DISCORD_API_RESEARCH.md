@@ -12,7 +12,7 @@ This document is a technical research index, not a promise that Discord's API be
 3. Discord's `discord-api-spec` repository contains a standard OpenAPI file and a separate preview file. The repository warns that the public preview may change without notice and directs developers to follow the docs when they disagree.
 4. Wrapper libraries, community posts, and issue threads can help find edge cases but are not authoritative statements of platform behavior.
 
-## Current publication scanner behavior (v0.7.2)
+## Current publication scanner behavior (v0.7.3)
 
 Discord API Trace performs read-only GET requests to public source material and stores compact local state.
 
@@ -31,18 +31,20 @@ The changelog/docs/OpenAPI scanner monitors public artifacts, not a complete Dis
 
 A history-gap warning is emitted when a saved documentation/spec commit head is outside the 100-commit fetch window. A source's validators and baseline advance only after that source fetch and parse succeeds.
 
-## Current live telemetry behavior (v0.7.2)
+## Current live telemetry behavior (v0.7.3)
 
 Live telemetry is separate from the publication scanner:
 
 - **Web/API:** Checks Discord Web and the documented unauthenticated Get Gateway REST endpoint.
 - **Gateway:** Measures direct TCP/443 connection RTT to the returned Gateway host, times the WebSocket connect call separately from the Hello wait (opcode 10), validates the advertised heartbeat interval, measures one WebSocket Ping/Pong RTT, and closes without sending Identify.
+- **HTTP/TLS transport:** Uses verified HTTPS with HTTPX environment proxy and CA configuration intact, explicit connect/read/write/pool timeouts, a bounded keep-alive pool, and small bounded retries for idempotent GET connection failures before response headers. Statuspage incident and maintenance feeds receive a longer connect/read window and two retries; HTTP 429 responses are not retried automatically.
 - **Documentation/CDN/media/invites:** Measures local HTTPS/DNS/TLS reachability for the public Discord sites and direct TCP/443 handshake RTT to the resolved service edge. A dedicated CDN probe requests the public Discord Developers server icon as animated AVIF (`.avif?size=64&animated=true`) and verifies both the `image/avif` content type and the ISO BMFF AVIF file-type brand.
 - **Continuous ping:** Provides true ICMP Echo measurements with a one-second default cadence, target selection (Gateway, REST host, Web, CDN, media proxy, invite edge, Statuspage, docs or all), optional finite count, JSON-lines output and rolling min/average/median/max/jitter/failed-sample statistics. Windows IPv4 uses the native IP Helper API; Windows IPv6 and Linux/macOS use the native ping utility. Auto mode uses clearly labelled direct TCP-connect RTT fallback when ICMP is unavailable or blocked; forced ICMP does not silently fall back.
 - **Statuspage:** Reads the public Statuspage summary endpoint and dynamically enumerates status components, groups, Voice-region children, active incidents and upcoming maintenance. It also polls the documented incidents and scheduled-maintenance history endpoints every five minutes to retain resolved incidents and completed maintenance.
 - **Change detection:** Detects local probe transitions, Statuspage rollup/component transitions, and new or updated incident/maintenance entries.
 - **Multi-vantage:** Optional remote agents reuse the same ICMP-first/TCP-fallback probe engine and send HMAC-authenticated samples to a loopback-only collector behind an HTTPS reverse proxy. Per-agent keys are unique, timestamp/nonce replay protection is persistent, and SQLite retention is bounded. Agent-reported region labels are never presented as verified geolocation.
 - **Metrics:** Stores HTTP request latency, TTFB, body-download duration, direct TCP connect RTT and Gateway Ping/Pong RTT independently in rolling samples. Status reports p50/p95, packet-loss percentage and historical RTT. Prometheus exports local and remote-vantage metrics plus upstream rate-limit retry delays.
+- **Console UX:** `watch` renders a single refreshing Rich dashboard without startup banners, per-probe INFO log spam, or cadence chatter. Detailed diagnostics remain in the rotating JSON log file. The packaged Discord icon is applied to classic Windows console windows where supported.
 - **State:** Schema v4 stores telemetry, history-feed baselines, Gateway cache and scanner state. Cross-process locking and merge-safe atomic writes prevent concurrent scanner/telemetry processes from clobbering each other's changes.
 
 ### Reliability and diagnostics
@@ -51,6 +53,13 @@ HTTP response bodies are bounded by per-target byte caps. JSON payloads are pars
 
 The optional `doctor` command checks the local Python runtime, state read/write access, DNS and proxy configuration. It reports proxy schemes and bypass decisions only, never proxy URLs, usernames or passwords. JSON watch output is one compact object per sample on stdout, while operator notices remain on stderr. The sample interval is measured start-to-start rather than adding probe execution time to the configured interval.
 
+### TLS, proxies and network recovery
+
+HTTP requests continue to use normal certificate and hostname validation. HTTPX environment proxy settings remain enabled, including `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`, `SSL_CERT_FILE` and `SSL_CERT_DIR`. A TLS interception proxy must have its issuing CA trusted by the local runtime; the monitor never sets `verify=False`.
+
+The transport distinguishes connect, read, write and connection-pool timeouts. The global probe client uses 12-second connect, 20-second read, 10-second write and 10-second pool limits with a 16-connection bounded pool. Statuspage incident and maintenance history use 20-second connect and 30-second read limits, with at most two retries for connection/TLS/proxy setup errors before response headers. Retries are only used for idempotent GET requests; response-body failures and HTTP 429 responses are not retried.
+
+A common cause of HTTPX's `_ssl.c:1130: The handshake operation timed out` is an `HTTPS_PROXY` value using an `https://` scheme when the proxy listener only supports plain HTTP CONNECT. In that case the proxy URL scheme should be `http://` (for example `http://proxy-host:port`); the connection to the Discord destination remains HTTPS and certificate-verified. This is not a universal diagnosis: VPNs, firewalls, interception certificates, routing, DNS, IPv4/IPv6 paths, server-side load and local clock/CA problems can also cause TLS failures. Use `discord-api-trace doctor` and [network/TLS troubleshooting](NETWORKING_TROUBLESHOOTING.md) to investigate. Never paste proxy URLs or credentials into issue reports.
 ### Worldwide telemetry boundary
 
 Voice-region states come from Discord's own public Statuspage. DNS, direct TCP/443 connect RTT, HTTP timings, TLS and Gateway WebSocket Ping/Pong RTT are measured from the machine running the monitor. ICMP Echo RTT uses the native Windows IP Helper path for IPv4, the native ping utility for Windows IPv6 and Linux/macOS, and a separately labelled direct TCP-connect fallback in auto mode when ICMP is unavailable or blocked. TCP connect RTT is not an ICMP Echo measurement and does not include application/server processing time.
@@ -132,6 +141,8 @@ The current audit uses the official [`discord/discord-api-docs`](https://github.
 - Validate rate-limit numeric values as finite and non-negative before storing them.
 - Export the measured retry delay as `discord_api_trace_probe_retry_after_seconds` for Prometheus.
 - Validate CDN AVIF responses using both the expected `image/avif` MIME type and the ISO BMFF `ftyp` brand, with regression coverage for expired assets and misleading content types.
+- Increase bounded HTTPS connect/read/pool timeouts, add safe pre-header retries for history-feed GETs, preserve certificate verification and proxy/CA environment behavior, and provide actionable proxy-handshake diagnostics.
+- Replace watch startup/INFO chatter with a compact refreshing Rich dashboard and bundle the Discord icon for classic Windows console windows.
 - Add a Linux/macOS installer that mirrors Windows first-run GitHub authorization and monitor launch behavior without storing GitHub access tokens.
 
 ## Primary references
