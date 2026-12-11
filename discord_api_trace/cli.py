@@ -1071,6 +1071,8 @@ def cmd_netdiag(args: argparse.Namespace) -> int:
         include_websocket=not args.no_websocket,
         include_http3=not args.no_http3,
         include_doq=not args.no_doq,
+        include_path=not args.no_path,
+        include_doh3=not args.no_doh3,
     )
     if args.json:
         print(json.dumps(result, indent=2))
@@ -1089,10 +1091,17 @@ def cmd_netdiag(args: argparse.Namespace) -> int:
             ("rtt_ms", "RTT"), ("avg_ms", "avg"), ("tcp_connect_ms", "TCP"),
             ("tls_handshake_ms", "TLS"), ("query_rtt_ms", "DNS"), ("ping_rtt_ms", "WS"),
             ("request_rtt_ms", "H3"), ("connect_ms", "connect"),
+            ("quic_connect_ms", "QUIC"),
         ):
             value = probe.get(key)
             if isinstance(value, (int, float)):
                 values.append(f"{label} {value:.2f} ms")
+        if probe.get("family"):
+            values.append(str(probe["family"]))
+        if probe.get("hop_count") is not None:
+            values.append(f"{probe['hop_count']} hops")
+        if probe.get("path_mtu_bytes") is not None:
+            values.append(f"PMTU {probe['path_mtu_bytes']} B")
         if probe.get("http_version"):
             values.append(str(probe["http_version"]))
         if probe.get("http_status") is not None:
@@ -1296,7 +1305,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     netdiag_parser = subparsers.add_parser(
         "netdiag",
-        help="Run advanced ICMP, DNS, IPv4/IPv6 TCP, UDP, TLS, HTTPS, WebSocket, DoQ and HTTP/3 RTT diagnostics",
+        help="Run advanced ICMP, Happy Eyeballs, route, DNS, TCP/UDP, TLS, HTTPS, WebSocket and QUIC diagnostics",
     )
     netdiag_parser.add_argument("--host", default="discord.com", help="Hostname to test (default: discord.com)")
     netdiag_parser.add_argument("--timeout", type=float, default=3.0, help="Per-probe timeout in seconds (0.2–30)")
@@ -1308,6 +1317,8 @@ def build_parser() -> argparse.ArgumentParser:
     netdiag_parser.add_argument("--no-websocket", action="store_true", help="Skip Discord Gateway WebSocket Ping/Pong")
     netdiag_parser.add_argument("--no-http3", action="store_true", help="Skip optional HTTP/3 over QUIC probe")
     netdiag_parser.add_argument("--no-doq", action="store_true", help="Skip optional DNS-over-QUIC probe")
+    netdiag_parser.add_argument("--no-doh3", action="store_true", help="Skip DNS-over-HTTPS over HTTP/3")
+    netdiag_parser.add_argument("--no-path", action="store_true", help="Skip native route tracing")
     netdiag_parser.add_argument("--json", action="store_true", help="Print the complete diagnostic report as JSON")
     netdiag_parser.set_defaults(func=cmd_netdiag)
 
