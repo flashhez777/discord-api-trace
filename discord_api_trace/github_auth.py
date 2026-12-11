@@ -49,6 +49,8 @@ class CommunityStatus:
     login: str
     repository_starred: bool
     maintainer_followed: bool
+    repository_star_exempt: bool = False
+    maintainer_follow_exempt: bool = False
 
     @property
     def complete(self) -> bool:
@@ -295,10 +297,25 @@ def check_community_status(
     if not isinstance(login, str) or not login.strip() or len(login) > 39:
         raise GitHubAuthError("GitHub returned an invalid authenticated-user profile.")
 
-    starred = _check_star(client, headers, repository_owner, repository_name)
-    followed = _check_follow(client, headers, login, maintainer_login)
+    # GitHub does not let an account star its own repository or follow itself.
+    # Treat those self-referential checks as exempt so the repository owner can
+    # run the tool without being blocked by an action GitHub itself disallows.
+    repository_star_exempt = login.casefold() == repository_owner.casefold()
+    maintainer_follow_exempt = login.casefold() == maintainer_login.casefold()
+    starred = (
+        True
+        if repository_star_exempt
+        else _check_star(client, headers, repository_owner, repository_name)
+    )
+    followed = (
+        True
+        if maintainer_follow_exempt
+        else _check_follow(client, headers, login, maintainer_login)
+    )
     return CommunityStatus(
         login=login,
         repository_starred=starred,
         maintainer_followed=followed,
+        repository_star_exempt=repository_star_exempt,
+        maintainer_follow_exempt=maintainer_follow_exempt,
     )
