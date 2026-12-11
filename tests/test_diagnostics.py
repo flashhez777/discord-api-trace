@@ -167,6 +167,345 @@ def test_dns_over_https_uses_http2_and_returns_dns_answer_metadata():
     assert result["answer_count"] == 1
 
 
+
+def test_dns_over_https_uses_shared_verified_ca_context(monkeypatch):
+    sentinel_context = object()
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+        http_version = "HTTP/2"
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"Status": 0, "Answer": []}
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def get(self, *_args, **_kwargs):
+            return FakeResponse()
+
+    monkeypatch.setattr(diagnostics, "create_verified_ssl_context", lambda: sentinel_context)
+
+    diagnostics.probe_dns_over_https(
+        "https://cloudflare-dns.com/dns-query",
+        "Cloudflare DoH",
+        "discord.com",
+        client_factory=FakeClient,
+    )
+
+    assert captured["verify"] is sentinel_context
+    assert captured["trust_env"] is True
+
+
+def test_https_probe_uses_shared_verified_ca_context(monkeypatch):
+    sentinel_context = object()
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+        http_version = "HTTP/2"
+        content = b"ok"
+        extensions = {}
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def get(self, _url):
+            return FakeResponse()
+
+    monkeypatch.setattr(diagnostics, "create_verified_ssl_context", lambda: sentinel_context)
+    monkeypatch.setattr(diagnostics.httpx, "Client", FakeClient)
+
+    result = diagnostics.probe_http("discord.com", http2=True)
+
+    assert result["status"] == "up"
+    assert captured["verify"] is sentinel_context
+    assert captured["trust_env"] is True
+
+
+def test_tls_handshake_probe_uses_shared_verified_ca_context(monkeypatch):
+    sentinel_context = object()
+    captured = {}
+
+    class FakeSecureSocket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def getpeercert(self, binary_form=False):
+            return b"verified-certificate" if binary_form else {}
+
+        def version(self):
+            return "TLSv1.3"
+
+        def cipher(self):
+            return ("TLS_AES_128_GCM_SHA256", "TLSv1.3", 128)
+
+        def selected_alpn_protocol(self):
+            return "h2"
+
+    class FakeContext:
+        minimum_version = None
+
+        def set_alpn_protocols(self, protocols):
+            captured["alpn_protocols"] = protocols
+
+        def wrap_socket(self, raw_socket, *, server_hostname):
+            captured["raw_socket"] = raw_socket
+            captured["server_hostname"] = server_hostname
+            return FakeSecureSocket()
+
+    context = FakeContext()
+    monkeypatch.setattr(diagnostics, "create_verified_ssl_context", lambda: sentinel_context)
+    # Use a context object with the SSLContext API, while checking the factory
+    # is the shared verified-context factory used by the other transports.
+    sentinel_context = context
+    monkeypatch.setattr(
+        diagnostics.socket,
+        "create_connection",
+        lambda address, timeout: captured.update(address=address, timeout=timeout) or object(),
+    )
+
+    result = diagnostics.probe_tls_handshake("discord.com", timeout=1.0)
+
+    assert result["status"] == "up"
+    assert captured["server_hostname"] == "discord.com"
+    assert captured["alpn_protocols"] == ["h2", "http/1.1"]
+
+
+def test_dns_over_tls_uses_shared_verified_ca_context_by_default(monkeypatch):
+    captured = {}
+
+    class FakeSecureSocket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def settimeout(self, _timeout):
+            pass
+
+        def sendall(self, _data):
+            pass
+
+        def version(self):
+            return "TLSv1.3"
+
+        def cipher(self):
+            return ("TLS_AES_128_GCM_SHA256", "TLSv1.3", 128)
+
+        def recv(self, _length):
+            return b""
+
+    class FakeContext:
+        def set_alpn_protocols(self, protocols):
+            captured["alpn"] = protocols
+
+        def wrap_socket(self, raw, *, server_hostname):
+            captured["raw"] = raw
+            captured["server_hostname"] = server_hostname
+            raise RuntimeError("verified context reached")
+
+    context = FakeContext()
+    monkeypatch.setattr(diagnostics, "create_verified_ssl_context", lambda: context)
+
+    with pytest.raises(RuntimeError, match="verified context reached"):
+        diagnostics.probe_dns_over_tls(
+            "1.1.1.1",
+            "one.one.one.one",
+            "discord.com",
+            connector=lambda *_args, **_kwargs: "raw-socket",
+        )
+
+    assert captured["raw"] == "raw-socket"
+    assert captured["server_hostname"] == "one.one.one.one"
+    assert captured["alpn"] == ["dot"]
+
+
+def test_gateway_websocket_probe_uses_shared_verified_ca_context_and_proxy(monkeypatch):
+    from websockets.sync import client as websocket_client
+
+    sentinel_context = object()
+    captured = {}
+
+    class FakeWaiter:
+        def wait(self, timeout):
+            return True
+
+    class FakeWebSocket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def recv(self, timeout):
+            return json.dumps({"op": 10, "d": {"heartbeat_interval": 41250}})
+
+        def ping(self):
+            return FakeWaiter()
+
+    def fake_connect(uri, **kwargs):
+        captured["uri"] = uri
+        captured.update(kwargs)
+        return FakeWebSocket()
+
+    monkeypatch.setattr(diagnostics, "create_verified_ssl_context", lambda: sentinel_context)
+    monkeypatch.setattr(websocket_client, "connect", fake_connect)
+
+    result = diagnostics.probe_gateway_websocket(timeout=1.0)
+
+    assert result["status"] == "up"
+    assert captured["ssl"] is sentinel_context
+    assert captured["proxy"] is True
+    assert captured["uri"].startswith("wss://gateway.discord.gg/")
+
+
+def test_quic_trust_configuration_appends_custom_ca_to_certifi_bundle(monkeypatch, tmp_path):
+    import ssl
+    import certifi
+
+    from discord_api_trace.tls import configure_aioquic_trust
+
+    default_bundle = b"-----BEGIN CERTIFICATE-----\\ndefault-root\\n-----END CERTIFICATE-----"
+    additional_ca = b"-----BEGIN CERTIFICATE-----\\norganization-root\\n-----END CERTIFICATE-----"
+    default_file = tmp_path / "certifi.pem"
+    ca_file = tmp_path / "organization-root.pem"
+    default_file.write_bytes(default_bundle)
+    ca_file.write_bytes(additional_ca)
+    monkeypatch.setattr(certifi, "where", lambda: str(default_file))
+    monkeypatch.setenv("DISCORD_API_TRACE_CA_FILE", str(ca_file))
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+
+    class FakeQuicConfiguration:
+        def __init__(self):
+            self.verify_mode = ssl.CERT_REQUIRED
+            self.locations = None
+
+        def load_verify_locations(self, **kwargs):
+            self.locations = kwargs
+
+    configuration = FakeQuicConfiguration()
+    configure_aioquic_trust(configuration)
+
+    assert configuration.verify_mode == ssl.CERT_REQUIRED
+    assert configuration.locations["cadata"] == default_bundle + b"\\n" + additional_ca
+    assert "capath" not in configuration.locations
+
+
+def test_network_diagnostics_resolves_dual_stack_once_and_reuses_addresses(monkeypatch):
+    address_info = [
+        (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("2001:db8::8", 443, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("203.0.113.8", 443)),
+    ]
+    resolver_calls = []
+    tcp_calls = []
+    happy_answers = []
+
+    def fake_resolve(host, port, *, socktype):
+        resolver_calls.append((host, port, socktype))
+        return address_info, 1.25, None, 1
+
+    def fake_tcp(host, **kwargs):
+        tcp_calls.append(kwargs["addresses"])
+        return {"status": "up", "transport": "direct_tcp_connect"}
+
+    def fake_happy(host, **kwargs):
+        answers = kwargs["resolver"](host, kwargs["port"], socket.AF_UNSPEC, socket.SOCK_STREAM)
+        happy_answers.extend(answers)
+        return {"status": "up", "transport": "happy_eyeballs_tcp"}
+
+    monkeypatch.setattr(diagnostics, "resolve_address_info", fake_resolve)
+    monkeypatch.setattr(diagnostics, "probe_tcp_connect", fake_tcp)
+    monkeypatch.setattr(
+        diagnostics,
+        "probe_tls_handshake",
+        lambda *_args, **_kwargs: {"status": "up", "transport": "tls_over_tcp"},
+    )
+    monkeypatch.setattr(
+        diagnostics,
+        "probe_http",
+        lambda *_args, **_kwargs: {"status": "up", "transport": "https"},
+    )
+    monkeypatch.setattr(diagnostics, "probe_happy_eyeballs", fake_happy)
+    monkeypatch.setattr(
+        diagnostics,
+        "probe_dns_server",
+        lambda *_args, **_kwargs: {"status": "up", "transport": "dns_udp"},
+    )
+
+    report = diagnostics.run_network_diagnostics(
+        "discord.com",
+        timeout=0.5,
+        samples=1,
+        include_udp=False,
+        include_doh=False,
+        include_dot=False,
+        include_icmp=False,
+        include_websocket=False,
+        include_http3=False,
+        include_doq=False,
+        include_path=False,
+        include_doh3=False,
+    )
+
+    assert resolver_calls == [("discord.com", 443, socket.SOCK_STREAM)]
+    assert [item[0] for item in happy_answers] == [socket.AF_INET6, socket.AF_INET]
+    assert set(tuple(item) for item in tcp_calls) == {
+        ("203.0.113.8", "2001:db8::8"),
+        ("203.0.113.8",),
+        ("2001:db8::8",),
+    }
+    system_dns = next(item for item in report["probes"] if item["name"] == "System DNS")
+    assert system_dns["ipv4"] == ["203.0.113.8"]
+    assert system_dns["ipv6"] == ["2001:db8::8"]
+    assert system_dns["attempts"] == 1
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (OSError(11001, "getaddrinfo failed"), "WSAHOST_NOT_FOUND"),
+        (
+            __import__("ssl").SSLCertVerificationError(
+                1,
+                "[SSL: CERTIFICATE_VERIFY_FAILED] self-signed certificate in certificate chain",
+            ),
+            "TLS certificate verification failed",
+        ),
+    ],
+)
+def test_safe_probe_gives_actionable_dns_and_tls_messages(error, expected):
+    def fail():
+        raise error
+
+    result = diagnostics._safe_probe("test", "TLS", fail)
+
+    assert result["status"] == "down"
+    assert expected in result["error"]
+
 def test_dns_over_https_rejects_non_https_endpoint():
     with pytest.raises(ValueError, match="HTTPS"):
         diagnostics.probe_dns_over_https("http://resolver.example/dns-query", "test", "discord.com")
