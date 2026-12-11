@@ -234,6 +234,8 @@ def test_posix_installers_keep_errors_visible_and_smoke_test_python_venvs():
     installer = Path('install.sh').read_text(encoding='utf-8')
 
     assert 'probe_python_venv()' in installer
+    assert 'MINGW*|MSYS*|CYGWIN*' in installer
+    assert 'Skipped POSIX Python venv smoke test under a Windows compatibility shell' in installer
     assert 'No Python 3.11+ runtime passed the virtual-environment and pip smoke test' in installer
     assert 'python_command" -m venv "$probe_dir"' in installer
     assert '"$probe_python" -m pip --version' in installer

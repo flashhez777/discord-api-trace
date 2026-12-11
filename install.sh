@@ -138,9 +138,18 @@ run_self_tests() {
     [[ "$(absolute_path "/")" == "/" ]] || die "Filesystem root normalization self-test failed."
     [[ "$RELEASE_BASE" == "https://github.com/flashhez777/discord-api-trace/releases/latest/download" ]] \
         || die "Release URL self-test failed."
-    local python_command
-    python_command="$(find_python)" || die "Python venv smoke test failed."
-    log "Python virtual-environment smoke test passed using $python_command."
+    case "$(uname -s 2>/dev/null || printf 'unknown')" in
+        MINGW*|MSYS*|CYGWIN*)
+            # install.sh is for Linux/macOS. CI runs its self-test under Git Bash
+            # on Windows too, but a POSIX /tmp venv is not a Windows venv test.
+            log "Skipped POSIX Python venv smoke test under a Windows compatibility shell; use install.ps1 for Windows."
+            ;;
+        *)
+            local python_command
+            python_command="$(find_python)" || die "Python venv smoke test failed."
+            log "Python virtual-environment smoke test passed using $python_command."
+            ;;
+    esac
     rm -rf "$temp_dir"
     log "self-test passed (no downloads or system changes)."
 }
