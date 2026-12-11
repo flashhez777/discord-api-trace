@@ -180,3 +180,18 @@ def test_shell_installer_validates_zip_symlinks_and_uses_unique_launcher_temps()
     assert '"$command_path.tmp.$$"' in installer
     assert '"$gui_link.tmp.$$"' in installer
     assert "installer-" in installer
+
+
+
+def test_application_version_metadata_is_synchronized():
+    version = Path("VERSION").read_text(encoding="utf-8").strip()
+    project = Path("pyproject.toml").read_text(encoding="utf-8")
+    package = Path("discord_api_trace/__init__.py").read_text(encoding="utf-8")
+    html = Path("discord_api_trace/web/index.html").read_text(encoding="utf-8")
+    worker = Path("discord_api_trace/web/sw.js").read_text(encoding="utf-8")
+
+    assert 'version = "' + version + '"' in project
+    assert '__version__ = "' + version + '"' in package
+    assert "Version " + version in html
+    assert 'id="footer-version">' + version + "</span>" in html
+    assert "discord-api-trace-pwa-v" + version in worker
