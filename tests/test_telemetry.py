@@ -1066,3 +1066,94 @@ def test_raw_openssl_handshake_timeout_mentions_https_proxy_scheme_when_configur
     assert "user" not in message
     assert "secret" not in message
     assert "proxy.example" not in message
+
+
+def test_create_http_client_uses_explicit_verified_system_ca_context(monkeypatch):
+    sentinel_context = object()
+    captured = {}
+
+    def fake_client(**kwargs):
+        captured.update(kwargs)
+        return "client"
+
+    monkeypatch.setattr(telemetry, "_create_verified_ssl_context", lambda: sentinel_context)
+    monkeypatch.setattr(telemetry.httpx, "Client", fake_client)
+
+    client = telemetry.create_http_client()
+
+    assert client == "client"
+    assert captured["verify"] is sentinel_context
+    assert captured["trust_env"] is True
+
+
+def test_verified_ssl_context_keeps_hostname_and_certificate_validation_enabled(monkeypatch):
+    import ssl
+
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+
+    context = telemetry._create_verified_ssl_context()
+
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname is True
+
+
+def test_verified_ssl_context_loads_explicit_extra_ca_bundle(monkeypatch):
+    import certifi
+
+    monkeypatch.setenv("SSL_CERT_FILE", certifi.where())
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+
+    context = telemetry._create_verified_ssl_context()
+
+    assert context.verify_mode == __import__("ssl").CERT_REQUIRED
+    assert context.check_hostname is True
+
+
+def test_resolve_host_retries_transient_system_dns_failures(monkeypatch):
+    calls = []
+
+    def flaky_getaddrinfo(host, port, *, type):
+        calls.append((host, port, type))
+        if len(calls) < 3:
+            raise OSError(11001, "getaddrinfo failed")
+        return [
+            (telemetry.socket.AF_INET, telemetry.socket.SOCK_STREAM, 6, "", ("203.0.113.10", port)),
+        ]
+
+    monkeypatch.setattr(telemetry.socket, "getaddrinfo", flaky_getaddrinfo)
+    monkeypatch.setattr(telemetry.time, "sleep", lambda _seconds: None)
+
+    addresses, _latency_ms, error = telemetry.resolve_host("discord.com")
+
+    assert len(calls) == 3
+    assert addresses == ["203.0.113.10"]
+    assert error is None
+
+
+def test_dns_resolution_error_has_actionable_diagnostic():
+    request = httpx.Request("GET", "https://discord.com/")
+    error = httpx.ConnectError("[Errno 11001] getaddrinfo failed", request=request)
+
+    message = telemetry._transport_error_message(error)
+
+    assert "DNS name resolution failed" in message
+    assert "configured DNS server" in message
+    assert "VPN" in message
+
+
+def test_self_signed_certificate_error_explains_system_ca_trust_without_disabling_tls():
+    request = httpx.Request("GET", "https://discord.com/")
+    error = httpx.ConnectError(
+        "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: "
+        "self-signed certificate in certificate chain",
+        request=request,
+    )
+
+    message = telemetry._transport_error_message(error)
+
+    assert "system certificate trust store" in message
+    assert "SSL_CERT_FILE" in message
+    assert "install the issuing root CA" in message
+    assert "Do not disable certificate verification" in message
+
