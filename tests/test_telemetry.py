@@ -121,6 +121,13 @@ def make_http_client(*, outage=False, status=None):
             return httpx.Response(200, json={"page": status["page"], "scheduled_maintenances": []}, request=request)
         if outage and request.url.host == "discord.com" and request.url.path == "/":
             return httpx.Response(503, text="unavailable", request=request)
+        if request.url.host == "cdn.discordapp.com" and request.url.path.endswith(".avif"):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "image/avif"},
+                content=b"test-avif-image",
+                request=request,
+            )
         return httpx.Response(200, text="ok", request=request)
 
     return httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
@@ -259,6 +266,13 @@ def test_api_probe_does_not_send_a_discord_token(tmp_path):
             return httpx.Response(200, json={"page": status_payload()["page"], "incidents": []}, request=request)
         if request.url.path == "/api/v2/scheduled-maintenances.json":
             return httpx.Response(200, json={"page": status_payload()["page"], "scheduled_maintenances": []}, request=request)
+        if request.url.host == "cdn.discordapp.com" and request.url.path.endswith(".avif"):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "image/avif"},
+                content=b"test-avif-image",
+                request=request,
+            )
         return httpx.Response(200, text="ok", request=request)
 
     http = httpx.Client(transport=httpx.MockTransport(handler))
@@ -337,6 +351,13 @@ def test_gateway_url_is_cached_between_live_samples(tmp_path):
             return httpx.Response(200, json={"url": "wss://gateway.discord.gg/"}, request=request)
         if request.url.path == "/api/v2/summary.json":
             return httpx.Response(200, json=status_payload(), request=request)
+        if request.url.host == "cdn.discordapp.com" and request.url.path.endswith(".avif"):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "image/avif"},
+                content=b"test-avif-image",
+                request=request,
+            )
         return httpx.Response(200, text="ok", request=request)
 
     http = httpx.Client(transport=httpx.MockTransport(handler))
@@ -378,6 +399,13 @@ def test_failed_cached_gateway_connection_refreshes_url_once(tmp_path):
             )
         if request.url.path == "/api/v2/summary.json":
             return httpx.Response(200, json=status_payload(), request=request)
+        if request.url.host == "cdn.discordapp.com" and request.url.path.endswith(".avif"):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "image/avif"},
+                content=b"test-avif-image",
+                request=request,
+            )
         return httpx.Response(200, text="ok", request=request)
 
     def connect(uri, **_kwargs):
@@ -570,6 +598,13 @@ def test_status_history_endpoints_capture_resolved_incidents_and_completed_maint
             return httpx.Response(200, json={"page": status_payload()["page"], "incidents": [incident]}, request=request)
         if request.url.path == "/api/v2/scheduled-maintenances.json":
             return httpx.Response(200, json={"page": status_payload()["page"], "scheduled_maintenances": [maintenance]}, request=request)
+        if request.url.host == "cdn.discordapp.com" and request.url.path.endswith(".avif"):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "image/avif"},
+                content=b"test-avif-image",
+                request=request,
+            )
         return httpx.Response(200, text="ok", request=request)
 
     result = collect_telemetry(
@@ -599,6 +634,13 @@ def test_status_history_is_throttled_between_deep_refreshes(tmp_path):
         if request.url.path == "/api/v2/scheduled-maintenances.json":
             calls["maintenances"] += 1
             return httpx.Response(200, json={"page": status_payload()["page"], "scheduled_maintenances": []}, request=request)
+        if request.url.host == "cdn.discordapp.com" and request.url.path.endswith(".avif"):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "image/avif"},
+                content=b"test-avif-image",
+                request=request,
+            )
         return httpx.Response(200, text="ok", request=request)
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
@@ -628,6 +670,13 @@ def test_history_feed_failure_does_not_change_live_service_rollup(tmp_path):
             return httpx.Response(200, json=status_payload(), request=request)
         if request.url.path in ("/api/v2/incidents.json", "/api/v2/scheduled-maintenances.json"):
             return httpx.Response(503, text="history temporarily unavailable", request=request)
+        if request.url.host == "cdn.discordapp.com" and request.url.path.endswith(".avif"):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "image/avif"},
+                content=b"test-avif-image",
+                request=request,
+            )
         return httpx.Response(200, text="ok", request=request)
 
     result = collect_telemetry(
@@ -685,7 +734,14 @@ def test_resolved_incident_is_logged_once_with_final_state(tmp_path):
                 return httpx.Response(200, json={"page": summary["page"], "incidents": [history_incident]}, request=request)
             if request.url.path == "/api/v2/scheduled-maintenances.json":
                 return httpx.Response(200, json={"page": summary["page"], "scheduled_maintenances": []}, request=request)
-            return httpx.Response(200, text="ok", request=request)
+            if request.url.host == "cdn.discordapp.com" and request.url.path.endswith(".avif"):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "image/avif"},
+                content=b"test-avif-image",
+                request=request,
+            )
+        return httpx.Response(200, text="ok", request=request)
         return httpx.Client(transport=httpx.MockTransport(handler))
 
     collect_telemetry(
