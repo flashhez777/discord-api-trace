@@ -7,6 +7,17 @@ set -Eeuo pipefail
 
 REPOSITORY="flashhez777/discord-api-trace"
 RELEASE_BASE="https://github.com/${REPOSITORY}/releases/latest/download"
+ARCHIVE_URL="${RELEASE_BASE}/discord-api-trace.zip"
+CHECKSUM_URL="${RELEASE_BASE}/SHA256SUMS"
+APP_VERSION="latest"
+TEMP_ROOT=""
+
+cleanup_temp_root() {
+    if [[ -n "${TEMP_ROOT:-}" && -d "$TEMP_ROOT" ]]; then
+        rm -rf "$TEMP_ROOT"
+    fi
+}
+trap cleanup_temp_root EXIT
 
 INSTALL_DIR="${DISCORD_API_TRACE_INSTALL_DIR:-${HOME:-}/.local/share/discord-api-trace}"
 BIN_DIR="${DISCORD_API_TRACE_BIN_DIR:-${HOME:-}/.local/bin}"
@@ -189,6 +200,7 @@ launch_monitor_terminal() {
     local os_name="$1"
     local watch_script="$2"
     local mac_command="$3"
+    local watch_command
 
     if ((NO_LAUNCH)); then
         log "Automatic monitor launch skipped (--no-launch)."
@@ -220,7 +232,8 @@ launch_monitor_terminal() {
     elif command -v lxterminal >/dev/null 2>&1; then
         lxterminal -e bash "$watch_script" >/dev/null 2>&1 &
     elif command -v xfce4-terminal >/dev/null 2>&1; then
-        xfce4-terminal --command="bash '$watch_script'" >/dev/null 2>&1 &
+        printf -v watch_command 'bash %q' "$watch_script"
+        xfce4-terminal --command="$watch_command" >/dev/null 2>&1 &
     elif command -v xterm >/dev/null 2>&1; then
         xterm -e bash "$watch_script" >/dev/null 2>&1 &
     elif command -v kitty >/dev/null 2>&1; then
@@ -239,7 +252,7 @@ launch_monitor_terminal() {
 }
 
 install_application() {
-    local os_name temp_root archive manifest expected_hash actual_hash
+    local os_name archive manifest expected_hash actual_hash
     local extract_root project_root python_command venv_dir cli_path command_path
     local watch_script mac_command
 
@@ -262,18 +275,17 @@ install_application() {
 
     INSTALL_DIR="$(absolute_path "$INSTALL_DIR")"
     BIN_DIR="$(absolute_path "$BIN_DIR")"
-    temp_root="$(mktemp -d "${TMPDIR:-/tmp}/discord-api-trace-install.XXXXXX")" \
+    TEMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/discord-api-trace-install.XXXXXX")" \
         || die "Could not create a temporary installation directory."
-    trap 'rm -rf "$temp_root"' EXIT
 
-    archive="$temp_root/discord-api-trace.zip"
-    manifest="$temp_root/SHA256SUMS"
-    extract_root="$temp_root/extracted"
+    archive="$TEMP_ROOT/discord-api-trace.zip"
+    manifest="$TEMP_ROOT/SHA256SUMS"
+    extract_root="$TEMP_ROOT/extracted"
 
     log "Downloading the latest Discord API Trace release."
-    download_file "$RELEASE_BASE/discord-api-trace.zip" "$archive" \
+    download_file "$ARCHIVE_URL" "$archive" \
         || die "Could not download the release archive."
-    download_file "$RELEASE_BASE/SHA256SUMS" "$manifest" \
+    download_file "$CHECKSUM_URL" "$manifest" \
         || die "Could not download the release SHA-256 manifest."
 
     expected_hash="$(awk '$2 == "discord-api-trace.zip" { print tolower($1); exit }' "$manifest")"
@@ -321,7 +333,10 @@ install_application() {
     cp "$watch_script" "$mac_command"
     chmod 755 "$mac_command"
 
-    log "Discord API Trace ${VERSION:-latest} installed in: $INSTALL_DIR"
+    if [[ -f "$INSTALL_DIR/VERSION" ]]; then
+        APP_VERSION="$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION")"
+    fi
+    log "Discord API Trace v${APP_VERSION} installed in: $INSTALL_DIR"
     log "CLI launcher: $command_path"
     case ":$PATH:" in
         *":$BIN_DIR:"*) ;;
