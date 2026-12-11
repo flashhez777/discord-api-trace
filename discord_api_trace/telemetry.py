@@ -203,13 +203,141 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+DNS_RESOLUTION_MAX_ATTEMPTS = 5
+DNS_RESOLUTION_RETRY_DELAYS = (0.2, 0.4, 0.8, 1.2)
+CA_FILE_ENV_VARS = ("SSL_CERT_FILE", "DISCORD_API_TRACE_CA_FILE")
+CA_DIR_ENV_VARS = ("SSL_CERT_DIR",)
+
+
+def _exception_chain(exc: BaseException) -> list[BaseException]:
+    """Return an exception and its causal/context chain without looping."""
+    chain: list[BaseException] = []
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen and len(chain) < 12:
+        chain.append(current)
+        seen.add(id(current))
+        current = current.__cause__ if current.__cause__ is not None else current.__context__
+    return chain
+
+
+def _exception_chain_text(exc: BaseException) -> str:
+    return " | ".join(str(item) for item in _exception_chain(exc)).casefold()
+
+
+def _is_certificate_verification_error(exc: BaseException) -> bool:
+    """Recognize certificate/hostname trust failures anywhere in an exception chain."""
+    markers = (
+        "certificate_verify_failed",
+        "certificate verify failed",
+        "self-signed certificate",
+        "unable to get local issuer certificate",
+        "hostname mismatch",
+        "certificate has expired",
+        "certificate is not yet valid",
+    )
+    return any(
+        isinstance(item, ssl.SSLCertVerificationError)
+        or any(marker in str(item).casefold() for marker in markers)
+        for item in _exception_chain(exc)
+    )
+
+
+def _is_dns_resolution_error(exc: BaseException) -> bool:
+    """Recognize OS resolver failures even when wrapped by HTTP/WebSocket libraries."""
+    if any(isinstance(item, socket.gaierror) for item in _exception_chain(exc)):
+        return True
+    lowered = _exception_chain_text(exc)
+    return (
+        "getaddrinfo failed" in lowered
+        or "temporary failure in name resolution" in lowered
+        or "name or service not known" in lowered
+        or "nodename nor servname provided" in lowered
+        or "wsa host not found" in lowered
+    )
+
+
+def _is_retryable_dns_error(exc: BaseException) -> bool:
+    """Retry transient resolver failures, including Windows WSAHOST_NOT_FOUND 11001.
+
+    WSAHOST_NOT_FOUND can be produced by Windows DNS-client/search-list behavior
+    and intermittent resolver failures. Other permanent EAI_* results are not
+    retried, avoiding repeated waits for invalid hostnames.
+    """
+    for item in _exception_chain(exc):
+        code = getattr(item, "winerror", None)
+        if code in (11001, 11002):
+            return True
+        if isinstance(item, socket.gaierror):
+            if item.errno in (
+                getattr(socket, "EAI_AGAIN", object()),
+                11001,
+                11002,
+            ):
+                return True
+        lowered = str(item).casefold()
+        if (
+            "temporary failure in name resolution" in lowered
+            or "temporary failure" in lowered and "name resolution" in lowered
+            or "getaddrinfo failed" in lowered
+            or "wsa host not found" in lowered
+        ):
+            return True
+    return False
+
+
+def _configured_ca_locations() -> list[tuple[str, Path, str]]:
+    """Return configured additional CA locations, with environment expansion."""
+    locations: list[tuple[str, Path, str]] = []
+    seen: set[str] = set()
+    for env_name, kind in (
+        *((name, "file") for name in CA_FILE_ENV_VARS),
+        *((name, "directory") for name in CA_DIR_ENV_VARS),
+    ):
+        raw = os.environ.get(env_name, "").strip()
+        if not raw:
+            continue
+        path = Path(os.path.expandvars(raw)).expanduser()
+        key = os.path.normcase(os.path.abspath(path))
+        if key in seen:
+            continue
+        seen.add(key)
+        locations.append((env_name, path, kind))
+    return locations
+
+
+def tls_trust_configuration_summary() -> dict[str, Any]:
+    """Describe CA configuration without exposing private filesystem paths."""
+    sources: dict[str, dict[str, bool]] = {}
+    for env_name, path, kind in _configured_ca_locations():
+        available = path.is_file() if kind == "file" else path.is_dir()
+        sources[env_name] = {"configured": True, "available": available}
+    for env_name in (*CA_FILE_ENV_VARS, *CA_DIR_ENV_VARS):
+        sources.setdefault(env_name, {"configured": False, "available": False})
+    return {
+        "verification": "required",
+        "system_trust_store": True,
+        "additional_ca_sources": sources,
+    }
+
+
 def resolve_host(host: str) -> tuple[list[str], float, str | None]:
-    """Resolve A/AAAA addresses using the OS resolver with bounded transient retries."""
+    """Resolve A/AAAA addresses through AF_UNSPEC with bounded transient retries."""
     started = time.perf_counter()
     last_error: OSError | None = None
-    for attempt in range(3):
+    attempts = 0
+    for attempt in range(DNS_RESOLUTION_MAX_ATTEMPTS):
+        attempts = attempt + 1
         try:
-            answers = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+            # AF_UNSPEC lets Windows return A and AAAA results in one resolver
+            # call; splitting family lookups can trigger WSAHOST_NOT_FOUND on
+            # affected Windows DNS-client/search-suffix configurations.
+            answers = socket.getaddrinfo(
+                host,
+                443,
+                family=socket.AF_UNSPEC,
+                type=socket.SOCK_STREAM,
+            )
             addresses = list(dict.fromkeys(str(item[4][0]) for item in answers if item and item[4]))
             elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
             if not addresses:
@@ -217,16 +345,19 @@ def resolve_host(host: str) -> tuple[list[str], float, str | None]:
             return addresses, elapsed_ms, None
         except OSError as exc:
             last_error = exc
-            if attempt < 2:
-                time.sleep(0.15 * (attempt + 1))
+            if attempt >= DNS_RESOLUTION_MAX_ATTEMPTS - 1 or not _is_retryable_dns_error(exc):
+                break
+            time.sleep(DNS_RESOLUTION_RETRY_DELAYS[attempt])
 
     elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
     detail = str(last_error)[:300] if last_error else "Unknown resolver failure"
     message = (
-        "DNS name resolution failed in the operating-system resolver after 3 attempts: "
-        f"{detail}. Check the active adapter's configured DNS server, VPN/corporate DNS, "
-        "and network connectivity. On Windows, inspect Get-DnsClientServerAddress and "
-        "run ipconfig /flushdns before retesting."
+        f"DNS name resolution failed in the operating-system resolver after {attempts} "
+        f"attempt(s): {detail}. Check the active adapter's configured DNS server, "
+        "VPN/corporate DNS policy, and resolver connectivity. On Windows, error 11001 "
+        "is WSAHOST_NOT_FOUND; inspect Get-DnsClientServerAddress, run "
+        "ipconfig /flushdns, and retest. Discord API Trace uses AF_UNSPEC to request "
+        "IPv4 and IPv6 answers together and retries transient resolver failures."
     )
     return [], elapsed_ms, message
 
@@ -235,8 +366,8 @@ def _create_verified_ssl_context() -> ssl.SSLContext:
     """Create a verified TLS context backed by the native OS CA store.
 
     truststore uses Windows CryptoAPI, macOS Security.framework, and the system
-    OpenSSL trust configuration on Linux. Explicit SSL_CERT_FILE/SSL_CERT_DIR
-    locations are additive, so managed/private root CAs remain configurable.
+    OpenSSL trust configuration on Linux. Approved custom CA files/directories
+    are additive to the OS store and never turn off certificate verification.
     """
     import truststore
 
@@ -244,10 +375,24 @@ def _create_verified_ssl_context() -> ssl.SSLContext:
     context.verify_mode = ssl.CERT_REQUIRED
     context.check_hostname = True
 
-    extra_ca_file = os.environ.get("SSL_CERT_FILE")
-    extra_ca_dir = os.environ.get("SSL_CERT_DIR")
-    if extra_ca_file or extra_ca_dir:
-        context.load_verify_locations(cafile=extra_ca_file, capath=extra_ca_dir)
+    for env_name, path, kind in _configured_ca_locations():
+        valid_location = path.is_file() if kind == "file" else path.is_dir()
+        if not valid_location:
+            expected = "PEM CA bundle file" if kind == "file" else "OpenSSL-hashed CA directory"
+            raise ValueError(
+                f"{env_name} is configured but does not point to an existing {expected}. "
+                "TLS certificate verification remains enabled."
+            )
+        try:
+            if kind == "file":
+                context.load_verify_locations(cafile=str(path))
+            else:
+                context.load_verify_locations(capath=str(path))
+        except (OSError, ssl.SSLError) as exc:
+            raise ValueError(
+                f"{env_name} could not be loaded as an additional trusted CA location. "
+                "Check that it contains valid CA certificates; TLS verification remains enabled."
+            ) from exc
 
     return context
 
@@ -364,25 +509,26 @@ def _transport_error_message(exc: BaseException, *, transport: str = "https") ->
     websocket_transport = transport == "websocket"
     https_proxy = _uses_tls_websocket_proxy() if websocket_transport else _uses_tls_https_proxy()
     proxy_name = "WSS_PROXY" if websocket_transport else "HTTPS_PROXY"
-    lowered = str(exc).casefold()
-    if (
-        "certificate_verify_failed" in lowered
-        or "self-signed certificate in certificate chain" in lowered
-    ):
+    lowered = _exception_chain_text(exc)
+    if _is_certificate_verification_error(exc):
         return (
-            "TLS certificate verification failed: the certificate chain presented by the "
-            "server or HTTPS-inspection proxy is not trusted by this machine. The monitor "
-            "uses the system certificate trust store; install the issuing root CA "
-            "from your network/security administrator into the system trusted root store, "
-            "or configure SSL_CERT_FILE with an approved PEM CA bundle. Do not install an "
-            "unverified certificate. Do not disable certificate verification."
+            "TLS certificate verification failed: the peer or HTTPS-inspection proxy "
+            "presented a certificate chain with an untrusted/self-signed issuer. The monitor "
+            "uses the native system certificate trust store plus optional SSL_CERT_FILE, "
+            "SSL_CERT_DIR, or DISCORD_API_TRACE_CA_FILE locations. Obtain the organization's "
+            "root CA and verify its SHA-256 fingerprint with the network/security administrator, "
+            "then install that approved CA in the system Trusted Root store or provide its "
+            "PEM bundle through one of those variables. Restart the monitor after changing "
+            "trust settings. Never trust an unknown certificate or disable certificate/hostname "
+            "verification."
         )
-    if isinstance(exc, socket.gaierror) or "getaddrinfo failed" in lowered:
+    if _is_dns_resolution_error(exc):
         return (
             "DNS name resolution failed: the operating-system resolver could not resolve "
-            "the destination hostname. Check the active adapter's configured DNS server, "
-            "VPN/corporate DNS and connectivity. On Windows, inspect Get-DnsClientServerAddress "
-            "and run ipconfig /flushdns. The monitor retries transient resolver failures."
+            "the destination hostname (including Windows WSAHOST_NOT_FOUND 11001). Check the "
+            "active adapter's configured DNS server, VPN/corporate DNS policy and resolver "
+            "connectivity. On Windows, inspect Get-DnsClientServerAddress, run "
+            "ipconfig /flushdns, and retest. The monitor retries bounded transient failures."
         )
     handshake_timeout = (
         "handshake operation timed out" in lowered
@@ -470,7 +616,12 @@ def _stream_with_connect_retries(
                 yield response
             return
         except retryable as exc:
-            if response_started or attempt >= target.connect_retries:
+            if (
+                response_started
+                or attempt >= target.connect_retries
+                or _is_certificate_verification_error(exc)
+                or (_is_dns_resolution_error(exc) and not _is_retryable_dns_error(exc))
+            ):
                 raise
             delay = min(0.25 * (2**attempt), 1.0)
             logger.debug(
@@ -965,35 +1116,16 @@ def _default_websocket_connect(uri: str, **kwargs: Any) -> Any:
 
 
 def _is_retryable_gateway_connect_error(exc: BaseException) -> bool:
-    """Recognize transient connection/TLS timeouts, including wrapped OSErrors.
+    """Recognize transient DNS/socket/TLS setup failures, including wrapped errors.
 
-    The WebSocket and proxy stacks may expose the same OpenSSL timeout as a
-    TimeoutError, ssl.SSLError, or a more generic OSError with a chained cause.
-    Certificate-verification failures are deliberately excluded.
+    Certificate-verification failures and permanent DNS errors are deliberately
+    excluded. A small retry budget is safe because the WebSocket handshake has
+    not yet completed and no Gateway Identify/authentication frame is sent.
     """
-    chain: list[BaseException] = []
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen and len(chain) < 8:
-        chain.append(current)
-        seen.add(id(current))
-        current = current.__cause__ if current.__cause__ is not None else current.__context__
-
-    certificate_failure_markers = (
-        "certificate_verify_failed",
-        "certificate verify failed",
-        "self-signed certificate",
-        "hostname mismatch",
-        "certificate has expired",
-        "certificate is not yet valid",
-    )
-    for item in chain:
-        message = str(item).casefold()
-        if (
-            isinstance(item, ssl.SSLCertVerificationError)
-            or any(marker in message for marker in certificate_failure_markers)
-        ):
-            return False
+    if _is_certificate_verification_error(exc):
+        return False
+    if _is_dns_resolution_error(exc):
+        return _is_retryable_dns_error(exc)
 
     handshake_timeout_markers = (
         "handshake operation timed out",
@@ -1004,7 +1136,7 @@ def _is_retryable_gateway_connect_error(exc: BaseException) -> bool:
         "connect timed out",
         "operation timed out",
     )
-    for item in chain:
+    for item in _exception_chain(exc):
         if isinstance(item, (TimeoutError, socket.timeout, httpx.ConnectTimeout)):
             return True
         message = str(item).casefold()
@@ -1017,7 +1149,6 @@ def _is_retryable_gateway_connect_error(exc: BaseException) -> bool:
                 return True
             if any(marker in message for marker in handshake_timeout_markers):
                 return True
-
     return False
 
 
