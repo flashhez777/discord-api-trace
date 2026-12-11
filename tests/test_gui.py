@@ -98,6 +98,7 @@ def test_background_monitor_collects_without_dashboard_requests_and_stops(tmp_pa
     monitor.start()
     try:
         assert sampled.wait(2)
+        assert monitor._ready_event.wait(2)
         assert monitor.snapshot() == {
             "timestamp": "2026-12-11T12:00:00+00:00",
             "overall": "operational",
