@@ -43,7 +43,13 @@ from .metrics import render_prometheus, render_vantage_prometheus
 from .network import probe_icmp_echo, probe_tcp_connect
 from .diagnostics import run_network_diagnostics
 from .state import StateStore
-from .telemetry import _gateway_uri, collect_telemetry, resolve_host, summarize_history
+from .telemetry import (
+    _gateway_uri,
+    collect_telemetry,
+    resolve_host,
+    summarize_history,
+    tls_trust_configuration_summary,
+)
 from .tracker import scan
 from .vantage import (
     VantageHTTPServer,
@@ -932,6 +938,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         for host in ("discord.com", "discord.gg", "discordstatus.com")
     }
     addresses, dns_ms, dns_error = resolve_host("discord.com")
+    tls_trust = tls_trust_configuration_summary()
 
     report = {
         "version": __version__,
@@ -958,6 +965,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 state.get("status_history_last_fetched_at") if state else None
             ),
         },
+        "tls": tls_trust,
         "network": {
             "proxy_schemes_configured": proxy_schemes,
             "https_proxy_scheme": https_proxy_scheme or None,
@@ -1003,6 +1011,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         console.print(
             f"Environment proxy schemes: {', '.join(proxy_schemes) or 'none detected'}"
         )
+        console.print(
+            "TLS certificate verification: REQUIRED | "
+            f"native OS trust store: {'available' if tls_trust['system_trust_store'] else 'unavailable'}"
+        )
+        for source, status in tls_trust["additional_ca_sources"].items():
+            if status["configured"]:
+                console.print(
+                    f"Additional CA source {source}: "
+                    f"{'available' if status['available'] else 'MISSING/INVALID'}"
+                )
         if proxy_guidance:
             console.print(f"[yellow]Proxy TLS guidance:[/yellow] {proxy_guidance}")
         for host, is_bypassed in bypass.items():
