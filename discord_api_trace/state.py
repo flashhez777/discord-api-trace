@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +41,29 @@ DEFAULT_STATE: dict[str, Any] = {
     "events": [],
     "warnings": [],
 }
+
+
+
+_WINDOWS_REPLACE_RETRYABLE_ERRORS = {5, 32, 33}
+_WINDOWS_REPLACE_MAX_ATTEMPTS = 6
+
+
+def _replace_with_retry(source: Path, destination: Path) -> None:
+    """Retry transient Windows file locks without sacrificing atomic replacement."""
+    for attempt in range(_WINDOWS_REPLACE_MAX_ATTEMPTS):
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError as exc:
+            if (
+                getattr(exc, "winerror", None) not in _WINDOWS_REPLACE_RETRYABLE_ERRORS
+                or attempt + 1 >= _WINDOWS_REPLACE_MAX_ATTEMPTS
+            ):
+                raise
+            # Antivirus/indexing/sync software can briefly hold the destination.
+            # Keep the wait bounded and never delete the previous state as a fallback.
+            time.sleep(min(0.05 * (2 ** attempt), 0.4))
+
 
 
 def _fresh_defaults() -> dict[str, Any]:
@@ -191,7 +215,7 @@ class StateStore:
                 handle.write(serialized)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(temporary_path, self.path)
+            _replace_with_retry(temporary_path, self.path)
         finally:
             if temporary_path is not None and temporary_path.exists():
                 temporary_path.unlink()
