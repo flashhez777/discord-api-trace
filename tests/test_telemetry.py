@@ -1018,9 +1018,10 @@ def test_history_http_targets_have_recovery_timeouts_and_bounded_retries():
 
     assert set(targets) == {"discord-status-incidents", "discord-status-maintenances"}
     for target in targets.values():
-        assert target.connect_timeout == 20.0
-        assert target.read_timeout == 30.0
+        assert target.connect_timeout == 12.0
+        assert target.read_timeout == 8.0
         assert target.connect_retries == 2
+        assert target.read_retries == 1
 
 
 
