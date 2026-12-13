@@ -136,9 +136,10 @@ HTTP_TARGETS = (
         "https://discordstatus.com/api/v2/incidents.json",
         parse_json=True,
         max_body_bytes=2_000_000,
-        connect_timeout=20.0,
-        read_timeout=30.0,
+        connect_timeout=12.0,
+        read_timeout=8.0,
         connect_retries=2,
+        read_retries=1,
     ),
     HttpTarget(
         "discord-status-maintenances",
@@ -147,9 +148,10 @@ HTTP_TARGETS = (
         "https://discordstatus.com/api/v2/scheduled-maintenances.json",
         parse_json=True,
         max_body_bytes=2_000_000,
-        connect_timeout=20.0,
-        read_timeout=30.0,
+        connect_timeout=12.0,
+        read_timeout=8.0,
         connect_retries=2,
+        read_retries=1,
     ),
 )
 
@@ -1802,14 +1804,36 @@ def collect_telemetry(
             state["status_history_last_attempt_at"] = timestamp
             incident_payload = payloads.get("discord-status-incidents")
             maintenance_payload = payloads.get("discord-status-maintenances")
-            try:
-                if not isinstance(incident_payload, dict) or not isinstance(maintenance_payload, dict):
-                    raise ValueError("One or more Statuspage history feeds were unavailable")
-                incidents = parse_status_history(incident_payload, "incidents")
-                maintenances = parse_status_history(
-                    maintenance_payload,
-                    "scheduled_maintenances",
-                )
+            incidents: list[dict[str, Any]] | None = None
+            maintenances: list[dict[str, Any]] | None = None
+            feed_errors: list[str] = []
+
+            if isinstance(incident_payload, dict):
+                try:
+                    incidents = parse_status_history(incident_payload, "incidents")
+                    state["status_incident_history"] = incidents
+                except ValueError as exc:
+                    feed_errors.append(f"incidents: {exc}")
+            else:
+                incident_probe = result_by_id.get("discord-status-incidents", (None, None))[0]
+                detail = incident_probe.get("error") if incident_probe else None
+                feed_errors.append(f"incidents: {detail or 'feed unavailable'}")
+
+            if isinstance(maintenance_payload, dict):
+                try:
+                    maintenances = parse_status_history(
+                        maintenance_payload,
+                        "scheduled_maintenances",
+                    )
+                    state["status_maintenance_history"] = maintenances
+                except ValueError as exc:
+                    feed_errors.append(f"scheduled maintenances: {exc}")
+            else:
+                maintenance_probe = result_by_id.get("discord-status-maintenances", (None, None))[0]
+                detail = maintenance_probe.get("error") if maintenance_probe else None
+                feed_errors.append(f"scheduled maintenances: {detail or 'feed unavailable'}")
+
+            if incidents is not None and maintenances is not None:
                 _detect_status_history_events(
                     state,
                     incidents,
@@ -1818,15 +1842,13 @@ def collect_telemetry(
                     timestamp,
                     events,
                 )
-                state["status_incident_history"] = incidents
-                state["status_maintenance_history"] = maintenances
                 state["status_history_last_fetched_at"] = timestamp
                 state["status_history_last_error"] = None
                 status_history_refreshed = True
-            except ValueError as exc:
-                status_history_error = str(exc)
+            elif feed_errors:
+                status_history_error = "Discord Statuspage history partially unavailable: " + "; ".join(feed_errors)
                 state["status_history_last_error"] = status_history_error
-                logger.warning("Discord Statuspage history refresh failed: %s", exc)
+                logger.warning("%s", status_history_error)
 
         status_history = {
             "cached": not status_history_refreshed,
