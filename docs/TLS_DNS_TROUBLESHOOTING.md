@@ -60,7 +60,6 @@ A DNS failure and a TLS certificate failure can occur together, but they are sep
 - Uses certifi plus configured additional CA locations for the optional aioquic QUIC probes, without changing their mandatory certificate verification.
 - Preserves configured HTTP/HTTPS proxy handling and never exposes proxy credentials or private CA filesystem paths in the doctor summary.
 
-
 ## Statuspage history read timeouts and latency coverage
 
 The incident and scheduled-maintenance history feeds use bounded 12-second connection and 8-second response-read timeouts, plus one clean retry for a read-idle failure. Each feed is retained independently, so a failed maintenance feed does not discard successful incident history (or vice versa). The complete-history refresh timestamp advances only after both feeds succeed. History-feed failures do not change the live service rollup.
