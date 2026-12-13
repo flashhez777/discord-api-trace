@@ -14,7 +14,7 @@
 - `doctor` inspects the local runtime, state directory, DNS resolver and proxy configuration without displaying credentials.
 - `scan` remains independent and tracks the official changelog, developer documentation history and stable/preview OpenAPI definitions.
 
-The live sampler probes the public web, REST, developer docs, CDN, media and invite edges concurrently. For each distinct service hostname it also records three direct TCP/443 connect samples; the two deep-history endpoints share the Statuspage host and avoid duplicate TCP samples. It then performs a short Gateway WebSocket handshake. The public Statuspage summary is sampled each cycle; deeper resolved-incident and completed-maintenance feeds refresh every five minutes. State schema v4 migrates v1/v2/v3 without discarding previous baselines.
+The live sampler probes the public web, REST, developer docs, CDN, media and invite edges concurrently. For each distinct service hostname it also records three direct TCP/443 connect samples; the two deep-history endpoints share the Statuspage host and avoid duplicate TCP samples. It then performs a short Gateway WebSocket handshake. The public Statuspage summary is sampled each cycle; deeper resolved-incident and completed-maintenance feeds refresh every five minutes with an 8-second response-read idle timeout and one clean retry. Incident and maintenance feeds refresh independently: a successful feed is retained when its sibling is unavailable, and the complete-history refresh timestamp advances only after both feeds succeed. State schema v4 migrates v1/v2/v3 without discarding previous baselines.
 
 ## Probe sequence
 
