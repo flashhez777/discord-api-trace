@@ -1023,6 +1023,71 @@ def test_history_http_targets_have_recovery_timeouts_and_bounded_retries():
         assert target.connect_retries == 2
 
 
+
+def test_status_history_refresh_keeps_successful_feed_when_other_feed_fails(tmp_path):
+    incident = {
+        "id": "incident-history-ok",
+        "name": "Resolved API incident",
+        "status": "resolved",
+        "impact": "minor",
+        "created_at": "2026-12-10T12:00:00Z",
+        "updated_at": "2026-12-10T13:00:00Z",
+        "incident_updates": [],
+    }
+
+    def handler(request):
+        if request.url.path == "/api/v10/gateway":
+            return httpx.Response(200, json={"url": "wss://gateway.discord.gg/"}, request=request)
+        if request.url.path == "/api/v2/summary.json":
+            return httpx.Response(200, json=status_payload(), request=request)
+        if request.url.path == "/api/v2/incidents.json":
+            return httpx.Response(200, json={"page": status_payload()["page"], "incidents": [incident]}, request=request)
+        if request.url.path == "/api/v2/scheduled-maintenances.json":
+            return httpx.Response(503, text="maintenance feed unavailable", request=request)
+        if request.url.host == "cdn.discordapp.com" and request.url.path.endswith(".avif"):
+            return httpx.Response(200, headers={"Content-Type": "image/avif"}, content=AVIF_TEST_PAYLOAD, request=request)
+        return httpx.Response(200, text="ok", request=request)
+
+    result = collect_telemetry(
+        str(tmp_path),
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        websocket_connect=lambda *_args, **_kwargs: FakeGateway(),
+        resolver=fake_resolver,
+    )
+
+    assert result["status_history"]["incidents"][0]["id"] == "incident-history-ok"
+    assert result["status_history"]["maintenances"] == []
+    assert result["status_history"]["last_fetched_at"] is None
+    assert "maintenance" in result["status_history"]["error"].casefold()
+    state = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    assert state["status_incident_history"][0]["id"] == "incident-history-ok"
+
+
+def test_status_history_read_timeout_is_retried_without_reusing_partial_body(monkeypatch):
+    target = next(item for item in telemetry.HTTP_TARGETS if item.id == "discord-status-maintenances")
+    calls = 0
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.ReadTimeout("idle read timeout", request=request)
+        return httpx.Response(
+            200,
+            json={"page": {"id": "discord"}, "scheduled_maintenances": []},
+            request=request,
+        )
+
+    monkeypatch.setattr(telemetry.time, "sleep", lambda _seconds: None)
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    probe, payload = _probe_http(client, target, fake_resolver)
+
+    assert calls == 2
+    assert probe["status"] == "up"
+    assert probe["request_attempts"] == 2
+    assert payload["scheduled_maintenances"] == []
+
+
 def test_discord_get_gateway_request_uses_documented_bot_user_agent():
     target = next(item for item in telemetry.HTTP_TARGETS if item.id == "discord-api")
     observed = {}
