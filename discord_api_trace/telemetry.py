@@ -1811,7 +1811,6 @@ def collect_telemetry(
             if isinstance(incident_payload, dict):
                 try:
                     incidents = parse_status_history(incident_payload, "incidents")
-                    state["status_incident_history"] = incidents
                 except ValueError as exc:
                     feed_errors.append(f"incidents: {exc}")
             else:
@@ -1825,7 +1824,6 @@ def collect_telemetry(
                         maintenance_payload,
                         "scheduled_maintenances",
                     )
-                    state["status_maintenance_history"] = maintenances
                 except ValueError as exc:
                     feed_errors.append(f"scheduled maintenances: {exc}")
             else:
@@ -1842,6 +1840,11 @@ def collect_telemetry(
                     timestamp,
                     events,
                 )
+
+            if incidents is not None:
+                state["status_incident_history"] = incidents
+            if maintenances is not None:
+                state["status_maintenance_history"] = maintenances
 
             if incidents is not None and maintenances is not None:
                 state["status_history_last_fetched_at"] = timestamp
