@@ -59,3 +59,10 @@ A DNS failure and a TLS certificate failure can occur together, but they are sep
 - Retries transient DNS errors surfaced by the WebSocket client as well as by the standalone resolver.
 - Uses certifi plus configured additional CA locations for the optional aioquic QUIC probes, without changing their mandatory certificate verification.
 - Preserves configured HTTP/HTTPS proxy handling and never exposes proxy credentials or private CA filesystem paths in the doctor summary.
+
+
+## Statuspage history read timeouts and latency coverage
+
+The incident and scheduled-maintenance history feeds use bounded 12-second connection and 8-second response-read timeouts, plus one clean retry for a read-idle failure. Each feed is retained independently, so a failed maintenance feed does not discard successful incident history (or vice versa). The complete-history refresh timestamp advances only after both feeds succeed. History-feed failures do not change the live service rollup.
+
+Each distinct monitored Discord service hostname reports DNS resolution time, three direct TCP/443 connect RTT samples, HTTPS request duration, time to first byte (TTFB), and response-body download duration. The Gateway additionally reports WebSocket connect/Hello timing and Ping/Pong RTT. Endpoints sharing a hostname reuse the host-level TCP measurement. These measurements represent the current machine's network vantage point; worldwide per-region latency requires remote agents running in those regions.
