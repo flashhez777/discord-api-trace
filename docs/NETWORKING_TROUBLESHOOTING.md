@@ -171,3 +171,10 @@ proxy, so the dashboard labels those transport measurements separately from
 HTTP and WebSocket routes. Anonymous public proxy lists are not imported or
 selected automatically: their operators can observe traffic, and an extra
 relay commonly increases latency and failure rates rather than improving them.
+
+
+## Statuspage history read timeouts and latency coverage
+
+The incident and scheduled-maintenance history feeds use bounded 12-second connection and 8-second response-read timeouts, plus one clean retry for a read-idle failure. Each feed is retained independently, so a failed maintenance feed does not discard successful incident history (or vice versa). The complete-history refresh timestamp advances only after both feeds succeed. History-feed failures do not change the live service rollup.
+
+Each distinct monitored Discord service hostname reports DNS resolution time, three direct TCP/443 connect RTT samples, HTTPS request duration, time to first byte (TTFB), and response-body download duration. The Gateway additionally reports WebSocket connect/Hello timing and Ping/Pong RTT. Endpoints sharing a hostname reuse the host-level TCP measurement. These measurements represent the current machine's network vantage point; worldwide per-region latency requires remote agents running in those regions.
