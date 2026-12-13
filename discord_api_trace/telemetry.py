@@ -1833,15 +1833,17 @@ def collect_telemetry(
                 detail = maintenance_probe.get("error") if maintenance_probe else None
                 feed_errors.append(f"scheduled maintenances: {detail or 'feed unavailable'}")
 
-            if incidents is not None and maintenances is not None:
+            if incidents is not None or maintenances is not None:
                 _detect_status_history_events(
                     state,
-                    incidents,
-                    maintenances,
+                    incidents if incidents is not None else state.get("status_incident_history", []),
+                    maintenances if maintenances is not None else state.get("status_maintenance_history", []),
                     status_page,
                     timestamp,
                     events,
                 )
+
+            if incidents is not None and maintenances is not None:
                 state["status_history_last_fetched_at"] = timestamp
                 state["status_history_last_error"] = None
                 status_history_refreshed = True
