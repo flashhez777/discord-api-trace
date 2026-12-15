@@ -93,14 +93,15 @@ def test_installer_launches_single_browser_dashboard_without_a_console_window():
 
 
 
-def test_windows_installer_registers_always_running_logon_task():
+def test_windows_installer_removes_legacy_startup_task_without_registering_one():
     installer = Path("install.ps1").read_text(encoding="utf-8")
 
-    assert "Register-StartupTask" in installer
-    assert "New-ScheduledTaskTrigger -AtLogOn" in installer
-    assert "-RestartCount 99" in installer
-    assert "Start-ScheduledTask -TaskName" in installer
-    assert "Skipping immediate dashboard launch" in installer
+    assert "Stop-ExistingStartupTask" in installer
+    assert "Unregister-ScheduledTask" in installer
+    assert "Register-StartupTask" not in installer
+    assert "New-ScheduledTaskTrigger -AtLogOn" not in installer
+    assert "Start-ScheduledTask -TaskName" not in installer
+    assert "automatic sign-in startup is disabled" in installer
 
 
 
