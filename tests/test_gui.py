@@ -374,6 +374,15 @@ def test_dashboard_overview_exposes_global_status_activity_and_drilldown():
     assert 'function showDetail(title, category, payload)' in app_script
 
 
+def test_dashboard_labels_telemetry_as_on_demand_without_background_sampler():
+    web_dir = Path(gui.__file__).resolve().parent / "web"
+    app_script = (web_dir / "app.js").read_text(encoding="utf-8")
+
+    assert '"on-demand · no startup sampler"' in app_script
+    assert "no background sampler is started at sign-in" in app_script
+    assert "telemetry is requested only by dashboard refresh" in app_script
+
+
 def test_browser_capabilities_distinguish_web_checks_from_os_level_probes():
     browser = browser_capabilities(agent_available=False)
     agent = browser_capabilities(agent_available=True)
