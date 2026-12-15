@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml)
 
-- **Version:** `0.10.0`
+- **Version:** `0.11.28`
 - **Runtime:** Python 3.11+
 - **Windows installer:** PowerShell 5.1+
 - **Platforms:** iOS/iPadOS (PWA), Windows, Linux, and macOS
@@ -274,18 +274,18 @@ See [telemetry architecture](docs/TELEMETRY.md), [network/TLS troubleshooting](d
 
 The Windows classic console uses the bundled Discord `.ico` mark when the host supports programmatic console icons. Windows Terminal and other terminal emulators may use their own profile icon settings.
 
-On Windows, the installer opens a separate PowerShell window after installation. When `DISCORD_API_TRACE_GITHUB_CLIENT_ID` is configured, that window runs GitHub sign-in and the read-only star/follow checks before starting `discord-api-trace watch`; without a Client ID, it starts the monitor directly. Pass `-NoLaunch` to a locally downloaded installer script to suppress the window. On Linux and macOS, `install.sh` follows the same onboarding order in the terminal it opens; pass `--no-launch` to skip automatic startup. Interactive installer failures now remain visible and include a persistent diagnostic log; pass `--no-pause` for automation. The shell installer smoke-tests Python by creating a temporary virtual environment before it starts modifying the application directory. On iPhone and iPad, use the HTTPS PWA from Safari → Share → Add to Home Screen; iOS does not install or run the desktop Python agent, and browser-only diagnostics are expected.
+The desktop installer opens the dashboard once after installation unless `-NoLaunch` (Windows) or `--no-launch` (Linux/macOS) is supplied. It does not configure automatic startup at sign-in, and it removes legacy startup entries from earlier releases. Telemetry is collected on demand when the dashboard is refreshed; the CLI `watch` command remains available for a monitoring session that you explicitly start and stop. Interactive installer failures include a persistent diagnostic log; pass `--no-pause` for automation. The shell installer smoke-tests Python by creating a temporary virtual environment before it starts modifying the application directory. On iPhone and iPad, use the HTTPS PWA from Safari → Share → Add to Home Screen; iOS does not install or run the desktop Python agent, and browser-only diagnostics are expected.
 
 ## License
 
 MIT. See [LICENSE](LICENSE).
 
-## Always-on local dashboard
+## Manually launched local dashboard
 
-The desktop installer starts the loopback dashboard after installation and configures it to start again at user sign-in. The telemetry worker continues sampling Discord's public endpoints in the background, even when the browser window is closed. Windows uses a per-user Task Scheduler task with restart-on-failure; Linux uses a systemd user service where available (with desktop-session autostart fallback); macOS uses a LaunchAgent with KeepAlive.
+The desktop dashboard binds to loopback only. Installers create Start Menu/Desktop or application-menu shortcuts but do not register Task Scheduler, systemd, LaunchAgent, or desktop-session autostart entries. Upgrading an older installation removes its legacy startup entry. Launch the dashboard manually when you need it.
 
 The dashboard includes clickable service probes, incident and activity records, detailed JSON drill-downs, contextual help, and Discord's published global Statuspage components and Voice-region status. This is Discord's published status inventory plus measurements from the installed machine's network vantage, not a claim that the program independently probes every country or region.
 
-The monitor samples every 30 seconds and stores its history locally. It runs only while the host is powered on and available; sleep, shutdown, internet outages, and platform session rules can pause collection. For continuous monitoring across host restarts and outages, install it on an always-on server or VPS. See [Always-on dashboard operations](docs/ALWAYS_ON_DASHBOARD.md).
+Telemetry collection is on demand: pressing Refresh performs one collection cycle, and optional auto-refresh runs only while the dashboard is open. Closing the dashboard stops UI-triggered sampling. For an explicitly started continuous session, run `discord-api-trace watch` in a terminal and stop it with Ctrl+C. See [manual dashboard and on-demand telemetry operations](docs/ALWAYS_ON_DASHBOARD.md).
 
 The telemetry client uses the native operating-system CA trust store with certificate and hostname verification enabled. It retries transient DNS resolution failures and reports persistent DNS or certificate-chain errors with actionable diagnostics. See [TLS and DNS troubleshooting](docs/TLS_DNS_TROUBLESHOOTING.md).
