@@ -483,16 +483,18 @@
         $("local-agent-panel").hidden = false;
         const monitor = response.monitor || {};
         const proxy = (response.connection || {}).proxy || {};
+        const telemetryMode = monitor.running
+          ? "background sampler active · every " + (monitor.interval_seconds || 30) + "s"
+          : "on-demand · no startup sampler";
         const describeRoute = (route) => route && route.enabled
           ? String(route.scheme || "proxy").toUpperCase() + " proxy (" + (route.source || "configured") + ")"
           : "direct";
         $("local-agent-location").textContent =
-          "Loopback-only service · telemetry " +
-          (monitor.running ? "running" : "starting") + " · every " +
-          (monitor.interval_seconds || 30) + "s · HTTPS " + describeRoute(proxy.https) +
+          "Loopback-only service · telemetry " + telemetryMode +
+          " · HTTPS " + describeRoute(proxy.https) +
           " · Gateway " + describeRoute(proxy.websocket) + " · data: " + response.data_dir;
-        $("mode-summary").innerHTML = "<strong>Full desktop diagnostics</strong><p>Local agent is connected. Raw TCP/UDP, TLS, ICMP, route tracing, DNS transports and HTTP/3 are available.</p>";
-        $("diagnostic-mode-help").textContent = "The local agent executes the complete OS-level diagnostic suite. Network operations run outside the browser UI thread.";
+        $("mode-summary").innerHTML = "<strong>Full desktop diagnostics</strong><p>Local agent is connected. Raw TCP/UDP, TLS, ICMP, route tracing, DNS transports and HTTP/3 are available. Telemetry is collected on demand when you refresh; no background sampler is started at sign-in.</p>";
+        $("diagnostic-mode-help").textContent = "The local agent executes the complete OS-level diagnostic suite. Telemetry is requested only by dashboard refresh; network operations run outside the browser UI thread.";
         $("version-text").textContent = "Version " + response.version;
         $("footer-version").textContent = response.version;
         return true;
