@@ -228,10 +228,10 @@ def test_state_store_preserves_previous_file_when_replace_stays_denied(tmp_path,
     monkeypatch.setattr(state_module.os, "replace", always_denied)
     monkeypatch.setattr(time, "sleep", lambda _seconds: None)
 
-    with pytest.raises(PermissionError):
+    with pytest.raises(PermissionError, match="previous state file was preserved"):
         store.save({"heads": {"discord-api-docs": "must-not-corrupt"}})
 
-    assert attempts == 6
+    assert attempts == state_module._WINDOWS_REPLACE_MAX_ATTEMPTS
     assert store.path.read_bytes() == original_bytes
     assert not list(tmp_path.glob(".state.json.*.tmp"))
 
