@@ -380,7 +380,7 @@ def test_dashboard_labels_telemetry_as_on_demand_without_background_sampler():
 
     assert '"on-demand · no startup sampler"' in app_script
     assert "no background sampler is started at sign-in" in app_script
-    assert "telemetry is requested only by dashboard refresh" in app_script
+    assert "Telemetry is collected on demand when you refresh" in app_script
 
 
 def test_browser_capabilities_distinguish_web_checks_from_os_level_probes():
