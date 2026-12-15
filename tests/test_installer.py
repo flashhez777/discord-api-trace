@@ -127,13 +127,16 @@ def test_shell_installer_validates_targets_and_release_archive_entries():
     assert "validate_archive_entries" in installer
 
 
-def test_shell_installer_escapes_systemd_and_macos_launch_agent_paths():
+def test_shell_installer_removes_legacy_linux_and_macos_startup_paths():
     installer = Path("install.sh").read_text(encoding="utf-8")
 
-    assert "systemd_quote()" in installer
-    assert "xml_escape()" in installer
-    assert 'WorkingDirectory=$(systemd_quote "$INSTALL_DIR")' in installer
-    assert '<string>$(xml_escape "$gui_path")</string>' in installer
+    assert 'local unit_file="$unit_dir/discord-api-trace.service"' in installer
+    assert 'local autostart_file="$HOME/.config/autostart/discord-api-trace.desktop"' in installer
+    assert 'local plist="$launch_dir/com.flashhez777.discord-api-trace.plist"' in installer
+    assert 'systemctl --user disable --now discord-api-trace.service' in installer
+    assert 'launchctl bootout "gui/$(id -u)" "$plist"' in installer
+    assert 'rm -f "$unit_file" "$autostart_file"' in installer
+    assert 'rm -f "$plist"' in installer
 
 
 def test_shell_installer_uses_release_version_in_macos_bundle():
