@@ -131,7 +131,9 @@ def test_shell_installer_removes_legacy_linux_and_macos_startup_paths():
     installer = Path("install.sh").read_text(encoding="utf-8")
 
     assert 'local unit_file="$unit_dir/discord-api-trace.service"' in installer
+    assert 'local wants_link="$unit_dir/default.target.wants/discord-api-trace.service"' in installer
     assert 'local autostart_file="$HOME/.config/autostart/discord-api-trace.desktop"' in installer
+    assert 'rm -f "$unit_file" "$wants_link" "$autostart_file"' in installer
     assert 'local plist="$launch_dir/com.flashhez777.discord-api-trace.plist"' in installer
     assert 'systemctl --user disable --now discord-api-trace.service' in installer
     assert 'launchctl bootout "gui/$(id -u)" "$plist"' in installer
