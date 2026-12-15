@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
 import time
@@ -44,8 +45,13 @@ DEFAULT_STATE: dict[str, Any] = {
 
 
 
+logger = logging.getLogger(__name__)
+
 _WINDOWS_REPLACE_RETRYABLE_ERRORS = {5, 32, 33}
-_WINDOWS_REPLACE_MAX_ATTEMPTS = 6
+# Give transient antivirus, indexing and sync-provider file locks a little
+# longer to clear. The previous state file is never deleted as a fallback.
+_WINDOWS_REPLACE_MAX_ATTEMPTS = 10
+_WINDOWS_REPLACE_MAX_DELAY_SECONDS = 0.8
 
 
 def _replace_with_retry(source: Path, destination: Path) -> None:
@@ -55,14 +61,19 @@ def _replace_with_retry(source: Path, destination: Path) -> None:
             os.replace(source, destination)
             return
         except PermissionError as exc:
-            if (
-                getattr(exc, "winerror", None) not in _WINDOWS_REPLACE_RETRYABLE_ERRORS
-                or attempt + 1 >= _WINDOWS_REPLACE_MAX_ATTEMPTS
-            ):
+            winerror = getattr(exc, "winerror", None)
+            if winerror not in _WINDOWS_REPLACE_RETRYABLE_ERRORS:
                 raise
-            # Antivirus/indexing/sync software can briefly hold the destination.
-            # Keep the wait bounded and never delete the previous state as a fallback.
-            time.sleep(min(0.05 * (2 ** attempt), 0.4))
+            if attempt + 1 >= _WINDOWS_REPLACE_MAX_ATTEMPTS:
+                raise PermissionError(
+                    f"Could not atomically replace tracker state file '{destination}' "
+                    f"after {attempt + 1} attempts. The previous state file was preserved. "
+                    "Check file permissions and read-only attributes, Windows Controlled "
+                    "Folder Access, antivirus/indexing locks, or cloud-sync software."
+                ) from exc
+            # Access denied (5), sharing violation (32) and lock violation (33)
+            # are commonly transient when security or sync software scans state.json.
+            time.sleep(min(0.05 * (2 ** attempt), _WINDOWS_REPLACE_MAX_DELAY_SECONDS))
 
 
 
@@ -218,7 +229,15 @@ class StateStore:
             _replace_with_retry(temporary_path, self.path)
         finally:
             if temporary_path is not None and temporary_path.exists():
-                temporary_path.unlink()
+                try:
+                    temporary_path.unlink()
+                except OSError:
+                    # Do not mask the primary replace error with a cleanup error.
+                    logger.warning(
+                        "Could not remove temporary tracker state file %s",
+                        temporary_path,
+                        exc_info=True,
+                    )
 
     def save(self, data: dict[str, Any]) -> None:
         """Atomically save a complete state document under the process lock."""
