@@ -445,7 +445,11 @@ def make_server(
                     "monitor": (
                         self.server.telemetry_worker.health()
                         if getattr(self.server, "telemetry_worker", None)
-                        else {"enabled": False, "running": False}
+                        else {
+                            "enabled": False,
+                            "running": False,
+                            "mode": "on-demand",
+                        }
                     ),
                 })
                 return
@@ -616,7 +620,7 @@ def _open_dashboard_window(url: str) -> bool:
 
 
 def main() -> int:
-    """Start the loopback agent and open the cross-platform PWA dashboard."""
+    """Manually start the loopback agent and open the dashboard; telemetry is on-demand."""
     data_dir = _default_data_dir()
     try:
         configure_logging(
@@ -637,10 +641,9 @@ def main() -> int:
         logger.exception("Could not start the local Discord API Trace agent")
         return 2
 
-    monitor = BackgroundTelemetryMonitor(data_dir, interval_seconds=30)
-    server.telemetry_worker = monitor  # type: ignore[attr-defined]
-    monitor.start()
-
+    # Telemetry is intentionally on-demand. The dashboard's Refresh action
+    # invokes one bounded collection cycle; opening the GUI does not start a
+    # background sampler or register any operating-system startup mechanism.
     server_thread = threading.Thread(
         target=server.serve_forever,
         name="discord-api-trace-local-agent",
@@ -657,8 +660,6 @@ def main() -> int:
     except KeyboardInterrupt:
         logger.info("Stopping the local dashboard agent")
     finally:
-        monitor.stop()
-        monitor.join(timeout=5)
         server.shutdown()
         server.server_close()
     return 0
