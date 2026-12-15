@@ -1,23 +1,52 @@
-# Always-on dashboard operations
+# Manual dashboard and on-demand telemetry
 
-Discord API Trace installs a local dashboard and a separate background telemetry worker. The dashboard server binds to IPv4 loopback only (127.0.0.1); it is not exposed as a public web server.
+Discord API Trace provides a local dashboard that binds to IPv4 loopback only
+(127.0.0.1). It is not exposed as a public web server.
 
-## Install and automatic startup
+## Manual launch and installer behavior
 
-- **Windows:** the installer registers a per-user Task Scheduler task triggered at sign-in. It runs the GUI launcher without a console window and is configured to restart after a process failure.
-- **Linux:** the installer enables a systemd user service with Restart=on-failure and a five-second restart delay. If systemd user services are unavailable, it creates desktop-session autostart. The installer attempts to enable user lingering when loginctl permits it; otherwise service lifetime may follow the user's login session.
-- **macOS:** the installer creates a LaunchAgent with RunAtLoad and KeepAlive, so launchd brings the monitor up at login and restarts it if the process exits.
+The desktop installer creates application shortcuts and opens the dashboard
+once after installation unless `-NoLaunch` (Windows) or `--no-launch`
+(Linux/macOS) is supplied.
 
-The standard installer starts the local server and opens the dashboard after installation. --no-launch / -NoLaunch suppresses the immediate launch but still installs the future-login startup configuration.
+The installer does **not** register an automatic sign-in or login startup
+entry. It also removes legacy startup registrations from earlier releases:
 
-## Continuous telemetry
+- **Windows:** removes the old per-user Task Scheduler task named
+  `Discord API Trace Dashboard`.
+- **Linux:** disables/removes the old systemd user unit and removes the old
+  desktop-session autostart entry.
+- **macOS:** unloads and removes the old LaunchAgent plist.
 
-The background worker samples Discord's public service endpoints every 30 seconds. It keeps running when the dashboard tab or browser window is closed, stores the latest sample and historical events locally, and makes them available through the loopback dashboard API. The activity panel reads the rotating structured log and persisted event history; selecting a record opens its full JSON context.
+No replacement task, service, LaunchAgent, or desktop autostart entry is
+created. After installation, launch the application manually from the Start
+Menu/Desktop shortcut or the Linux/macOS application launcher.
 
-The global server status view is derived from Discord's official Statuspage summary feed. It lists published component groups, services, and Voice-region components, alongside active incidents and scheduled maintenance. Discord decides which components and regions it publishes. Local probes are measurements from this machine's network path and should not be interpreted as simultaneous probe coverage of every country.
+## On-demand telemetry
 
-## Availability boundary
+Opening the dashboard does not start a persistent telemetry worker. The
+Refresh action requests one bounded telemetry collection cycle and stores its
+results locally. Optional dashboard auto-refresh runs only while the dashboard
+is open and follows the interval configured in the UI. Closing the dashboard
+stops UI-triggered collection.
 
-“Always on” means automatic startup and process recovery while the computer is running and the operating system session/service manager is available. A powered-off computer cannot collect samples. Sleep, hibernation, a lost network connection, platform session policies, or missing permissions can also interrupt collection. For continuous monitoring across a personal computer's shutdowns or internet outages, deploy the monitor on an always-on server or VPS and retain an independent external uptime check.
+The CLI remains available for explicitly requested continuous monitoring:
+run `discord-api-trace watch` in a terminal when a live watch session is
+wanted, and stop it with Ctrl+C. That command runs only for the lifetime of
+the manually started process; it does not register itself for future logins.
 
-No Discord bot token or user account token is required for public Statuspage monitoring. Keep the local dashboard bound to loopback; do not reverse-proxy the unauthenticated local API to the public internet.
+The activity panel reads the rotating structured log and persisted event
+history. Selecting a record opens its full JSON context.
+
+## Status and measurement scope
+
+The global server status view is derived from Discord's official Statuspage
+summary feed. It lists published component groups, services, and Voice-region
+components, alongside active incidents and scheduled maintenance. Discord
+decides which components and regions it publishes. Local probes are
+measurements from this machine's network path and should not be interpreted
+as simultaneous probe coverage of every country.
+
+No Discord bot token or user account token is required for public Statuspage
+monitoring. Keep the local dashboard bound to loopback; do not reverse-proxy
+the unauthenticated local API to the public internet.
