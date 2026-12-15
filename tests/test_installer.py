@@ -190,12 +190,14 @@ def test_application_version_metadata_is_synchronized():
     package = Path("discord_api_trace/__init__.py").read_text(encoding="utf-8")
     html = Path("discord_api_trace/web/index.html").read_text(encoding="utf-8")
     worker = Path("discord_api_trace/web/sw.js").read_text(encoding="utf-8")
+    readme = Path("README.md").read_text(encoding="utf-8")
 
     assert 'version = "' + version + '"' in project
     assert '__version__ = "' + version + '"' in package
     assert "Version " + version in html
     assert 'id="footer-version">' + version + "</span>" in html
     assert "discord-api-trace-pwa-v" + version in worker
+    assert "- **Version:** `" + version + "`" in readme
 
 
 def test_windows_installer_keeps_failure_visible_when_console_would_close():
