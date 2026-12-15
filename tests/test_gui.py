@@ -169,6 +169,48 @@ def test_dashboard_logs_api_returns_recent_log_records_and_persisted_events(tmp_
         thread.join(timeout=3)
 
 
+def test_health_endpoint_reports_on_demand_mode_without_background_worker(tmp_path):
+    server = make_server(data_dir=tmp_path, port=0)
+    thread = _start_server(server)
+    try:
+        with urllib.request.urlopen(_server_url(server) + "/api/v1/health", timeout=3) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        assert payload["monitor"] == {
+            "enabled": False,
+            "running": False,
+            "mode": "on-demand",
+        }
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
+def test_gui_main_does_not_start_background_telemetry_on_launch(monkeypatch, tmp_path):
+    class FakeServer:
+        server_port = 43123
+
+        def serve_forever(self):
+            return None
+
+        def shutdown(self):
+            return None
+
+        def server_close(self):
+            return None
+
+    monkeypatch.setattr(gui, "_default_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(gui, "configure_logging", lambda **_kwargs: None)
+    monkeypatch.setattr(gui, "make_server", lambda _data_dir: FakeServer())
+    monkeypatch.setattr(gui, "_open_dashboard_window", lambda _url: True)
+
+    def unexpected_monitor(*_args, **_kwargs):
+        pytest.fail("GUI startup must not construct a background telemetry monitor")
+
+    monkeypatch.setattr(gui, "BackgroundTelemetryMonitor", unexpected_monitor)
+    assert gui.main() == 0
+
+
 def test_health_endpoint_reports_background_monitor_state(tmp_path):
     server = make_server(data_dir=tmp_path, port=0)
     monitor = gui.BackgroundTelemetryMonitor(tmp_path, collector=lambda path: {})
