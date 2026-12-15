@@ -79,12 +79,14 @@ def test_shell_installer_does_not_embed_or_persist_github_access_tokens():
 
 
 
-def test_shell_installer_installs_persistent_restart_services():
+def test_shell_installer_removes_legacy_autostart_without_installing_a_service():
     installer = INSTALLER.read_text(encoding="utf-8")
 
-    assert "Restart=on-failure" in installer
-    assert "RestartSec=5" in installer
-    assert "systemctl --user enable discord-api-trace.service" in installer
-    assert "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>" in installer
-    assert "<key>RunAtLoad</key><true/>" in installer
-    assert "launchctl bootstrap" in installer
+    assert "remove_legacy_startup" in installer
+    assert "systemctl --user disable --now discord-api-trace.service" in installer
+    assert "rm -f" in installer
+    assert "install_persistent_service" not in installer
+    assert "systemctl --user enable discord-api-trace.service" not in installer
+    assert "<key>RunAtLoad</key><true/>" not in installer
+    assert "launchctl bootstrap" not in installer
+    assert "automatic login startup is disabled" in installer
