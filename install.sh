@@ -474,12 +474,13 @@ remove_legacy_startup() {
     if [[ "$os_name" == "Linux" ]]; then
         local unit_dir="$HOME/.config/systemd/user"
         local unit_file="$unit_dir/discord-api-trace.service"
+        local wants_link="$unit_dir/default.target.wants/discord-api-trace.service"
         local autostart_file="$HOME/.config/autostart/discord-api-trace.desktop"
 
         if command -v systemctl >/dev/null 2>&1; then
             systemctl --user disable --now discord-api-trace.service >/dev/null 2>&1 || true
         fi
-        rm -f "$unit_file" "$autostart_file"
+        rm -f "$unit_file" "$wants_link" "$autostart_file"
         if command -v systemctl >/dev/null 2>&1; then
             systemctl --user daemon-reload >/dev/null 2>&1 || true
         fi
