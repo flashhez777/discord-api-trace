@@ -1104,6 +1104,23 @@ function Invoke-InstallerSelfTests {
     $testRoot = Join-Path ([IO.Path]::GetTempPath()) ("discord-api-trace-installer-test-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force -Path $testRoot | Out-Null
     try {
+        $legacyNamedTaskMatches = Test-DiscordApiTraceScheduledTaskIdentity -TaskName "Discord API Trace Dashboard"
+        $legacyAction = [pscustomobject]@{
+            Path = "C:\\Python\\pythonw.exe"
+            Arguments = "-m discord_api_trace.gui"
+            WorkingDirectory = "C:\\Users\\tester\\discord-api-trace"
+        }
+        $legacyActionTaskMatches = Test-DiscordApiTraceScheduledTaskIdentity -TaskName "Old Dashboard Job" -Actions @($legacyAction)
+        $unrelatedAction = [pscustomobject]@{
+            Path = "C:\\Windows\\System32\\UsoClient.exe"
+            Arguments = "StartScan"
+            WorkingDirectory = "C:\\Windows\\System32"
+        }
+        $unrelatedTaskMatches = Test-DiscordApiTraceScheduledTaskIdentity -TaskName "Windows Update" -Actions @($unrelatedAction)
+        if (-not $legacyNamedTaskMatches -or -not $legacyActionTaskMatches -or $unrelatedTaskMatches) {
+            throw "Self-test failed: Discord API Trace task identification must match app tasks and preserve unrelated tasks."
+        }
+
         $originalLogPath = $script:LogPath
         $originalLogReady = $script:LogReady
         try {
