@@ -916,7 +916,25 @@ function Remove-LegacyStartupTask {
     $getTaskCommand = Get-Command -Name "Get-ScheduledTask" -ErrorAction SilentlyContinue
 
     if ($null -eq $getTaskCommand) {
-        Write-Log -Level WARN -Message "The ScheduledTasks module is unavailable; could not inspect the legacy dashboard task. No new task will be created."
+        # Windows ships schtasks.exe even when the PowerShell ScheduledTasks
+        # module is unavailable. Use it only to remove this app's legacy task.
+        $schtasksPath = Join-Path $env:SystemRoot "System32\\schtasks.exe"
+        if (-not (Test-Path -LiteralPath $schtasksPath -PathType Leaf)) {
+            throw "Could not locate schtasks.exe to remove the legacy dashboard startup task."
+        }
+        $null = & $schtasksPath /Query /TN $taskName /FO LIST /NH 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            $null = & $schtasksPath /End /TN $taskName 2>$null
+            $null = & $schtasksPath /Delete /TN $taskName /F 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                throw "Could not delete the legacy dashboard startup task with schtasks.exe."
+            }
+            $null = & $schtasksPath /Query /TN $taskName /FO LIST /NH 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                throw "The legacy dashboard startup task still exists after deletion."
+            }
+            Write-Ok "Removed the legacy dashboard startup task; it will not run at future sign-ins"
+        }
     } else {
         $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
         if ($null -ne $task) {
