@@ -11,6 +11,9 @@ from .telemetry import summarize_history
 
 def _label(value: Any) -> str:
     text = str(value)
+    # Prometheus labels are line-oriented. Preserve LF only so it can be
+    # escaped below; replace CR, tabs and other control characters with spaces.
+    text = "".join(character if character == "\n" or character.isprintable() else " " for character in text)
     return text.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
 
 
