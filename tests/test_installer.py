@@ -93,25 +93,31 @@ def test_installer_launches_single_browser_dashboard_without_a_console_window():
 
 
 
-def test_windows_installer_removes_legacy_task_before_network_and_defers_process_stop():
+def test_windows_installer_removes_discord_api_trace_tasks_before_and_after_install():
     installer = Path("install.ps1").read_text(encoding="utf-8")
     install_start = installer.index("function Install-DiscordApiTrace {")
     install_body = installer[install_start:]
 
-    assert install_body.index("Remove-LegacyStartupTask") < install_body.index("Resolve-ReleaseTag")
+    assert install_body.index("Remove-DiscordApiTraceScheduledTasks") < install_body.index("Resolve-ReleaseTag")
+    assert install_body.count("Remove-DiscordApiTraceScheduledTasks") >= 2
     assert install_body.index("Stop-ExistingDashboardProcesses") > install_body.index("Release tag $tagName does not match")
-    cleanup = installer[installer.index("function Remove-LegacyStartupTask {"):installer.index("function Add-InstallDirectoryToPath {")]
+    cleanup = installer[installer.index("function Remove-DiscordApiTraceScheduledTasks {"):installer.index("function Add-InstallDirectoryToPath {")]
     assert "Stop-ExistingDashboardProcesses" not in cleanup
 
 
-def test_windows_installer_never_registers_or_starts_scheduled_tasks():
+def test_windows_installer_never_registers_scheduled_tasks_and_removes_existing_app_tasks():
     installer = Path("install.ps1").read_text(encoding="utf-8")
 
-    assert "function Remove-LegacyStartupTask" in installer
-    assert "Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop" in installer
-    assert "System32\\schtasks.exe" in installer
-    assert "/Delete /TN $taskName /F" in installer
-    assert "Remove-LegacyStartupTask" in installer
+    assert "function Remove-DiscordApiTraceScheduledTasks" in installer
+    assert "function Test-DiscordApiTraceScheduledTaskIdentity" in installer
+    assert 'New-Object -ComObject "Schedule.Service"' in installer
+    assert ".GetFolders(0)" in installer
+    assert ".GetTasks(1)" in installer
+    assert "$registeredTask.Stop(0)" in installer
+    assert "$folder.DeleteTask($taskName, 0)" in installer
+    assert "discord_api_trace\\.gui" in installer
+    assert "Discord API Trace(?:\\s|$)" in installer
+    assert "Remove-DiscordApiTraceScheduledTasks" in installer
     assert "Register-ScheduledTask" not in installer
     assert "Register-StartupTask" not in installer
     assert "New-ScheduledTaskAction" not in installer
@@ -119,6 +125,7 @@ def test_windows_installer_never_registers_or_starts_scheduled_tasks():
     assert "New-ScheduledTaskPrincipal" not in installer
     assert "New-ScheduledTaskSettingsSet" not in installer
     assert "Start-ScheduledTask" not in installer
+    assert "schtasks.exe" not in installer
     assert "Start-Process -FilePath $pythonw" in installer
     assert "no startup task was created" in installer
 
