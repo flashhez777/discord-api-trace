@@ -137,7 +137,7 @@ def test_powershell_installer_preflights_paths_retries_downloads_and_validates_a
     assert "function Test-SafeInstallDirectory" in installer
     assert "function Invoke-DownloadWithRetry" in installer
     assert "function Assert-ReleaseArchive" in installer
-    assert "Remove-LegacyStartupTask" in installer
+    assert "Remove-DiscordApiTraceScheduledTasks" in installer
     assert "Invoke-DownloadWithRetry -Uri" in installer
     assert "Assert-ReleaseArchive -ArchivePath" in installer
 
