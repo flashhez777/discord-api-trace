@@ -908,34 +908,68 @@ function Stop-ExistingDashboardProcesses {
     }
     throw "Discord API Trace still has a Python process using the installation virtual environment. Close it and retry."
 }
-function Stop-ExistingStartupTask {
+function Remove-LegacyStartupTask {
+    # Older releases registered this one per-user logon task. Remove that
+    # exact task during upgrade so it cannot relaunch the dashboard later.
+    # New installations never create or start Scheduled Tasks.
     $taskName = "Discord API Trace Dashboard"
-    $task = $null
-    if (Get-Command -Name "Get-ScheduledTask" -ErrorAction SilentlyContinue) {
-        $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-    }
+    $getTaskCommand = Get-Command -Name "Get-ScheduledTask" -ErrorAction SilentlyContinue
 
-    if ($null -ne $task -and [string]$task.State -eq "Running") {
-        Write-Step "Stopping the existing dashboard startup task ..."
-        try {
-            Stop-ScheduledTask -TaskName $taskName -ErrorAction Stop
-            for ($attempt = 0; $attempt -lt 15; $attempt++) {
-                Start-Sleep -Milliseconds 500
-                $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-                if ($null -eq $task -or [string]$task.State -ne "Running") {
-                    Write-Ok "Existing dashboard task stopped"
-                    break
+    if ($null -eq $getTaskCommand) {
+        # Windows ships schtasks.exe even when the PowerShell ScheduledTasks
+        # module is unavailable. Use it only to remove this app's legacy task.
+        $schtasksPath = Join-Path $env:SystemRoot "System32\schtasks.exe"
+        if (-not (Test-Path -LiteralPath $schtasksPath -PathType Leaf)) {
+            throw "Could not locate schtasks.exe to remove the legacy dashboard startup task."
+        }
+        $null = & $schtasksPath /Query /TN $taskName /FO LIST /NH 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            $null = & $schtasksPath /End /TN $taskName 2>$null
+            $null = & $schtasksPath /Delete /TN $taskName /F 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                throw "Could not delete the legacy dashboard startup task with schtasks.exe."
+            }
+            $null = & $schtasksPath /Query /TN $taskName /FO LIST /NH 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                throw "The legacy dashboard startup task still exists after deletion."
+            }
+            Write-Ok "Removed the legacy dashboard startup task; it will not run at future sign-ins"
+        }
+    } else {
+        $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+        if ($null -ne $task) {
+            if ([string]$task.State -eq "Running") {
+                Write-Step "Stopping the legacy dashboard startup task ..."
+                try {
+                    Stop-ScheduledTask -TaskName $taskName -ErrorAction Stop
+                    for ($attempt = 0; $attempt -lt 15; $attempt++) {
+                        Start-Sleep -Milliseconds 500
+                        $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+                        if ($null -eq $task -or [string]$task.State -ne "Running") {
+                            break
+                        }
+                    }
+                    if ($null -ne $task -and [string]$task.State -eq "Running") {
+                        throw "The legacy task is still running after the stop request."
+                    }
+                } catch {
+                    throw "Could not stop the legacy dashboard task before removing it. Details: $($_.Exception.GetBaseException().Message)"
                 }
             }
-            if ($null -ne $task -and [string]$task.State -eq "Running") {
-                throw "The task is still running after the stop request."
+
+            try {
+                Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop
+                $remainingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+                if ($null -ne $remainingTask) {
+                    throw "The legacy dashboard task still exists after the removal request."
+                }
+                Write-Ok "Removed the legacy dashboard startup task; it will not run at future sign-ins"
+            } catch {
+                throw "Could not remove the legacy dashboard startup task. Details: $($_.Exception.GetBaseException().Message)"
             }
-        } catch {
-            throw "Could not stop the existing dashboard task before updating. Details: $($_.Exception.GetBaseException().Message)"
         }
     }
 
-    Stop-ExistingDashboardProcesses
 }
 
 function Add-InstallDirectoryToPath {
@@ -1132,30 +1166,6 @@ function New-DesktopShortcut {
 }
 
 
-function Register-StartupTask {
-    $pythonw = Join-Path $script:VenvPath "Scripts\pythonw.exe"
-    if (-not (Test-Path -LiteralPath $pythonw -PathType Leaf)) {
-        throw "The background dashboard executable is missing: $pythonw"
-    }
-
-    $taskName = "Discord API Trace Dashboard"
-    $identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    try {
-        $action = New-ScheduledTaskAction -Execute $pythonw -Argument "-m discord_api_trace.gui" -WorkingDirectory $script:InstallDir
-        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $identity
-        $principal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
-        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 99 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description "Starts Discord API Trace's loopback-only local dashboard and telemetry monitor at user logon; restarts it after failures." -Force | Out-Null
-        Write-Ok "Automatic startup configured (sign-in trigger with restart-on-failure)"
-        return $taskName
-    } catch {
-        $detail = $_.Exception.GetBaseException().Message
-        Write-Log -Level WARN -Message "Could not register the persistent startup task: $detail"
-        Write-Warning "Automatic background startup could not be configured: $detail"
-        return $null
-    }
-}
-
 function Start-DesktopApp {
     $pythonw = Join-Path $script:VenvPath "Scripts\pythonw.exe"
     if (-not (Test-Path -LiteralPath $pythonw -PathType Leaf)) {
@@ -1189,32 +1199,18 @@ function Start-DesktopApp {
         Write-Warning "One or more shortcuts could not be created. The app is still installed."
     }
 
-    $startupTask = Register-StartupTask
     if ($NoLaunch) {
-        Write-Log -Level INFO -Message "Skipping immediate dashboard launch because -NoLaunch was requested; the logon task remains enabled"
+        Write-Log -Level INFO -Message "Skipping immediate dashboard launch because -NoLaunch was requested; no startup task was created"
         return
     }
 
-    $startedByTask = $false
-    if ($startupTask) {
-        try {
-            Start-ScheduledTask -TaskName $startupTask -ErrorAction Stop
-            $startedByTask = $true
-            Write-Ok "Background dashboard started; Windows will restart it after failures"
-        } catch {
-            Write-Log -Level WARN -Message ("Scheduled task start failed; using direct launch: " + $_.Exception.GetBaseException().Message)
-        }
-    }
-
-    if (-not $startedByTask) {
-        try {
-            Start-Process -FilePath $pythonw -ArgumentList @("-m", "discord_api_trace.gui") -WorkingDirectory $script:InstallDir -ErrorAction Stop | Out-Null
-            Write-Ok "Discord API Trace dashboard opened"
-        } catch {
-            $detail = $_.Exception.GetBaseException().Message
-            Write-Log -Level ERROR -Message "Could not open the desktop app: $detail"
-            throw "The app is installed, but the desktop window could not be opened: $detail"
-        }
+    try {
+        Start-Process -FilePath $pythonw -ArgumentList @("-m", "discord_api_trace.gui") -WorkingDirectory $script:InstallDir -ErrorAction Stop | Out-Null
+        Write-Ok "Discord API Trace dashboard opened"
+    } catch {
+        $detail = $_.Exception.GetBaseException().Message
+        Write-Log -Level ERROR -Message "Could not open the desktop app: $detail"
+        throw "The app is installed, but the desktop window could not be opened: $detail"
     }
 }
 
@@ -1224,6 +1220,10 @@ function Install-DiscordApiTrace {
     $script:InstallDir = Test-SafeInstallDirectory -Path $script:InstallDir
     $script:VenvPath = Get-PythonVenvPath
     Write-Log -Level INFO -Message ("Dedicated Python runtime directory: {0}" -f $script:VenvPath)
+
+    # Remove the old logon trigger before network operations so a failed
+    # download cannot leave the machine with the legacy startup task enabled.
+    Remove-LegacyStartupTask
 
     $tagName = Resolve-ReleaseTag
     $python = Ensure-Python
@@ -1273,7 +1273,7 @@ function Install-DiscordApiTrace {
         if (("v" + $archiveVersion) -ne $tagName) {
             throw "Release tag $tagName does not match the archive version '$archiveVersion'."
         }
-        Stop-ExistingStartupTask
+        Stop-ExistingDashboardProcesses
         New-Item -ItemType Directory -Force -Path $script:InstallDir | Out-Null
 
         $previousVersionFile = Join-Path $script:InstallDir "VERSION"

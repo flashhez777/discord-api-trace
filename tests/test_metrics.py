@@ -149,6 +149,41 @@ def test_prometheus_vantage_labels_are_escaped():
 
 
 
+def test_prometheus_export_sanitizes_control_characters_in_statuspage_labels():
+    state = {
+        "telemetry_latest": {
+            "overall": "degraded",
+            "timestamp": "2026-12-16T00:00:00+00:00",
+            "probes": [],
+            "status_page": {
+                "status": {"indicator": "none"},
+                "components": [
+                    {
+                        "id": "voice-eu",
+                        "name": "Voice\r# HELP injected 1\tEU",
+                        "group_name": "Voice",
+                        "scope": "region",
+                        "status": "operational",
+                    }
+                ],
+            },
+        },
+        "telemetry_history": [],
+    }
+
+    output = render_prometheus(state)
+    component_line = next(
+        line for line in output.splitlines()
+        if line.startswith("discord_api_trace_statuspage_component_status{")
+    )
+
+    assert "\r" not in output
+    assert "\t" not in output
+    assert 'component_name="Voice # HELP injected 1 EU"' in component_line
+    assert not any(line.startswith("# HELP injected") for line in output.splitlines())
+
+
+
 def test_prometheus_export_exposes_latest_discord_rate_limit_retry_delay():
     state = {
         "telemetry_latest": {

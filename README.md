@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml)
 
-- **Version:** `0.11.27`
+- **Version:** `0.11.28`
 - **Runtime:** Python 3.11+
 - **Windows installer:** PowerShell 5.1+
 - **Platforms:** iOS/iPadOS (PWA), Windows, Linux, and macOS
@@ -274,15 +274,15 @@ See [telemetry architecture](docs/TELEMETRY.md), [network/TLS troubleshooting](d
 
 The Windows classic console uses the bundled Discord `.ico` mark when the host supports programmatic console icons. Windows Terminal and other terminal emulators may use their own profile icon settings.
 
-On Windows, the installer opens a separate PowerShell window after installation. When `DISCORD_API_TRACE_GITHUB_CLIENT_ID` is configured, that window runs GitHub sign-in and the read-only star/follow checks before starting `discord-api-trace watch`; without a Client ID, it starts the monitor directly. Pass `-NoLaunch` to a locally downloaded installer script to suppress the window. On Linux and macOS, `install.sh` follows the same onboarding order in the terminal it opens; pass `--no-launch` to skip automatic startup. Interactive installer failures now remain visible and include a persistent diagnostic log; pass `--no-pause` for automation. The shell installer smoke-tests Python by creating a temporary virtual environment before it starts modifying the application directory. On iPhone and iPad, use the HTTPS PWA from Safari → Share → Add to Home Screen; iOS does not install or run the desktop Python agent, and browser-only diagnostics are expected.
+On Windows, the installer opens the dashboard once after installation. It never registers a Windows Scheduled Task and does not start the dashboard automatically at boot or sign-in; upgrading an older installation removes its legacy per-user `Discord API Trace Dashboard` task. Pass `-NoLaunch` to suppress the one-time post-install launch. On Linux and macOS, `install.sh` follows the onboarding order in the terminal it opens; `--no-launch` suppresses the immediate launch while preserving the platform's installed background service configuration. Interactive installer failures remain visible and include a persistent diagnostic log; pass `--no-pause` for automation. The shell installer smoke-tests Python by creating a temporary virtual environment before it starts modifying the application directory. On iPhone and iPad, use the HTTPS PWA from Safari → Share → Add to Home Screen; iOS does not install or run the desktop Python agent, and browser-only diagnostics are expected.
 
 ## License
 
 MIT. See [LICENSE](LICENSE).
 
-## Always-on local dashboard
+## Local dashboard operations
 
-The desktop installer starts the loopback dashboard after installation and configures it to start again at user sign-in. The telemetry worker continues sampling Discord's public endpoints in the background, even when the browser window is closed. Windows uses a per-user Task Scheduler task with restart-on-failure; Linux uses a systemd user service where available (with desktop-session autostart fallback); macOS uses a LaunchAgent with KeepAlive.
+The Windows installer opens the loopback dashboard once after installation and never creates a Scheduled Task or configures automatic boot/sign-in startup. During upgrades it stops and removes the legacy per-user `Discord API Trace Dashboard` task so an old registration cannot relaunch the application. Linux uses a systemd user service where available (with desktop-session autostart fallback); macOS uses a LaunchAgent with KeepAlive.
 
 The dashboard includes clickable service probes, incident and activity records, detailed JSON drill-downs, contextual help, and Discord's published global Statuspage components and Voice-region status. This is Discord's published status inventory plus measurements from the installed machine's network vantage, not a claim that the program independently probes every country or region.
 
