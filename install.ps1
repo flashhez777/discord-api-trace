@@ -1106,15 +1106,15 @@ function Invoke-InstallerSelfTests {
     try {
         $legacyNamedTaskMatches = Test-DiscordApiTraceScheduledTaskIdentity -TaskName "Discord API Trace Dashboard"
         $legacyAction = [pscustomobject]@{
-            Path = "C:\\Python\\pythonw.exe"
+            Path = "C:\Python\pythonw.exe"
             Arguments = "-m discord_api_trace.gui"
-            WorkingDirectory = "C:\\Users\\tester\\discord-api-trace"
+            WorkingDirectory = "C:\Users\tester\discord-api-trace"
         }
         $legacyActionTaskMatches = Test-DiscordApiTraceScheduledTaskIdentity -TaskName "Old Dashboard Job" -Actions @($legacyAction)
         $unrelatedAction = [pscustomobject]@{
-            Path = "C:\\Windows\\System32\\UsoClient.exe"
+            Path = "C:\Windows\System32\UsoClient.exe"
             Arguments = "StartScan"
-            WorkingDirectory = "C:\\Windows\\System32"
+            WorkingDirectory = "C:\Windows\System32"
         }
         $unrelatedTaskMatches = Test-DiscordApiTraceScheduledTaskIdentity -TaskName "Windows Update" -Actions @($unrelatedAction)
         if (-not $legacyNamedTaskMatches -or -not $legacyActionTaskMatches -or $unrelatedTaskMatches) {
