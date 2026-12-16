@@ -93,14 +93,21 @@ def test_installer_launches_single_browser_dashboard_without_a_console_window():
 
 
 
-def test_windows_installer_registers_always_running_logon_task():
+def test_windows_installer_never_registers_or_starts_scheduled_tasks():
     installer = Path("install.ps1").read_text(encoding="utf-8")
 
-    assert "Register-StartupTask" in installer
-    assert "New-ScheduledTaskTrigger -AtLogOn" in installer
-    assert "-RestartCount 99" in installer
-    assert "Start-ScheduledTask -TaskName" in installer
-    assert "Skipping immediate dashboard launch" in installer
+    assert "function Remove-LegacyStartupTask" in installer
+    assert "Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop" in installer
+    assert "Remove-LegacyStartupTask" in installer
+    assert "Register-ScheduledTask" not in installer
+    assert "Register-StartupTask" not in installer
+    assert "New-ScheduledTaskAction" not in installer
+    assert "New-ScheduledTaskTrigger" not in installer
+    assert "New-ScheduledTaskPrincipal" not in installer
+    assert "New-ScheduledTaskSettingsSet" not in installer
+    assert "Start-ScheduledTask" not in installer
+    assert "Start-Process -FilePath $pythonw" in installer
+    assert "no startup task was created" in installer
 
 
 
@@ -110,7 +117,7 @@ def test_powershell_installer_preflights_paths_retries_downloads_and_validates_a
     assert "function Test-SafeInstallDirectory" in installer
     assert "function Invoke-DownloadWithRetry" in installer
     assert "function Assert-ReleaseArchive" in installer
-    assert "Stop-ExistingStartupTask" in installer
+    assert "Remove-LegacyStartupTask" in installer
     assert "Invoke-DownloadWithRetry -Uri" in installer
     assert "Assert-ReleaseArchive -ArchivePath" in installer
 
