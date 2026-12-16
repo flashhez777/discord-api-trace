@@ -5,7 +5,7 @@ Discord API Trace exposes a local dashboard bound to IPv4 loopback only
 
 ## Startup behavior
 
-- **Windows:** the installer opens the dashboard once after installation. It never registers a Windows Scheduled Task and does not configure automatic startup at boot or sign-in. During an upgrade, it removes only the exact legacy per-user task named `Discord API Trace Dashboard`, preventing an old release from relaunching the dashboard.
+- **Windows:** the installer opens the dashboard once after installation. It never registers a Windows Scheduled Task and does not configure automatic startup at boot or sign-in. During install and upgrade, it scans Task Scheduler (including hidden tasks and nested task folders), stops running Discord API Trace tasks, and removes registrations identified by the `Discord API Trace` task-name prefix or an action targeting the app's `discord_api_trace.gui` module / `discord-api-trace` installation path. Unrelated scheduled tasks are left untouched.
 - **Linux:** the installer creates a desktop application-menu launcher and opens the dashboard once after installation. It does not create, enable, or start a systemd user service, cron job, or desktop-session autostart entry. During an upgrade, it stops/disables and removes only the legacy `discord-api-trace.service` unit and `discord-api-trace.desktop` autostart entry created by older releases. Other services and global user startup settings are left untouched.
 - **macOS:** the installer creates a LaunchAgent with RunAtLoad and KeepAlive, so launchd brings the monitor up at login and restarts it if the process exits.
 
