@@ -180,7 +180,7 @@ def test_prometheus_export_sanitizes_control_characters_in_statuspage_labels():
     assert "\r" not in output
     assert "\t" not in output
     assert 'component_name="Voice # HELP injected 1 EU"' in component_line
-    assert output.count("# HELP injected") == 0
+    assert not any(line.startswith("# HELP injected") for line in output.splitlines())
 
 
 
