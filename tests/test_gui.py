@@ -417,6 +417,8 @@ def test_dashboard_uses_workspace_navigation_and_real_domain_targets():
         assert f'data-target-host="{host}"' in html
 
     assert "function scheduleAutoRefresh()" in app_script
+    assert "function renderDomainIndicators(probes)" in app_script
+    assert 'button.dataset.domainState = stateLabel' in app_script
     assert "new AbortController()" in app_script
     assert "document.hidden" in app_script
     assert "data-target-host" in app_script

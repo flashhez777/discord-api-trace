@@ -13,7 +13,7 @@ This borrows general workspace-navigation conventions from collaboration applica
 
 ## Domain shortcuts
 
-Each domain channel is a target selector for the existing diagnostics form. Selecting a hostname places it in the target field and opens Network diagnostics. The entries correspond to documented public hosts used in this repository's telemetry and source policy:
+Each domain channel is a target selector for the existing diagnostics form. Selecting a hostname places it in the target field and opens Network diagnostics. The adjacent indicator is derived from the latest matching probe ID/hostname: multiple probes for one edge are combined, mixed success/failure is shown as degraded, and unmeasured hosts remain unknown. In browser-only mode, only targets actually tested by the browser receive a measured state. The entries correspond to documented public hosts used in this repository's telemetry and source policy:
 
 - `discord.com` — public Web and REST edge.
 - `gateway.discord.gg` — public Gateway WebSocket host.

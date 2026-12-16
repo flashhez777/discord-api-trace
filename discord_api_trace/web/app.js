@@ -151,7 +151,55 @@
   }
 
 
+  function renderDomainIndicators(probes) {
+    const targets = {
+      "discord.com": new Set(["discord-web", "discord-api"]),
+      "gateway.discord.gg": new Set(["discord-gateway"]),
+      "cdn.discordapp.com": new Set(["discord-cdn", "discord-cdn-avif"]),
+      "media.discordapp.net": new Set(["discord-media-proxy"]),
+      "discordstatus.com": new Set(["discord-status"]),
+      "docs.discord.com": new Set(["discord-docs"]),
+      "discord.gg": new Set(["discord-invites"])
+    };
+    const byHost = new Map(Object.keys(targets).map((host) => [host, []]));
+    for (const probe of probes || []) {
+      const id = String(probe.id || "");
+      let host = String(probe.host || "").toLowerCase().replace(/\.$/, "");
+      if (!host) {
+        host = Object.keys(targets).find((candidate) => targets[candidate].has(id)) || "";
+      }
+      if (!host) {
+        const label = String(probe.label || probe.name || "").toLowerCase();
+        if (label.includes("gateway")) host = "gateway.discord.gg";
+        else if (label.includes("cdn")) host = "cdn.discordapp.com";
+        else if (label.includes("statuspage")) host = "discordstatus.com";
+      }
+      if (!byHost.has(host)) continue;
+      const status = String(probe.status || "unknown").toLowerCase();
+      byHost.get(host).push(
+        ["up", "operational", "healthy"].includes(status) ? "up" :
+        ["down", "failed", "error", "outage"].includes(status) ? "down" :
+        ["degraded", "rate_limited"].includes(status) ? "degraded" : "unknown"
+      );
+    }
+    document.querySelectorAll("[data-target-host]").forEach((button) => {
+      const host = button.dataset.targetHost;
+      const samples = byHost.get(host) || [];
+      let stateLabel = "unknown";
+      if (samples.length && samples.every((value) => value === "up")) stateLabel = "up";
+      else if (samples.includes("up") && (samples.includes("down") || samples.includes("degraded"))) stateLabel = "degraded";
+      else if (samples.includes("down")) stateLabel = "down";
+      else if (samples.includes("degraded")) stateLabel = "degraded";
+      const indicator = button.querySelector(".domain-state");
+      if (indicator) indicator.className = "domain-state state-" + stateLabel;
+      button.dataset.domainState = stateLabel;
+      button.title = host + " · " + stateLabel + " from this network vantage";
+      button.setAttribute("aria-label", "Run diagnostics for " + host + "; latest measured state: " + stateLabel);
+    });
+  }
+
   function renderServiceRows(probes) {
+    renderDomainIndicators(probes);
     const body = $("service-rows");
     body.replaceChildren();
     if (!probes.length) {
