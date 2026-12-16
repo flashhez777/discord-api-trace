@@ -98,6 +98,8 @@ def test_windows_installer_never_registers_or_starts_scheduled_tasks():
 
     assert "function Remove-LegacyStartupTask" in installer
     assert "Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop" in installer
+    assert "System32\\\\schtasks.exe" in installer
+    assert "/Delete /TN $taskName /F" in installer
     assert "Remove-LegacyStartupTask" in installer
     assert "Register-ScheduledTask" not in installer
     assert "Register-StartupTask" not in installer
