@@ -79,12 +79,25 @@ def test_shell_installer_does_not_embed_or_persist_github_access_tokens():
 
 
 
-def test_shell_installer_installs_persistent_restart_services():
+def test_linux_installer_never_creates_automatic_startup_tasks_or_services():
     installer = INSTALLER.read_text(encoding="utf-8")
 
-    assert "Restart=on-failure" in installer
-    assert "RestartSec=5" in installer
-    assert "systemctl --user enable discord-api-trace.service" in installer
+    # Remove legacy files from older releases, but never create/enable them.
+    assert "remove_legacy_linux_startup()" in installer
+    assert 'systemctl --user disable --now discord-api-trace.service' in installer
+    assert 'rm -f -- "$unit_file"' in installer
+    assert 'rm -f -- "$autostart_file"' in installer
+    assert "systemctl --user enable discord-api-trace.service" not in installer
+    assert "loginctl enable-linger" not in installer
+    assert "Restart=on-failure" not in installer
+    assert "RestartSec=5" not in installer
+    assert "WantedBy=default.target" not in installer
+    assert "X-GNOME-Autostart-enabled=true" not in installer
+    assert 'cat > "$unit_file" <<UNIT' not in installer
+    assert 'cat > "$autostart_dir/discord-api-trace.desktop" <<DESKTOP' not in installer
+    assert 'nohup "$gui_path"' in installer  # One-time post-install launch only.
+
+    # macOS retains its independent LaunchAgent implementation.
     assert "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>" in installer
     assert "<key>RunAtLoad</key><true/>" in installer
     assert "launchctl bootstrap" in installer

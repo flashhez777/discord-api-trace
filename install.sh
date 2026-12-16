@@ -92,7 +92,7 @@ Usage:
   bash install.sh [options]
 
 Options:
-  --no-launch           Install without automatically opening the dashboard.
+  --no-launch           Install without opening the dashboard once; no Linux autostart is installed.
   --no-pause            Do not wait for Enter if installation fails.
   --install-dir PATH    Installation directory (default: ~/.local/share/discord-api-trace).
   --bin-dir PATH        CLI symlink directory (default: ~/.local/bin).
@@ -134,7 +134,6 @@ run_self_tests() {
         die "Conflicting checksum entries were not rejected."
     fi
     [[ "$(xml_escape 'A&B<test>')" == 'A&amp;B&lt;test&gt;' ]] || die "XML escaping self-test failed."
-    [[ "$(systemd_quote '/tmp/100% test')" == '"/tmp/100%% test"' ]] || die "systemd path escaping self-test failed."
     [[ "$(absolute_path "/")" == "/" ]] || die "Filesystem root normalization self-test failed."
     [[ "$RELEASE_BASE" == "https://github.com/flashhez777/discord-api-trace/releases/latest/download" ]] \
         || die "Release URL self-test failed."
@@ -292,15 +291,6 @@ except (OSError, ValueError, zipfile.BadZipFile) as exc:
     print(f"ZIP validation failed: {exc}", file=sys.stderr)
     raise SystemExit(1)
 PY
-}
-
-systemd_quote() {
-    local value="$1"
-    value="${value//\\/\\\\}"
-    value="${value//\"/\\\"}"
-    value="${value//%/%%}"
-    value="${value//\$/\$\$}"
-    printf '"%s"' "$value"
 }
 
 xml_escape() {
@@ -468,66 +458,48 @@ DESKTOP
 }
 
 
-install_persistent_service() {
+remove_legacy_linux_startup() {
+    local os_name="$1"
+    [[ "$os_name" == "Linux" ]] || return 0
+
+    local unit_file="$HOME/.config/systemd/user/discord-api-trace.service"
+    local autostart_file="$HOME/.config/autostart/discord-api-trace.desktop"
+    local changed=0
+
+    # Older releases enabled this exact user unit. Stop and disable only this
+    # application's unit, then remove its file. Do not change global linger
+    # settings or touch any other user service.
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user disable --now discord-api-trace.service >/dev/null 2>&1 || true
+    fi
+
+    if [[ -e "$unit_file" || -L "$unit_file" ]]; then
+        rm -f -- "$unit_file" || die "Could not remove the legacy Discord API Trace systemd user unit: $unit_file"
+        changed=1
+    fi
+
+    # Older releases also installed this exact fallback autostart entry.
+    if [[ -e "$autostart_file" || -L "$autostart_file" ]]; then
+        rm -f -- "$autostart_file" || die "Could not remove the legacy Discord API Trace desktop-session autostart entry: $autostart_file"
+        changed=1
+    fi
+
+    if ((changed)) && command -v systemctl >/dev/null 2>&1; then
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+        log "Removed legacy Discord API Trace Linux autostart configuration; future logins will not start it."
+    fi
+}
+
+install_macos_launch_agent() {
     local os_name="$1" gui_path="$2"
     SERVICE_KIND="none"
 
-    if [[ "$os_name" == "Linux" ]]; then
-        local unit_dir="$HOME/.config/systemd/user"
-        local unit_file="$unit_dir/discord-api-trace.service"
-        mkdir -p "$unit_dir" "$INSTALL_DIR/logs"
-        cat > "$unit_file" <<UNIT
-[Unit]
-Description=Discord API Trace local dashboard and telemetry monitor
-After=network-online.target
-Wants=network-online.target
+    [[ "$os_name" == "Darwin" ]] || return 0
 
-[Service]
-Type=simple
-WorkingDirectory=$(systemd_quote "$INSTALL_DIR")
-ExecStart=$(systemd_quote "$gui_path")
-Restart=on-failure
-RestartSec=5
-Environment=PYTHONUNBUFFERED=1
-
-[Install]
-WantedBy=default.target
-UNIT
-        if command -v systemctl >/dev/null 2>&1 && systemctl --user daemon-reload >/dev/null 2>&1; then
-            if systemctl --user enable discord-api-trace.service >/dev/null 2>&1; then
-                SERVICE_KIND="systemd"
-                log "Enabled persistent systemd user service with automatic crash restart."
-                if command -v loginctl >/dev/null 2>&1; then
-                    if loginctl enable-linger "${USER:-$(id -un)}" >/dev/null 2>&1; then
-                        log "Enabled user lingering so the user service can continue after logout."
-                    else
-                        log "User lingering could not be enabled without additional permissions; service lifetime may follow the login session."
-                    fi
-                fi
-                return 0
-            fi
-        fi
-        log "systemd user services are unavailable; installing desktop-session autostart fallback."
-        local autostart_dir="$HOME/.config/autostart"
-        mkdir -p "$autostart_dir"
-        cat > "$autostart_dir/discord-api-trace.desktop" <<DESKTOP
-[Desktop Entry]
-Type=Application
-Name=Discord API Trace
-Comment=Start the Discord API Trace local dashboard and telemetry monitor
-Exec="$gui_path"
-Terminal=false
-X-GNOME-Autostart-enabled=true
-DESKTOP
-        SERVICE_KIND="desktop"
-        return 0
-    fi
-
-    if [[ "$os_name" == "Darwin" ]]; then
-        local launch_dir="$HOME/Library/LaunchAgents"
-        local plist="$launch_dir/com.flashhez777.discord-api-trace.plist"
-        mkdir -p "$launch_dir" "$INSTALL_DIR/logs"
-        cat > "$plist" <<PLIST
+    local launch_dir="$HOME/Library/LaunchAgents"
+    local plist="$launch_dir/com.flashhez777.discord-api-trace.plist"
+    mkdir -p "$launch_dir" "$INSTALL_DIR/logs"
+    cat > "$plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -544,11 +516,8 @@ DESKTOP
 </dict>
 </plist>
 PLIST
-        SERVICE_KIND="launchagent"
-        log "Installed persistent macOS LaunchAgent with KeepAlive and RunAtLoad."
-        return 0
-    fi
-    return 1
+    SERVICE_KIND="launchagent"
+    log "Installed persistent macOS LaunchAgent with KeepAlive and RunAtLoad."
 }
 
 launch_desktop_dashboard() {
@@ -556,18 +525,15 @@ launch_desktop_dashboard() {
     local gui_path="$2"
 
     if ((NO_LAUNCH)); then
-        log "Immediate dashboard launch skipped (--no-launch); login startup remains configured."
+        if [[ "$os_name" == "Linux" ]]; then
+            log "Immediate dashboard launch skipped (--no-launch); Linux automatic startup is not configured."
+        else
+            log "Immediate dashboard launch skipped (--no-launch); the macOS LaunchAgent remains configured."
+        fi
         return 0
     fi
 
-    if [[ "$SERVICE_KIND" == "systemd" ]]; then
-        systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS >/dev/null 2>&1 || true
-        if systemctl --user start discord-api-trace.service >/dev/null 2>&1; then
-            log "Started persistent local dashboard service (restart-on-failure enabled)."
-            return 0
-        fi
-        log "systemd user service could not be started; trying direct background launch."
-    elif [[ "$SERVICE_KIND" == "launchagent" ]]; then
+    if [[ "$SERVICE_KIND" == "launchagent" ]]; then
         if launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.flashhez777.discord-api-trace.plist" >/dev/null 2>&1; then
             log "Started persistent macOS dashboard LaunchAgent."
             return 0
@@ -597,10 +563,7 @@ launch_desktop_dashboard() {
 stop_existing_service() {
     local os_name="$1"
     if [[ "$os_name" == "Linux" ]]; then
-        if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet discord-api-trace.service; then
-            systemctl --user stop discord-api-trace.service \
-                || die "Could not stop the running Discord API Trace service before updating."
-        fi
+        remove_legacy_linux_startup "$os_name"
     elif [[ "$os_name" == "Darwin" ]] && command -v launchctl >/dev/null 2>&1; then
         launchctl bootout "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.flashhez777.discord-api-trace.plist" >/dev/null 2>&1 || true
     fi
@@ -726,7 +689,7 @@ install_application() {
     icon_path="$INSTALL_DIR/discord_api_trace/web/icons/icon.svg"
     [[ -f "$icon_path" ]] || die "The dashboard app icon was not installed."
     create_desktop_shortcut "$os_name" "$gui_path" "$icon_path"
-    install_persistent_service "$os_name" "$gui_path"         || log "Persistent startup registration is unavailable on this system."
+    install_macos_launch_agent "$os_name" "$gui_path"
 
     if [[ -f "$INSTALL_DIR/VERSION" ]]; then
         APP_VERSION="$(tr -d '[:space:]' < "$INSTALL_DIR/VERSION")"

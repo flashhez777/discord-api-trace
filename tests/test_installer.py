@@ -146,13 +146,13 @@ def test_shell_installer_validates_targets_and_release_archive_entries():
     assert "validate_archive_entries" in installer
 
 
-def test_shell_installer_escapes_systemd_and_macos_launch_agent_paths():
+def test_shell_installer_escapes_macos_launch_agent_paths():
     installer = Path("install.sh").read_text(encoding="utf-8")
 
-    assert "systemd_quote()" in installer
+    assert "systemd_quote()" not in installer
     assert "xml_escape()" in installer
-    assert 'WorkingDirectory=$(systemd_quote "$INSTALL_DIR")' in installer
     assert '<string>$(xml_escape "$gui_path")</string>' in installer
+    assert '<string>$(xml_escape "$INSTALL_DIR")</string>' in installer
 
 
 def test_shell_installer_uses_release_version_in_macos_bundle():
