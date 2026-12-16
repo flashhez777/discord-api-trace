@@ -970,7 +970,6 @@ function Remove-LegacyStartupTask {
         }
     }
 
-    Stop-ExistingDashboardProcesses
 }
 
 function Add-InstallDirectoryToPath {
@@ -1222,6 +1221,10 @@ function Install-DiscordApiTrace {
     $script:VenvPath = Get-PythonVenvPath
     Write-Log -Level INFO -Message ("Dedicated Python runtime directory: {0}" -f $script:VenvPath)
 
+    # Remove the old logon trigger before network operations so a failed
+    # download cannot leave the machine with the legacy startup task enabled.
+    Remove-LegacyStartupTask
+
     $tagName = Resolve-ReleaseTag
     $python = Ensure-Python
     $assetBase = "$($script:Releases)/download/$tagName"
@@ -1270,7 +1273,7 @@ function Install-DiscordApiTrace {
         if (("v" + $archiveVersion) -ne $tagName) {
             throw "Release tag $tagName does not match the archive version '$archiveVersion'."
         }
-        Remove-LegacyStartupTask
+        Stop-ExistingDashboardProcesses
         New-Item -ItemType Directory -Force -Path $script:InstallDir | Out-Null
 
         $previousVersionFile = Join-Path $script:InstallDir "VERSION"
