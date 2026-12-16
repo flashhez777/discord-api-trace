@@ -160,7 +160,7 @@ def test_prometheus_export_sanitizes_control_characters_in_statuspage_labels():
                 "components": [
                     {
                         "id": "voice-eu",
-                        "name": "Voice\\r# HELP injected 1\\tEU",
+                        "name": "Voice\r# HELP injected 1\tEU",
                         "group_name": "Voice",
                         "scope": "region",
                         "status": "operational",
@@ -177,10 +177,11 @@ def test_prometheus_export_sanitizes_control_characters_in_statuspage_labels():
         if line.startswith("discord_api_trace_statuspage_component_status{")
     )
 
-    assert "\\r" not in output
-    assert "\\t" not in output
+    assert "\r" not in output
+    assert "\t" not in output
     assert 'component_name="Voice # HELP injected 1 EU"' in component_line
     assert output.count("# HELP injected") == 0
+
 
 
 def test_prometheus_export_exposes_latest_discord_rate_limit_retry_delay():
