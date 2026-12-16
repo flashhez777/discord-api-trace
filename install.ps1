@@ -1149,6 +1149,39 @@ function New-DesktopShortcut {
 }
 
 
+function Start-DesktopApp {
+    $pythonw = Join-Path $script:VenvPath "Scripts\\pythonw.exe"
+    if (-not (Test-Path -LiteralPath $pythonw -PathType Leaf)) {
+        throw "The windowed Python launcher is missing: $pythonw"
+    }
+
+    $iconPath = Join-Path $script:InstallDir "discord_api_trace\\assets\\discord.ico"
+    $arguments = "-m discord_api_trace.gui"
+    $shortcutFailures = @()
+    $startMenu = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
+    $desktop = [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
+
+    $shortcutPaths = @(
+        (Join-Path $startMenu "Discord API Trace.lnk"),
+        (Join-Path $desktop "Discord API Trace.lnk")
+    )
+    foreach ($shortcutPath in $shortcutPaths) {
+        try {
+            New-DesktopShortcut -ShortcutPath $shortcutPath -TargetPath $pythonw -Arguments $arguments -WorkingDirectory $script:InstallDir -IconPath $iconPath
+            Write-Log -Level INFO -Message "Created desktop launcher: $shortcutPath"
+        } catch {
+            $detail = $_.Exception.GetBaseException().Message
+            $shortcutFailures += "$shortcutPath : $detail"
+            Write-Log -Level WARN -Message "Could not create shortcut '$shortcutPath': $detail"
+        }
+    }
+
+    if ($shortcutFailures.Count -eq 0) {
+        Write-Ok "Start Menu and Desktop shortcuts created"
+    } else {
+        Write-Warning "One or more shortcuts could not be created. The app is still installed."
+    }
+
     if ($NoLaunch) {
         Write-Log -Level INFO -Message "Skipping immediate dashboard launch because -NoLaunch was requested; no startup task was created"
         return
