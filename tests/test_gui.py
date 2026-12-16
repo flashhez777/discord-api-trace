@@ -326,7 +326,7 @@ def test_dashboard_overview_exposes_global_status_activity_and_drilldown():
     assert 'id="activity-rows"' in html
     assert 'id="detail-json"' in html
     assert 'data-help=' in html
-    assert 'fetchJson("./api/v1/logs")' in app_script
+    assert 'fetchJson("./api/v1/logs", { timeoutMs: 8000, retries: 1 })' in app_script
     assert 'bindDetail(row' in app_script
     assert 'function renderGlobalStatus(page)' in app_script
     assert 'function showDetail(title, category, payload)' in app_script
