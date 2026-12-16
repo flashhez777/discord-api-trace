@@ -918,7 +918,7 @@ function Remove-LegacyStartupTask {
     if ($null -eq $getTaskCommand) {
         # Windows ships schtasks.exe even when the PowerShell ScheduledTasks
         # module is unavailable. Use it only to remove this app's legacy task.
-        $schtasksPath = Join-Path $env:SystemRoot "System32\\schtasks.exe"
+        $schtasksPath = Join-Path $env:SystemRoot "System32\schtasks.exe"
         if (-not (Test-Path -LiteralPath $schtasksPath -PathType Leaf)) {
             throw "Could not locate schtasks.exe to remove the legacy dashboard startup task."
         }
@@ -1168,12 +1168,12 @@ function New-DesktopShortcut {
 
 
 function Start-DesktopApp {
-    $pythonw = Join-Path $script:VenvPath "Scripts\\pythonw.exe"
+    $pythonw = Join-Path $script:VenvPath "Scripts\pythonw.exe"
     if (-not (Test-Path -LiteralPath $pythonw -PathType Leaf)) {
         throw "The windowed Python launcher is missing: $pythonw"
     }
 
-    $iconPath = Join-Path $script:InstallDir "discord_api_trace\\assets\\discord.ico"
+    $iconPath = Join-Path $script:InstallDir "discord_api_trace\assets\discord.ico"
     $arguments = "-m discord_api_trace.gui"
     $shortcutFailures = @()
     $startMenu = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
