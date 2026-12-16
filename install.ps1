@@ -908,68 +908,133 @@ function Stop-ExistingDashboardProcesses {
     }
     throw "Discord API Trace still has a Python process using the installation virtual environment. Close it and retry."
 }
-function Remove-LegacyStartupTask {
-    # Older releases registered this one per-user logon task. Remove that
-    # exact task during upgrade so it cannot relaunch the dashboard later.
-    # New installations never create or start Scheduled Tasks.
-    $taskName = "Discord API Trace Dashboard"
-    $getTaskCommand = Get-Command -Name "Get-ScheduledTask" -ErrorAction SilentlyContinue
+function Test-DiscordApiTraceScheduledTaskIdentity {
+    param(
+        [AllowEmptyString()]
+        [string]$TaskName,
+        [object[]]$Actions = @()
+    )
 
-    if ($null -eq $getTaskCommand) {
-        # Windows ships schtasks.exe even when the PowerShell ScheduledTasks
-        # module is unavailable. Use it only to remove this app's legacy task.
-        $schtasksPath = Join-Path $env:SystemRoot "System32\schtasks.exe"
-        if (-not (Test-Path -LiteralPath $schtasksPath -PathType Leaf)) {
-            throw "Could not locate schtasks.exe to remove the legacy dashboard startup task."
-        }
-        $null = & $schtasksPath /Query /TN $taskName /FO LIST /NH 2>$null
-        if ($LASTEXITCODE -eq 0) {
-            $null = & $schtasksPath /End /TN $taskName 2>$null
-            $null = & $schtasksPath /Delete /TN $taskName /F 2>&1
-            if ($LASTEXITCODE -ne 0) {
-                throw "Could not delete the legacy dashboard startup task with schtasks.exe."
-            }
-            $null = & $schtasksPath /Query /TN $taskName /FO LIST /NH 2>$null
-            if ($LASTEXITCODE -eq 0) {
-                throw "The legacy dashboard startup task still exists after deletion."
-            }
-            Write-Ok "Removed the legacy dashboard startup task; it will not run at future sign-ins"
-        }
-    } else {
-        $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-        if ($null -ne $task) {
-            if ([string]$task.State -eq "Running") {
-                Write-Step "Stopping the legacy dashboard startup task ..."
-                try {
-                    Stop-ScheduledTask -TaskName $taskName -ErrorAction Stop
-                    for ($attempt = 0; $attempt -lt 15; $attempt++) {
-                        Start-Sleep -Milliseconds 500
-                        $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-                        if ($null -eq $task -or [string]$task.State -ne "Running") {
-                            break
-                        }
-                    }
-                    if ($null -ne $task -and [string]$task.State -eq "Running") {
-                        throw "The legacy task is still running after the stop request."
-                    }
-                } catch {
-                    throw "Could not stop the legacy dashboard task before removing it. Details: $($_.Exception.GetBaseException().Message)"
-                }
-            }
+    # Match the product's task-name namespace, including the historical
+    # "Discord API Trace Dashboard" name shown in older installations.
+    if ($TaskName -match '(?i)^Discord API Trace(?:\s|$)') {
+        return $true
+    }
 
+    # Also identify registrations by their action. This catches old task-name
+    # variants while avoiding unrelated tasks that merely mention Discord.
+    foreach ($action in $Actions) {
+        $identityParts = @()
+        foreach ($propertyName in @("Path", "Arguments", "WorkingDirectory")) {
             try {
-                Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop
-                $remainingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-                if ($null -ne $remainingTask) {
-                    throw "The legacy dashboard task still exists after the removal request."
+                $value = $action.$propertyName
+                if ($null -ne $value) {
+                    $identityParts += [string]$value
                 }
-                Write-Ok "Removed the legacy dashboard startup task; it will not run at future sign-ins"
             } catch {
-                throw "Could not remove the legacy dashboard startup task. Details: $($_.Exception.GetBaseException().Message)"
+                # Non-executable Task Scheduler action types do not expose
+                # every IExecAction property.
             }
+        }
+
+        $identity = $identityParts -join " "
+        if ($identity -match '(?i)(?:discord_api_trace\.gui|discord-api-trace)') {
+            return $true
         }
     }
 
+    return $false
+}
+
+function Remove-DiscordApiTraceScheduledTasks {
+    # Remove stale registrations from previous releases before doing network
+    # work and re-check immediately before the post-install GUI launch.
+    # This installer never creates, enables, or starts Scheduled Tasks.
+    $scheduler = $null
+    $folders = New-Object 'System.Collections.Generic.List[object]'
+    $pendingFolders = New-Object 'System.Collections.Generic.Queue[object]'
+    $removedCount = 0
+
+    try {
+        # The Task Scheduler COM API is available independently of whether
+        # the optional PowerShell ScheduledTasks module is imported.
+        $scheduler = New-Object -ComObject "Schedule.Service"
+        $scheduler.Connect()
+        $pendingFolders.Enqueue($scheduler.GetFolder("\"))
+
+        while ($pendingFolders.Count -gt 0) {
+            $folder = $pendingFolders.Dequeue()
+            $folders.Add($folder)
+
+            foreach ($childFolder in $folder.GetFolders(0)) {
+                $pendingFolders.Enqueue($childFolder)
+            }
+
+            # Flag 1 includes hidden tasks so an old registration cannot hide
+            # from installer cleanup.
+            foreach ($registeredTask in $folder.GetTasks(1)) {
+                $taskName = [string]$registeredTask.Name
+                $actions = @($registeredTask.Definition.Actions)
+                if (-not (Test-DiscordApiTraceScheduledTaskIdentity -TaskName $taskName -Actions $actions)) {
+                    continue
+                }
+
+                $taskPath = [string]$registeredTask.Path
+                Write-Step ("Removing Discord API Trace scheduled task: {0}" -f $taskPath)
+
+                # TASK_STATE_RUNNING = 4. Stop task instances before deleting
+                # the registration so it cannot remain active in this session.
+                if ([int]$registeredTask.State -eq 4) {
+                    $registeredTask.Stop(0)
+                    $currentTask = $null
+                    for ($attempt = 0; $attempt -lt 40; $attempt++) {
+                        Start-Sleep -Milliseconds 250
+                        try {
+                            $currentTask = $folder.GetTask($taskName, 0)
+                        } catch {
+                            $currentTask = $null
+                            break
+                        }
+                        if ([int]$currentTask.State -ne 4) {
+                            break
+                        }
+                    }
+                    if ($null -ne $currentTask -and [int]$currentTask.State -eq 4) {
+                        throw ("Discord API Trace task is still running and could not be stopped: {0}" -f $taskPath)
+                    }
+                }
+
+                $folder.DeleteTask($taskName, 0)
+                $remainingTasks = @($folder.GetTasks(1) | Where-Object { [string]$_.Name -eq $taskName })
+                if ($remainingTasks.Count -gt 0) {
+                    throw ("Discord API Trace scheduled task still exists after deletion: {0}" -f $taskPath)
+                }
+
+                $removedCount++
+                Write-Ok ("Removed scheduled task: {0}" -f $taskPath)
+            }
+        }
+
+        # Final read-back across every folder proves that neither the known
+        # task name nor a task action targeting this application remains.
+        foreach ($folder in $folders) {
+            foreach ($registeredTask in $folder.GetTasks(1)) {
+                $taskName = [string]$registeredTask.Name
+                $actions = @($registeredTask.Definition.Actions)
+                if (Test-DiscordApiTraceScheduledTaskIdentity -TaskName $taskName -Actions $actions) {
+                    throw ("Discord API Trace scheduled task remains registered: {0}" -f [string]$registeredTask.Path)
+                }
+            }
+        }
+    } catch {
+        throw "Could not fully remove Discord API Trace Scheduled Tasks. Details: $($_.Exception.GetBaseException().Message)"
+    }
+
+    if ($removedCount -eq 0) {
+        Write-Log -Level INFO -Message "No Discord API Trace Scheduled Tasks were registered."
+    } else {
+        Write-Ok ("Removed and verified {0} Discord API Trace scheduled task(s)." -f $removedCount)
+    }
 }
 
 function Add-InstallDirectoryToPath {
@@ -1039,6 +1104,23 @@ function Invoke-InstallerSelfTests {
     $testRoot = Join-Path ([IO.Path]::GetTempPath()) ("discord-api-trace-installer-test-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force -Path $testRoot | Out-Null
     try {
+        $legacyNamedTaskMatches = Test-DiscordApiTraceScheduledTaskIdentity -TaskName "Discord API Trace Dashboard"
+        $legacyAction = [pscustomobject]@{
+            Path = "C:\Python\pythonw.exe"
+            Arguments = "-m discord_api_trace.gui"
+            WorkingDirectory = "C:\Users\tester\discord-api-trace"
+        }
+        $legacyActionTaskMatches = Test-DiscordApiTraceScheduledTaskIdentity -TaskName "Old Dashboard Job" -Actions @($legacyAction)
+        $unrelatedAction = [pscustomobject]@{
+            Path = "C:\Windows\System32\UsoClient.exe"
+            Arguments = "StartScan"
+            WorkingDirectory = "C:\Windows\System32"
+        }
+        $unrelatedTaskMatches = Test-DiscordApiTraceScheduledTaskIdentity -TaskName "Windows Update" -Actions @($unrelatedAction)
+        if (-not $legacyNamedTaskMatches -or -not $legacyActionTaskMatches -or $unrelatedTaskMatches) {
+            throw "Self-test failed: Discord API Trace task identification must match app tasks and preserve unrelated tasks."
+        }
+
         $originalLogPath = $script:LogPath
         $originalLogReady = $script:LogReady
         try {
@@ -1223,7 +1305,7 @@ function Install-DiscordApiTrace {
 
     # Remove the old logon trigger before network operations so a failed
     # download cannot leave the machine with the legacy startup task enabled.
-    Remove-LegacyStartupTask
+    Remove-DiscordApiTraceScheduledTasks
 
     $tagName = Resolve-ReleaseTag
     $python = Ensure-Python
@@ -1385,6 +1467,9 @@ exit /b %ERRORLEVEL%
         Write-Host "  Data: $env:LOCALAPPDATA\discord-api-trace" -ForegroundColor DarkGray
         Write-Host "  Log:  $script:LogPath" -ForegroundColor DarkGray
         Write-Log -Level INFO -Message "Installation completed successfully"
+        # Re-scan after replacing the package and stopping older processes so
+        # no previous release can leave a logon-triggered task behind.
+        Remove-DiscordApiTraceScheduledTasks
         Start-DesktopApp
     } finally {
         if ($script:TempRoot -and (Test-Path -LiteralPath $script:TempRoot)) {

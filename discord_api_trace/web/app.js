@@ -10,14 +10,15 @@
     installPrompt: null,
     running: false,
     currentView: "dashboard",
-    activity: null
+    activity: null,
+    refreshFailures: 0
   };
 
   const pages = {
-    dashboard: ["LIVE SERVICE MONITOR", "Overview", "Discord service availability and edge connectivity."],
-    diagnostics: ["TRANSPORT MATRIX", "Network diagnostics", "DNS, TCP, UDP, TLS, HTTPS, WebSocket, ICMP and route tracing."],
-    events: ["SERVICE HISTORY", "Incidents & events", "Published Discord incidents, maintenance and detected API changes."],
-    settings: ["APPLICATION", "Settings", "Refresh, platform capabilities and app installation."]
+    dashboard: ["LIVE SERVICE MONITOR", "Overview", "Service availability and edge connectivity from this network vantage."],
+    diagnostics: ["TRANSPORT MATRIX", "Network diagnostics", "Inspect DNS, TCP, UDP, TLS, HTTPS, WebSocket, ICMP and route paths."],
+    events: ["SERVICE HISTORY", "Incidents & events", "Published incidents, maintenance and detected API changes."],
+    settings: ["WORKSPACE CONFIGURATION", "Settings", "Refresh policy, platform capabilities and app installation."]
   };
 
   function toast(message) {
@@ -69,7 +70,7 @@
     });
     window.addEventListener('online', () => {
       setNotice('warning', 'Network connection restored', 'Refreshing browser-safe Discord checks.');
-      if (!state.running) refresh();
+      if (!state.running) refresh().finally(scheduleAutoRefresh);
     });
     const appleMobile = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -84,7 +85,15 @@
     if (!pages[view]) return;
     state.currentView = view;
     document.querySelectorAll(".view").forEach((item) => item.classList.toggle("active", item.id === "view-" + view));
-    document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === view));
+    document.querySelectorAll(".nav-item, .server-rail-link").forEach((item) => {
+      const active = item.dataset.view === view;
+      item.classList.toggle("active", active);
+      item.classList.toggle("is-active", item.classList.contains("server-rail-link") && active);
+      if (item.classList.contains("nav-item")) {
+        if (active) item.setAttribute("aria-current", "page");
+        else item.removeAttribute("aria-current");
+      }
+    });
     $("page-eyebrow").textContent = pages[view][0];
     $("page-title").textContent = pages[view][1];
     $("page-description").textContent = pages[view][2];
@@ -142,7 +151,55 @@
   }
 
 
+  function renderDomainIndicators(probes) {
+    const targets = {
+      "discord.com": new Set(["discord-web", "discord-api"]),
+      "gateway.discord.gg": new Set(["discord-gateway"]),
+      "cdn.discordapp.com": new Set(["discord-cdn", "discord-cdn-avif"]),
+      "media.discordapp.net": new Set(["discord-media-proxy"]),
+      "discordstatus.com": new Set(["discord-status"]),
+      "docs.discord.com": new Set(["discord-docs"]),
+      "discord.gg": new Set(["discord-invites"])
+    };
+    const byHost = new Map(Object.keys(targets).map((host) => [host, []]));
+    for (const probe of probes || []) {
+      const id = String(probe.id || "");
+      let host = String(probe.host || "").toLowerCase().replace(/\.$/, "");
+      if (!host) {
+        host = Object.keys(targets).find((candidate) => targets[candidate].has(id)) || "";
+      }
+      if (!host) {
+        const label = String(probe.label || probe.name || "").toLowerCase();
+        if (label.includes("gateway")) host = "gateway.discord.gg";
+        else if (label.includes("cdn")) host = "cdn.discordapp.com";
+        else if (label.includes("statuspage")) host = "discordstatus.com";
+      }
+      if (!byHost.has(host)) continue;
+      const status = String(probe.status || "unknown").toLowerCase();
+      byHost.get(host).push(
+        ["up", "operational", "healthy"].includes(status) ? "up" :
+        ["down", "failed", "error", "outage"].includes(status) ? "down" :
+        ["degraded", "rate_limited"].includes(status) ? "degraded" : "unknown"
+      );
+    }
+    document.querySelectorAll("[data-target-host]").forEach((button) => {
+      const host = button.dataset.targetHost;
+      const samples = byHost.get(host) || [];
+      let stateLabel = "unknown";
+      if (samples.length && samples.every((value) => value === "up")) stateLabel = "up";
+      else if (samples.includes("up") && (samples.includes("down") || samples.includes("degraded"))) stateLabel = "degraded";
+      else if (samples.includes("down")) stateLabel = "down";
+      else if (samples.includes("degraded")) stateLabel = "degraded";
+      const indicator = button.querySelector(".domain-state");
+      if (indicator) indicator.className = "domain-state state-" + stateLabel;
+      button.dataset.domainState = stateLabel;
+      button.title = host + " · " + stateLabel + " from this network vantage";
+      button.setAttribute("aria-label", "Run diagnostics for " + host + "; latest measured state: " + stateLabel);
+    });
+  }
+
   function renderServiceRows(probes) {
+    renderDomainIndicators(probes);
     const body = $("service-rows");
     body.replaceChildren();
     if (!probes.length) {
@@ -274,7 +331,16 @@
 
 
 
-    function renderLocalTelemetry(result) {
+    function updateWorkspaceSnapshot(stateLabel, probeCount, timestamp, vantage) {
+    $("workspace-health").textContent = String(stateLabel || "UNKNOWN").toUpperCase();
+    $("workspace-probe-count").textContent = String(probeCount ?? 0);
+    $("workspace-sample-time").textContent = timestamp
+      ? new Date(timestamp).toLocaleString()
+      : "Waiting for telemetry";
+    $("workspace-vantage").textContent = vantage || "Unknown network vantage";
+  }
+
+  function renderLocalTelemetry(result) {
     state.telemetry = result;
     const overall = String(result.overall || "unknown").toUpperCase();
     $("overall-state").textContent = overall;
@@ -285,6 +351,8 @@
     $("last-updated").textContent = result.timestamp
       ? "Updated " + new Date(result.timestamp).toLocaleTimeString()
       : "Background monitor warming up";
+    updateWorkspaceSnapshot(overall, (result.probes || []).length, result.timestamp, result.vantage || "Local network vantage");
+    state.refreshFailures = 0;
     setNotice(
       overall === "OPERATIONAL" ? "success" : overall === "DEGRADED" ? "warning" : "error",
       "Local agent connected · " + overall,
@@ -293,7 +361,10 @@
   }
 
   function renderBrowserTelemetry(rows, statusResult) {
-    $("overall-state").textContent = rows.every((item) => item.status === "up") ? "BROWSER OK" : "PARTIAL";
+    const browserState = rows.every((item) => item.status === "up") ? "BROWSER OK" : "PARTIAL";
+    $("overall-state").textContent = browserState;
+    updateWorkspaceSnapshot(browserState, rows.length, new Date().toISOString(), "Browser network vantage");
+    state.refreshFailures = 0;
     $("overall-subtitle").textContent = rows.filter((item) => item.status === "up").length + "/" + rows.length + " browser probes operational";
     renderServiceRows(rows.map((item) => ({
       label: item.name, status: item.status, http_status: item.http_status,
@@ -464,18 +535,77 @@
     $("diag-unavailable").textContent = summary.unavailable ?? 0;
   }
 
+  function retryDelay(response, attempt) {
+    const header = response && response.headers ? response.headers.get("Retry-After") : null;
+    if (header) {
+      const seconds = Number(header);
+      if (Number.isFinite(seconds)) return Math.max(100, Math.min(4000, seconds * 1000));
+      const date = Date.parse(header);
+      if (Number.isFinite(date)) return Math.max(100, Math.min(4000, date - Date.now()));
+    }
+    return Math.min(3000, 250 * (2 ** Math.max(0, attempt - 1))) * (0.9 + Math.random() * 0.2);
+  }
+
+  function waitForRetry(milliseconds) {
+    return new Promise((resolve) => setTimeout(resolve, milliseconds));
+  }
+
   async function fetchJson(url, options = {}) {
-    const response = await fetch(url, Object.assign({ cache: "no-store" }, options));
-    const text = await response.text();
-    let payload;
-    try { payload = text ? JSON.parse(text) : {}; } catch { payload = {}; }
-    if (!response.ok) throw new Error(payload.error || ("HTTP " + response.status));
-    return payload;
+    const timeoutMs = Number.isFinite(options.timeoutMs) ? Math.max(500, options.timeoutMs) : 15000;
+    const method = String(options.method || "GET").toUpperCase();
+    const retries = Number.isInteger(options.retries)
+      ? Math.max(0, Math.min(2, options.retries))
+      : method === "GET" ? 1 : 0;
+    const requestOptions = Object.assign({}, options);
+    delete requestOptions.timeoutMs;
+    delete requestOptions.retries;
+
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const response = await fetch(url, Object.assign(
+          { cache: "no-store", credentials: "same-origin" },
+          requestOptions,
+          { signal: controller.signal }
+        ));
+        const body = await response.text();
+        let payload = {};
+        if (body) {
+          try { payload = JSON.parse(body); }
+          catch { throw new Error("The local service returned an invalid JSON response."); }
+        }
+        if (!response.ok) {
+          const error = new Error(payload.error || ("HTTP " + response.status));
+          error.status = response.status;
+          error.retryDelay = retryDelay(response, attempt + 1);
+          if (response.status === 429) {
+            const retryAfter = response.headers.get("Retry-After");
+            error.message = "Local service rate limited this request" +
+              (retryAfter ? " (Retry-After " + retryAfter + ")" : "") + ".";
+          }
+          if (method !== "GET" || attempt >= retries || ![502, 503, 504].includes(response.status)) throw error;
+          await waitForRetry(error.retryDelay);
+          continue;
+        }
+        return payload;
+      } catch (error) {
+        const retryable = method === "GET" && attempt < retries && (
+          error instanceof TypeError || error.name === "AbortError" ||
+          [502, 503, 504].includes(error.status)
+        );
+        if (!retryable) throw error;
+        await waitForRetry(error.retryDelay || retryDelay(null, attempt + 1));
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    throw new Error("The local service request could not be completed.");
   }
 
   async function detectAgent() {
     try {
-      const response = await fetchJson("./api/v1/health");
+      const response = await fetchJson("./api/v1/health", { timeoutMs: 3500, retries: 0 });
       if (response.mode === "local-agent" && response.full_network_diagnostics) {
         state.agent = response;
         $("agent-mode").textContent = "Local agent connected";
@@ -711,7 +841,7 @@
         const result = await fetchJson("./api/v1/telemetry");
         renderLocalTelemetry(result);
         try {
-          renderActivityLogs(await fetchJson("./api/v1/logs"));
+          renderActivityLogs(await fetchJson("./api/v1/logs", { timeoutMs: 8000, retries: 1 }));
         } catch (logError) {
           $("activity-caption").textContent = "Log endpoint unavailable: " + logError.message;
         }
@@ -720,6 +850,7 @@
         renderBrowserTelemetry(result.rows, result.status);
       }
     } catch (error) {
+      state.refreshFailures = Math.min(3, state.refreshFailures + 1);
       setNotice("error", "Refresh failed", error.message);
       $("overall-state").textContent = "UNAVAILABLE";
     } finally {
@@ -749,6 +880,8 @@
       if (state.agent) {
         report = await fetchJson("./api/v1/diagnostics", {
           method: "POST",
+          timeoutMs: 90000,
+          retries: 0,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ host, timeout, samples })
         });
@@ -805,22 +938,48 @@
   }
 
   function setupNavigation() {
-    document.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.view)));
-    document.querySelectorAll("[data-navigate]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.navigate)));
+    document.querySelectorAll("[data-view]").forEach((button) => {
+      button.addEventListener("click", () => navigate(button.dataset.view));
+    });
+    document.querySelectorAll("[data-navigate]").forEach((button) => {
+      button.addEventListener("click", () => navigate(button.dataset.navigate));
+    });
+    document.querySelectorAll("[data-target-host]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const host = button.dataset.targetHost;
+        if (!host) return;
+        $("target-host").value = host;
+        navigate("diagnostics");
+        $("target-host").focus();
+        toast("Diagnostic target set to " + host);
+      });
+    });
   }
 
   function setupAutoRefresh() {
-    clearInterval(state.autoTimer);
-    if (!$("auto-refresh").checked) return;
+    clearTimeout(state.autoTimer);
+    state.autoTimer = null;
+    scheduleAutoRefresh();
+  }
+
+  function scheduleAutoRefresh() {
+    clearTimeout(state.autoTimer);
+    state.autoTimer = null;
+    if (!$("auto-refresh").checked || document.hidden || !navigator.onLine) return;
     const interval = Math.max(15, Math.min(3600, Number($("refresh-interval").value) || 30));
-    state.autoTimer = setInterval(refresh, interval * 1000);
+    const backoff = Math.min(4, 2 ** Math.min(2, state.refreshFailures));
+    const jitter = 0.92 + Math.random() * 0.16;
+    state.autoTimer = setTimeout(async () => {
+      await refresh();
+      scheduleAutoRefresh();
+    }, interval * backoff * jitter * 1000);
   }
 
   async function stopLocalAgent() {
     if (!state.agent) return;
     try {
       await fetchJson("./api/v1/shutdown", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-      toast("Local agent stopped. The installed startup task/service can start it again at the next sign-in.");
+      toast("Local agent stopped. Reopen it from the installed application launcher when needed.");
       state.agent = null;
       $("local-agent-panel").hidden = true;
       $("agent-mode").textContent = "Local agent stopped";
@@ -884,7 +1043,12 @@
       } catch { toast("Clipboard access is unavailable in this browser context."); }
     });
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden && $("auto-refresh").checked) refresh();
+      if (document.hidden) {
+        clearTimeout(state.autoTimer);
+        state.autoTimer = null;
+        return;
+      }
+      if ($("auto-refresh").checked) refresh().finally(scheduleAutoRefresh);
     });
   }
 

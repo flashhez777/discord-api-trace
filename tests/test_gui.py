@@ -326,7 +326,7 @@ def test_dashboard_overview_exposes_global_status_activity_and_drilldown():
     assert 'id="activity-rows"' in html
     assert 'id="detail-json"' in html
     assert 'data-help=' in html
-    assert 'fetchJson("./api/v1/logs")' in app_script
+    assert 'fetchJson("./api/v1/logs", { timeoutMs: 8000, retries: 1 })' in app_script
     assert 'bindDetail(row' in app_script
     assert 'function renderGlobalStatus(page)' in app_script
     assert 'function showDetail(title, category, payload)' in app_script
@@ -392,3 +392,35 @@ def test_dashboard_http11_keepalive_gzip_and_etag_revalidation(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+
+def test_dashboard_uses_workspace_navigation_and_real_domain_targets():
+    web_dir = Path(gui.__file__).resolve().parent / "web"
+    html = (web_dir / "index.html").read_text(encoding="utf-8")
+    app_script = (web_dir / "app.js").read_text(encoding="utf-8")
+
+    assert 'class="server-rail"' in html
+    assert 'class="workspace-sidebar"' in html
+    assert 'class="inspector-sidebar"' in html
+    assert 'id="workspace-health"' in html
+    assert 'id="workspace-probe-count"' in html
+    for host in (
+        "discord.com",
+        "gateway.discord.gg",
+        "cdn.discordapp.com",
+        "media.discordapp.net",
+        "discordstatus.com",
+        "docs.discord.com",
+        "discord.gg",
+    ):
+        assert f'data-target-host="{host}"' in html
+
+    assert "function scheduleAutoRefresh()" in app_script
+    assert "function renderDomainIndicators(probes)" in app_script
+    assert 'button.dataset.domainState = stateLabel' in app_script
+    assert "new AbortController()" in app_script
+    assert "document.hidden" in app_script
+    assert "data-target-host" in app_script
+    assert "retries: 0" in app_script
+    assert "setInterval(refresh" not in app_script

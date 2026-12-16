@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml)
 
-- **Version:** `0.11.28`
+- **Version:** `0.11.29`
 - **Runtime:** Python 3.11+
 - **Windows installer:** PowerShell 5.1+
 - **Platforms:** iOS/iPadOS (PWA), Windows, Linux, and macOS
@@ -23,7 +23,7 @@ The installer installs the desktop app under:
 %USERPROFILE%\discord-api-trace
 ```
 
-It verifies the release ZIP, installs Python 3.11+ when needed, creates an isolated environment, installs the networking stack (including optional QUIC support), verifies the desktop runtime, creates Start Menu and Desktop shortcuts, and opens the main window automatically. No terminal commands are needed for normal monitoring or diagnostics after installation.
+It verifies the release ZIP, installs Python 3.11+ when needed, creates an isolated environment, installs the networking stack (including optional QUIC support), verifies the desktop runtime, creates Start Menu and Desktop shortcuts, and opens the main window once after installation. It does not create a Scheduled Task or configure automatic boot/sign-in startup. Start it manually from a shortcut whenever you need it.
 
 Node.js/npm are development-only tools for Markdown formatting and linting. They are not required by the monitor.
 
@@ -68,7 +68,7 @@ The catalog includes stable and preview REST operations, reusable OpenAPI compon
 
 ## Desktop dashboard and live Discord telemetry
 
-The installed desktop app opens directly to the live dashboard. Use the tabs to view service health, run the full network diagnostic matrix, inspect incidents, and adjust automatic refresh. The command-line interface remains available for automation, scripting, and headless systems:
+The installed desktop app opens directly to a workspace-style live dashboard. Use the navigation rail and service channels to view service health, launch domain-specific diagnostics, inspect incidents, and adjust refresh behavior. A live inspector keeps the vantage, sample coverage, and distinct transport paths visible alongside the active workspace. The command-line interface remains available for automation, scripting, and headless systems:
 
 ```powershell
 # One complete live sample
@@ -270,11 +270,11 @@ npm install
 npm run lint:md
 ```
 
-See [telemetry architecture](docs/TELEMETRY.md), [network/TLS troubleshooting](docs/NETWORKING_TROUBLESHOOTING.md), [multi-vantage deployment](docs/MULTI_VANTAGE.md), [source policy](docs/SOURCES.md), and [Discord API research notes](docs/DISCORD_API_RESEARCH.md).
+See [dashboard UX and transport design](docs/DASHBOARD_UX_AND_TRANSPORT.md), [telemetry architecture](docs/TELEMETRY.md), [network/TLS troubleshooting](docs/NETWORKING_TROUBLESHOOTING.md), [multi-vantage deployment](docs/MULTI_VANTAGE.md), [source policy](docs/SOURCES.md), and [Discord API research notes](docs/DISCORD_API_RESEARCH.md).
 
 The Windows classic console uses the bundled Discord `.ico` mark when the host supports programmatic console icons. Windows Terminal and other terminal emulators may use their own profile icon settings.
 
-On Windows, the installer opens the dashboard once after installation. It never registers a Windows Scheduled Task and does not start the dashboard automatically at boot or sign-in; upgrading an older installation removes its legacy per-user `Discord API Trace Dashboard` task. Pass `-NoLaunch` to suppress the one-time post-install launch. On Linux and macOS, `install.sh` follows the onboarding order in the terminal it opens; `--no-launch` suppresses the immediate launch while preserving the platform's installed background service configuration. Interactive installer failures remain visible and include a persistent diagnostic log; pass `--no-pause` for automation. The shell installer smoke-tests Python by creating a temporary virtual environment before it starts modifying the application directory. On iPhone and iPad, use the HTTPS PWA from Safari → Share → Add to Home Screen; iOS does not install or run the desktop Python agent, and browser-only diagnostics are expected.
+On Windows, the installer opens the dashboard once after installation and never creates a Scheduled Task or configures automatic boot/sign-in startup. During installation and upgrades it scans Task Scheduler (including hidden and nested entries), stops and removes registrations identified by the `Discord API Trace` task-name prefix or an action targeting `discord_api_trace.gui` / the app installation path. Unrelated scheduled tasks are untouched. Pass `-NoLaunch` to suppress the one-time launch. On Linux, `install.sh` creates a desktop application-menu entry and opens the dashboard once; it does not create a systemd user service, cron job or desktop-session autostart entry. During upgrades it removes the exact legacy systemd unit and autostart file created by older versions. Pass `--no-launch` to install without opening the dashboard. macOS retains its separate LaunchAgent behavior. Interactive installer failures remain visible and include a persistent diagnostic log; pass `--no-pause` for automation. The shell installer smoke-tests Python by creating a temporary virtual environment before it starts modifying the application directory. On iPhone and iPad, use the HTTPS PWA from Safari → Share → Add to Home Screen; iOS does not install or run the desktop Python agent, and browser-only diagnostics are expected.
 
 ## License
 
@@ -282,7 +282,7 @@ MIT. See [LICENSE](LICENSE).
 
 ## Local dashboard operations
 
-The Windows installer opens the loopback dashboard once after installation and never creates a Scheduled Task or configures automatic boot/sign-in startup. During upgrades it stops and removes the legacy per-user `Discord API Trace Dashboard` task so an old registration cannot relaunch the application. Linux uses a systemd user service where available (with desktop-session autostart fallback); macOS uses a LaunchAgent with KeepAlive.
+The Windows installer opens the loopback dashboard once and never creates a Scheduled Task or configures automatic startup. During installation and upgrades it removes only scheduled tasks identified as belonging to Discord API Trace by task name or executable action. Linux creates a desktop menu launcher but no systemd service, cron job or login autostart; upgrades remove the exact legacy service/autostart files from older releases. Both platforms require manual launch after sign-in or reboot. macOS retains a separate LaunchAgent with KeepAlive.
 
 The dashboard includes clickable service probes, incident and activity records, detailed JSON drill-downs, contextual help, and Discord's published global Statuspage components and Voice-region status. This is Discord's published status inventory plus measurements from the installed machine's network vantage, not a claim that the program independently probes every country or region.
 
