@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml)
 
-- **Version:** `0.11.28`
+- **Version:** `0.11.29`
 - **Runtime:** Python 3.11+
 - **Windows installer:** PowerShell 5.1+
 - **Platforms:** iOS/iPadOS (PWA), Windows, Linux, and macOS
@@ -68,7 +68,7 @@ The catalog includes stable and preview REST operations, reusable OpenAPI compon
 
 ## Desktop dashboard and live Discord telemetry
 
-The installed desktop app opens directly to the live dashboard. Use the tabs to view service health, run the full network diagnostic matrix, inspect incidents, and adjust automatic refresh. The command-line interface remains available for automation, scripting, and headless systems:
+The installed desktop app opens directly to a workspace-style live dashboard. Use the navigation rail and service channels to view service health, launch domain-specific diagnostics, inspect incidents, and adjust refresh behavior. A live inspector keeps the vantage, sample coverage, and distinct transport paths visible alongside the active workspace. The command-line interface remains available for automation, scripting, and headless systems:
 
 ```powershell
 # One complete live sample
@@ -270,7 +270,7 @@ npm install
 npm run lint:md
 ```
 
-See [telemetry architecture](docs/TELEMETRY.md), [network/TLS troubleshooting](docs/NETWORKING_TROUBLESHOOTING.md), [multi-vantage deployment](docs/MULTI_VANTAGE.md), [source policy](docs/SOURCES.md), and [Discord API research notes](docs/DISCORD_API_RESEARCH.md).
+See [dashboard UX and transport design](docs/DASHBOARD_UX_AND_TRANSPORT.md), [telemetry architecture](docs/TELEMETRY.md), [network/TLS troubleshooting](docs/NETWORKING_TROUBLESHOOTING.md), [multi-vantage deployment](docs/MULTI_VANTAGE.md), [source policy](docs/SOURCES.md), and [Discord API research notes](docs/DISCORD_API_RESEARCH.md).
 
 The Windows classic console uses the bundled Discord `.ico` mark when the host supports programmatic console icons. Windows Terminal and other terminal emulators may use their own profile icon settings.
 
