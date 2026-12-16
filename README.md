@@ -280,7 +280,7 @@ On Windows, the installer opens the dashboard once after installation. It never 
 
 MIT. See [LICENSE](LICENSE).
 
-## Always-on local dashboard
+## Local dashboard operations
 
 The Windows installer opens the loopback dashboard once after installation and never creates a Scheduled Task or configures automatic boot/sign-in startup. During upgrades it stops and removes the legacy per-user `Discord API Trace Dashboard` task so an old registration cannot relaunch the application. Linux uses a systemd user service where available (with desktop-session autostart fallback); macOS uses a LaunchAgent with KeepAlive.
 
