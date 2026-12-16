@@ -93,6 +93,17 @@ def test_installer_launches_single_browser_dashboard_without_a_console_window():
 
 
 
+def test_windows_installer_removes_legacy_task_before_network_and_defers_process_stop():
+    installer = Path("install.ps1").read_text(encoding="utf-8")
+    install_start = installer.index("function Install-DiscordApiTrace {")
+    install_body = installer[install_start:]
+
+    assert install_body.index("Remove-LegacyStartupTask") < install_body.index("Resolve-ReleaseTag")
+    assert install_body.index("Stop-ExistingDashboardProcesses") > install_body.index("Release tag $tagName does not match")
+    cleanup = installer[installer.index("function Remove-LegacyStartupTask {"):installer.index("function Add-InstallDirectoryToPath {")]
+    assert "Stop-ExistingDashboardProcesses" not in cleanup
+
+
 def test_windows_installer_never_registers_or_starts_scheduled_tasks():
     installer = Path("install.ps1").read_text(encoding="utf-8")
 
