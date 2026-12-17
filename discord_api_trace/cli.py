@@ -1488,7 +1488,7 @@ def build_parser() -> argparse.ArgumentParser:
     traces_parser.add_argument("--json", action="store_true", help="Print request spans as JSON")
     traces_parser.set_defaults(func=cmd_traces)
 
-    history_parser = subparsers.add_parser("history", help="Show previously detected service/API events")    history_parser = subparsers.add_parser("history", help="Show previously detected service/API events")
+    history_parser = subparsers.add_parser("history", help="Show previously detected service/API events")
     history_parser.add_argument("--limit", type=int, default=25, help="Maximum number of events to show")
     history_parser.add_argument("--json", action="store_true", help="Print events as JSON")
     history_parser.set_defaults(func=cmd_history)
