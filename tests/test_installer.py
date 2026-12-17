@@ -105,7 +105,7 @@ def test_windows_installer_removes_discord_api_trace_tasks_before_and_after_inst
     assert "Stop-ExistingDashboardProcesses" not in cleanup
 
 
-def test_windows_installer_never_registers_scheduled_tasks_and_removes_existing_app_tasks():
+def test_windows_installer_never_registers_startup_tasks_and_only_cleans_legacy_app_tasks():
     installer = Path("install.ps1").read_text(encoding="utf-8")
 
     assert "function Remove-DiscordApiTraceScheduledTasks" in installer
@@ -126,6 +126,10 @@ def test_windows_installer_never_registers_scheduled_tasks_and_removes_existing_
     assert "New-ScheduledTaskSettingsSet" not in installer
     assert "Start-ScheduledTask" not in installer
     assert "schtasks.exe" not in installer
+    assert "Set-ScheduledTask" not in installer
+    assert "RunOnce" not in installer
+    assert "CurrentVersion\\\\Run" not in installer
+    assert "\\\\Microsoft\\\\Windows\\\\Start Menu\\\\Programs\\\\Startup" not in installer
     assert "Start-Process -FilePath $pythonw" in installer
     assert "no startup task was created" in installer
 
