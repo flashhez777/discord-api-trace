@@ -166,6 +166,44 @@ def test_http_probe_emits_local_trace_and_safe_request_correlation_fields():
     assert "authorization" not in str(span).casefold()
 
 
+def test_retry_spans_share_trace_id_and_record_each_http_attempt():
+    calls = 0
+
+    class BrokenStream(httpx.SyncByteStream):
+        def __init__(self, request):
+            self.request = request
+
+        def __iter__(self):
+            yield b"partial"
+            raise httpx.ReadError("simulated response read failure", request=self.request)
+
+        def close(self):
+            pass
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(200, stream=BrokenStream(request), request=request)
+        return httpx.Response(200, text="ok", request=request)
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        probe, _payload = _probe_http(http, HTTP_TARGETS[0], fake_resolver)
+    finally:
+        http.close()
+
+    assert calls == 2
+    assert probe["request_attempts"] == 2
+    assert len(probe["spans"]) == 2
+    assert probe["spans"][0]["trace_id"] == probe["trace_id"]
+    assert probe["spans"][1]["trace_id"] == probe["trace_id"]
+    assert probe["spans"][0]["span_id"] != probe["spans"][1]["span_id"]
+    assert probe["spans"][0]["retryable"] is True
+    assert probe["spans"][0]["retry_reason"] == "transient_response_read_failure"
+    assert probe["spans"][1]["status"] == "ok"
+
+
 def test_status_parser_preserves_official_voice_group_and_region_components():
     result = parse_status_summary(status_payload())
 
