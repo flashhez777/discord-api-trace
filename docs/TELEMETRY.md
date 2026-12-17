@@ -28,6 +28,12 @@ The live sampler probes the public web, REST, developer docs, CDN, media and inv
 8. Compare current and previous snapshots. Emit events for probe-state transitions, component/group add/remove/state changes, rollup transitions, incident updates/resolution and maintenance changes.
 9. Save only caller-owned state sections using a cross-process file lock and merge-safe atomic replacement. Scanner and telemetry events/state are merged instead of overwriting one another.
 
+## HTTP request spans
+
+Every outbound HTTP probe now receives a local trace ID and one span ID per HTTP attempt. A retryable response-read failure creates another span under the same trace ID, so a failed attempt and its successful retry remain correlated. Spans record the HTTP method, host, redacted route shape, attempt number, UTC timestamps, monotonic elapsed duration, response status/outcome, redirect count, and allowlisted response correlation/rate-limit metadata.
+
+The IDs are local only; the monitor does not send W3C trace-propagation headers to Discord. Query strings and fragments are omitted, snowflake-like route values and opaque tokens are redacted, and request bodies, authorization headers, cookies and arbitrary response headers are never persisted. The CLI `traces` command reads the spans retained in the bounded local telemetry history. See [Request tracing](REQUEST_TRACING.md).
+
 ## Metric semantics
 
 | Metric | Measurement origin | Meaning |
