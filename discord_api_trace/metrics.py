@@ -142,6 +142,10 @@ def render_prometheus(state: dict[str, Any]) -> str:
             "# TYPE discord_api_trace_gateway_ping_rtt_ms gauge",
             "# HELP discord_api_trace_probe_retry_after_seconds Upstream-requested delay after an HTTP rate limit response.",
             "# TYPE discord_api_trace_probe_retry_after_seconds gauge",
+            "# HELP discord_api_trace_http_request_attempts Number of local HTTP attempts used for the most recent probe request.",
+            "# TYPE discord_api_trace_http_request_attempts gauge",
+            "# HELP discord_api_trace_http_response_status_code HTTP response status code from the most recent probe request.",
+            "# TYPE discord_api_trace_http_response_status_code gauge",
         ]
     )
     for probe in latest.get("probes", []):
@@ -175,6 +179,16 @@ def render_prometheus(state: dict[str, Any]) -> str:
         ping_rtt = probe.get("ping_rtt_ms")
         if isinstance(ping_rtt, (int, float)) and math.isfinite(float(ping_rtt)):
             lines.append(f"discord_api_trace_gateway_ping_rtt_ms {_number(ping_rtt)}")
+        request_attempts = probe.get("request_attempts")
+        if isinstance(request_attempts, int) and not isinstance(request_attempts, bool) and request_attempts >= 1:
+            lines.append(
+                f'discord_api_trace_http_request_attempts{{probe="{probe_id}"}} {request_attempts}'
+            )
+        http_status = probe.get("http_status")
+        if isinstance(http_status, int) and not isinstance(http_status, bool) and 100 <= http_status <= 599:
+            lines.append(
+                f'discord_api_trace_http_response_status_code{{probe="{probe_id}"}} {http_status}'
+            )
         retry_after = probe.get("retry_after_seconds")
         if (
             isinstance(retry_after, (int, float))
