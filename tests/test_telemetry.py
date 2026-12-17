@@ -14,6 +14,8 @@ from discord_api_trace.telemetry import (
     _detect_status_events,
     _detect_status_history_events,
     HttpTarget,
+    HTTP_TARGETS,
+    _probe_http,
     collect_telemetry,
     parse_status_summary,
     summarize_history,
@@ -136,6 +138,35 @@ def make_http_client(*, outage=False, status=None):
     return httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
 
 
+def test_http_probe_emits_local_trace_and_safe_request_correlation_fields():
+    def handler(request):
+        return httpx.Response(
+            200,
+            headers={"X-Request-ID": "discord-request-1", "CF-Ray": "ray-abc"},
+            text="ok",
+            request=request,
+        )
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        probe, _payload = _probe_http(http, HTTP_TARGETS[0], fake_resolver)
+    finally:
+        http.close()
+
+    assert len(probe["trace_id"]) == 32
+    assert probe["request_attempts"] == 1
+    assert len(probe["spans"]) == 1
+    span = probe["spans"][0]
+    assert span["trace_id"] == probe["trace_id"]
+    assert span["method"] == "GET"
+    assert span["route"] == "/"
+    assert span["http_status"] == 200
+    assert span["request_id"] == "discord-request-1"
+    assert span["cf_ray"] == "ray-abc"
+    assert span["duration_ms"] >= 0
+    assert "authorization" not in str(span).casefold()
+
+
 def test_status_parser_preserves_official_voice_group_and_region_components():
     result = parse_status_summary(status_payload())
 
@@ -189,6 +220,12 @@ def test_trace_saves_live_baseline_and_gateway_hello_without_identifying(tmp_pat
     assert state["schema_version"] == 4
     assert len(state["telemetry_history"]) == 1
     assert state["status_page_snapshot"]["indicator"] == "none"
+    stored_web_probe = next(
+        item for item in state["telemetry_history"][0]["probes"]
+        if item["id"] == "discord-web"
+    )
+    assert stored_web_probe["trace_id"]
+    assert stored_web_probe["spans"][0]["route"] == "/"
 
 
 def test_trace_detects_live_probe_and_worldwide_status_changes(tmp_path):
