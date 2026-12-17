@@ -19,6 +19,60 @@ def test_cli_exposes_live_trace_and_json_watch_options():
     assert watch.json is True
 
 
+def test_traces_command_filters_probe_and_emits_json(tmp_path, capsys):
+    state = {
+        "telemetry_history": [
+            {
+                "timestamp": "2026-12-17T10:00:00+00:00",
+                "probes": [
+                    {
+                        "id": "discord-api",
+                        "spans": [
+                            {
+                                "trace_id": "a" * 32,
+                                "span_id": "b" * 16,
+                                "method": "GET",
+                                "route": "/api/v10/gateway",
+                                "http_status": 200,
+                                "duration_ms": 12.5,
+                                "attempt": 1,
+                                "status": "ok",
+                                "started_at": "2026-12-17T10:00:00.000+00:00",
+                            }
+                        ],
+                    },
+                    {
+                        "id": "discord-web",
+                        "spans": [
+                            {
+                                "trace_id": "c" * 32,
+                                "span_id": "d" * 16,
+                                "method": "GET",
+                                "route": "/",
+                                "http_status": 200,
+                                "duration_ms": 7.5,
+                                "attempt": 1,
+                                "status": "ok",
+                                "started_at": "2026-12-17T10:00:01.000+00:00",
+                            }
+                        ],
+                    },
+                ],
+            }
+        ]
+    }
+    cli.StateStore(tmp_path / "state.json").save(state)
+    args = build_parser().parse_args(
+        ["--data-dir", str(tmp_path), "traces", "--probe", "discord-api", "--json"]
+    )
+
+    assert cli.cmd_traces(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["count"] == 1
+    assert result["traces"][0]["probe_id"] == "discord-api"
+    assert result["traces"][0]["route"] == "/api/v10/gateway"
+
+
 def test_watch_defaults_to_frequent_live_telemetry():
     parser = build_parser()
     args = parser.parse_args(["watch"])
