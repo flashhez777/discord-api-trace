@@ -24,6 +24,7 @@ MENU: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "13": ("SYSTEM", "Export local and remote-vantage Prometheus metrics", ("metrics",)),
     "14": ("MULTI-VANTAGE", "Show remote node latency and availability", ("vantages",)),
     "15": ("GITHUB", "Run optional GitHub App community authorization", ("auth",)),
+    "16": ("CHANGE TRACKING", "Inspect outbound HTTP request traces, retries and correlation IDs", ("traces",)),
 }
 
 def _render_home() -> None:

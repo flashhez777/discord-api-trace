@@ -14,6 +14,7 @@ from discord_api_trace.telemetry import (
     _detect_status_events,
     _detect_status_history_events,
     HttpTarget,
+    HTTP_TARGETS,
     collect_telemetry,
     parse_status_summary,
     summarize_history,
@@ -136,6 +137,73 @@ def make_http_client(*, outage=False, status=None):
     return httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
 
 
+def test_http_probe_emits_local_trace_and_safe_request_correlation_fields():
+    def handler(request):
+        return httpx.Response(
+            200,
+            headers={"X-Request-ID": "discord-request-1", "CF-Ray": "ray-abc"},
+            text="ok",
+            request=request,
+        )
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        probe, _payload = _probe_http(http, HTTP_TARGETS[0], fake_resolver)
+    finally:
+        http.close()
+
+    assert len(probe["trace_id"]) == 32
+    assert probe["request_attempts"] == 1
+    assert len(probe["spans"]) == 1
+    span = probe["spans"][0]
+    assert span["trace_id"] == probe["trace_id"]
+    assert span["method"] == "GET"
+    assert span["route"] == "/"
+    assert span["http_status"] == 200
+    assert span["request_id"] == "discord-request-1"
+    assert span["cf_ray"] == "ray-abc"
+    assert span["duration_ms"] >= 0
+    assert "authorization" not in str(span).casefold()
+
+
+def test_retry_spans_share_trace_id_and_record_each_http_attempt():
+    calls = 0
+
+    class BrokenStream(httpx.SyncByteStream):
+        def __init__(self, request):
+            self.request = request
+
+        def __iter__(self):
+            yield b"partial"
+            raise httpx.ReadError("simulated response read failure", request=self.request)
+
+        def close(self):
+            pass
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(200, stream=BrokenStream(request), request=request)
+        return httpx.Response(200, text="ok", request=request)
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        probe, _payload = _probe_http(http, HTTP_TARGETS[0], fake_resolver)
+    finally:
+        http.close()
+
+    assert calls == 2
+    assert probe["request_attempts"] == 2
+    assert len(probe["spans"]) == 2
+    assert probe["spans"][0]["trace_id"] == probe["trace_id"]
+    assert probe["spans"][1]["trace_id"] == probe["trace_id"]
+    assert probe["spans"][0]["span_id"] != probe["spans"][1]["span_id"]
+    assert probe["spans"][0]["retryable"] is True
+    assert probe["spans"][0]["retry_reason"] == "transient_response_read_failure"
+    assert probe["spans"][1]["status"] == "ok"
+
+
 def test_status_parser_preserves_official_voice_group_and_region_components():
     result = parse_status_summary(status_payload())
 
@@ -189,6 +257,12 @@ def test_trace_saves_live_baseline_and_gateway_hello_without_identifying(tmp_pat
     assert state["schema_version"] == 4
     assert len(state["telemetry_history"]) == 1
     assert state["status_page_snapshot"]["indicator"] == "none"
+    stored_web_probe = next(
+        item for item in state["telemetry_history"][0]["probes"]
+        if item["id"] == "discord-web"
+    )
+    assert stored_web_probe["trace_id"]
+    assert stored_web_probe["spans"][0]["route"] == "/"
 
 
 def test_trace_detects_live_probe_and_worldwide_status_changes(tmp_path):

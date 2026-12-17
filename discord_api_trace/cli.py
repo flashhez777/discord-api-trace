@@ -1058,6 +1058,92 @@ def cmd_metrics(args: argparse.Namespace) -> int:
     return 0
 
 
+def _request_trace_records(
+    data_dir: Path,
+    *,
+    limit: int = 50,
+    probe_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Read the most recent request spans retained in local telemetry history."""
+    state = StateStore(data_dir / "state.json").load()
+    records: list[dict[str, Any]] = []
+    for sample in state.get("telemetry_history", []):
+        if not isinstance(sample, dict):
+            continue
+        sample_timestamp = sample.get("timestamp")
+        for probe in sample.get("probes", []):
+            if not isinstance(probe, dict):
+                continue
+            current_probe_id = str(probe.get("id") or "unknown")
+            if probe_id and current_probe_id.casefold() != probe_id.casefold():
+                continue
+            for span in probe.get("spans", []):
+                if not isinstance(span, dict):
+                    continue
+                record = dict(span)
+                record["probe_id"] = current_probe_id
+                record["sample_timestamp"] = sample_timestamp
+                records.append(record)
+
+    records.sort(
+        key=lambda item: str(item.get("started_at") or item.get("sample_timestamp") or ""),
+        reverse=True,
+    )
+    return records[:limit]
+
+
+def cmd_traces(args: argparse.Namespace) -> int:
+    """Show safe, local HTTP request spans from retained monitor samples."""
+    records = _request_trace_records(
+        args.data_dir,
+        limit=args.limit,
+        probe_id=args.probe,
+    )
+    if args.json:
+        print(json.dumps({"count": len(records), "traces": records}, indent=2, ensure_ascii=False))
+        return 0
+
+    if not records:
+        console.print("[yellow]No request spans are stored yet. Run 'discord-api-trace trace' or 'watch' first.[/yellow]")
+        return 0
+
+    table = Table(title=f"Recent HTTP request traces · {len(records)} span(s)", box=box.SIMPLE)
+    table.add_column("TIME", no_wrap=True)
+    table.add_column("PROBE", no_wrap=True)
+    table.add_column("REQUEST", overflow="fold")
+    table.add_column("HTTP", no_wrap=True)
+    table.add_column("DURATION", justify="right", no_wrap=True)
+    table.add_column("TRY", justify="right", no_wrap=True)
+    table.add_column("TRACE ID", no_wrap=True)
+    for record in records:
+        status = record.get("http_status")
+        status_text = str(status) if status is not None else str(record.get("error_type") or "—")
+        status_style = (
+            "green"
+            if record.get("status") == "ok"
+            else "yellow"
+            if record.get("outcome") == "rate_limited"
+            else "red"
+        )
+        duration = record.get("duration_ms")
+        duration_text = f"{duration:.2f} ms" if isinstance(duration, (int, float)) else "—"
+        table.add_row(
+            str(record.get("started_at") or record.get("sample_timestamp") or "—"),
+            str(record.get("probe_id") or "unknown"),
+            f"{record.get('method', 'GET')} {record.get('route', '/')}",
+            f"[{status_style}]{status_text}[/{status_style}]",
+            duration_text,
+            str(record.get("attempt", "—")),
+            str(record.get("trace_id") or "")[:12],
+        )
+    console.print(table)
+    console.print(
+        "[dim]Trace IDs are local correlation IDs. Request bodies, authorization headers, cookies, "
+        "and URL query strings are not stored in these spans.[/dim]"
+    )
+    return 0
+
+
 def cmd_history(args: argparse.Namespace) -> int:
     state = StateStore(args.data_dir / "state.json").load()
     events = state.get("events", [])[: args.limit]
@@ -1392,6 +1478,15 @@ def build_parser() -> argparse.ArgumentParser:
     auth_parser = subparsers.add_parser("auth", help="Authorize with GitHub and check repository star/follow status")
     auth_parser.add_argument("--client-id", help="GitHub App Client ID (or DISCORD_API_TRACE_GITHUB_CLIENT_ID)")
     auth_parser.set_defaults(func=cmd_auth)
+
+    traces_parser = subparsers.add_parser(
+        "traces",
+        help="Inspect recent outbound HTTP request spans and retries",
+    )
+    traces_parser.add_argument("--limit", type=int, default=50, help="Maximum number of spans to show")
+    traces_parser.add_argument("--probe", help="Filter by probe ID, such as discord-api or discord-web")
+    traces_parser.add_argument("--json", action="store_true", help="Print request spans as JSON")
+    traces_parser.set_defaults(func=cmd_traces)
 
     history_parser = subparsers.add_parser("history", help="Show previously detected service/API events")
     history_parser.add_argument("--limit", type=int, default=25, help="Maximum number of events to show")

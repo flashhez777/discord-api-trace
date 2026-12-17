@@ -29,6 +29,7 @@ import httpx
 
 from . import __version__
 from .network import probe_tcp_connect
+from .request_trace import finish_client_span, new_trace_id, start_client_span
 from .dns import (
     resolve_address_info,
     is_dns_resolution_error,
@@ -546,6 +547,9 @@ def _probe_http_once(
     client: httpx.Client,
     target: HttpTarget,
     resolver: Callable[[str], tuple[list[str], float, str | None]],
+    *,
+    trace_id: str,
+    attempt: int,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     parts = urlsplit(target.url)
     host = parts.hostname or ""
@@ -582,6 +586,12 @@ def _probe_http_once(
         )
 
     request_started = time.perf_counter()
+    span = start_client_span(
+        target.url,
+        method="GET",
+        trace_id=trace_id,
+        attempt=attempt,
+    )
     payload: dict[str, Any] | None = None
     body = bytearray()
     body_truncated = False
@@ -763,6 +773,20 @@ def _probe_http_once(
                 "body_truncated": body_truncated,
                 "error": error,
             }
+            span = finish_client_span(
+                span,
+                duration_ms=elapsed_ms,
+                outcome=classification,
+                status_code=code,
+                request_id=response.headers.get("x-request-id"),
+                cf_ray=response.headers.get("cf-ray"),
+                rate_limit_remaining=response.headers.get("x-ratelimit-remaining"),
+                retry_after_seconds=retry_after,
+                redirect_count=len(response.history),
+            )
+            probe["trace_id"] = trace_id
+            probe["span_id"] = span["span_id"]
+            probe["spans"] = [span]
 
         logger.info(
             "Probe %s: %s HTTP %s in %.2f ms (TTFB %.2f ms, TCP %.2f ms, %d bytes%s)",
@@ -815,6 +839,15 @@ def _probe_http_once(
             "body_truncated": body_truncated,
             "error": message,
         }
+        span = finish_client_span(
+            span,
+            duration_ms=elapsed_ms,
+            outcome="transport_error",
+            error_type=type(exc).__name__,
+        )
+        probe["trace_id"] = trace_id
+        probe["span_id"] = span["span_id"]
+        probe["spans"] = [span]
         logger.warning("Probe %s failed after %.2f ms: %s", target.id, elapsed_ms, message)
         return probe, None
 
@@ -826,15 +859,31 @@ def _probe_http(
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Retry a safe GET once when response reading times out, without reusing partial bytes."""
     started = time.perf_counter()
+    trace_id = new_trace_id()
+    spans: list[dict[str, Any]] = []
     attempts = 0
     while True:
         attempts += 1
-        probe, payload = _probe_http_once(client, target, resolver)
+        probe, payload = _probe_http_once(
+            client,
+            target,
+            resolver,
+            trace_id=trace_id,
+            attempt=attempts,
+        )
+        current_spans = probe.get("spans") or []
+        spans.extend(current_spans)
         probe["request_attempts"] = attempts
         probe["total_elapsed_ms"] = round((time.perf_counter() - started) * 1000, 2)
         retryable_read_failure = probe.get("error_type") in {"ReadTimeout", "ReadError"}
         if not retryable_read_failure or attempts > target.read_retries:
+            probe["trace_id"] = trace_id
+            probe["spans"] = spans
+            probe["span_id"] = spans[-1]["span_id"] if spans else None
             return probe, payload
+        if current_spans:
+            current_spans[-1]["retryable"] = True
+            current_spans[-1]["retry_reason"] = "transient_response_read_failure"
         logger.info(
             "Retrying %s after a transient response-read failure (%d/%d)",
             target.id,
@@ -1908,6 +1957,11 @@ def collect_telemetry(
                     "latency_ms": item.get("latency_ms"),
                     "tcp_connect": item.get("tcp_connect"),
                     "ping_rtt_ms": item.get("ping_rtt_ms"),
+                    "trace_id": item.get("trace_id"),
+                    "spans": item.get("spans", []),
+                    "request_attempts": item.get("request_attempts"),
+                    "http_status": item.get("http_status"),
+                    "http_classification": item.get("http_classification"),
                 }
                 for item in probes
                 if item.get("category") != "status-history"
