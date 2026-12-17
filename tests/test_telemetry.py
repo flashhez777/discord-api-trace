@@ -15,7 +15,6 @@ from discord_api_trace.telemetry import (
     _detect_status_history_events,
     HttpTarget,
     HTTP_TARGETS,
-    _probe_http,
     collect_telemetry,
     parse_status_summary,
     summarize_history,
