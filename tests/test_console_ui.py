@@ -11,3 +11,8 @@ def test_console_home_dispatches_selected_workspace_then_returns(monkeypatch):
     result = console_ui.run_console_ui(lambda command: called.append(tuple(command)) or 0)
     assert result == 0
     assert called == [("api", "summary")]
+
+
+
+def test_console_home_includes_request_trace_workspace():
+    assert console_ui.MENU["16"][2] == ("traces",)
