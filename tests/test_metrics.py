@@ -209,3 +209,28 @@ def test_prometheus_export_exposes_latest_discord_rate_limit_retry_delay():
     output = render_prometheus(state)
 
     assert 'discord_api_trace_probe_retry_after_seconds{probe="discord-api"} 4.25' in output
+
+
+
+def test_prometheus_export_exposes_http_request_attempt_and_status_metrics():
+    state = {
+        "telemetry_latest": {
+            "overall": "operational",
+            "timestamp": "2026-12-17T00:00:00+00:00",
+            "probes": [
+                {
+                    "id": "discord-api",
+                    "status": "up",
+                    "request_attempts": 2,
+                    "http_status": 200,
+                }
+            ],
+            "status_page": {"status": {"indicator": "none"}, "components": []},
+        },
+        "telemetry_history": [],
+    }
+
+    output = render_prometheus(state)
+
+    assert 'discord_api_trace_http_request_attempts{probe="discord-api"} 2' in output
+    assert 'discord_api_trace_http_response_status_code{probe="discord-api"} 200' in output
