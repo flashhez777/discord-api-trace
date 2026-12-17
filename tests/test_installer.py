@@ -128,8 +128,8 @@ def test_windows_installer_never_registers_startup_tasks_and_only_cleans_legacy_
     assert "schtasks.exe" not in installer
     assert "Set-ScheduledTask" not in installer
     assert "RunOnce" not in installer
-    assert "CurrentVersion\\\\Run" not in installer
-    assert "\\\\Microsoft\\\\Windows\\\\Start Menu\\\\Programs\\\\Startup" not in installer
+    assert "CurrentVersion\\Run" not in installer
+    assert "\\Microsoft\\Windows\\Start Menu\\Programs\\Startup" not in installer
     assert "Start-Process -FilePath $pythonw" in installer
     assert "no startup task was created" in installer
 
