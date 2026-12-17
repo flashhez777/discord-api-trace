@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 
-_SNOWFLAKE = re.compile(r"(?<!\\d)\\d{17,22}(?!\\d)")
+_SNOWFLAKE = re.compile(r"(?<!\d)\d{17,22}(?!\d)")
 _OPAQUE_SEGMENT = re.compile(r"^[A-Za-z0-9_.~-]{32,}$")
 _SECRET_PREDECESSORS = frozenset(
     {
