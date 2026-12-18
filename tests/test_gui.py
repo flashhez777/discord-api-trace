@@ -491,6 +491,8 @@ def test_local_dashboard_api_observatory_routes_use_cached_catalog_and_same_orig
     }
     catalog = build_api_catalog({"stable_spec": json.dumps(spec)})
     write_api_catalog(tmp_path, catalog)
+    refresh_calls = []
+    monkeypatch.setattr(gui, "sync_api_catalog", lambda data_dir: refresh_calls.append(data_dir) or catalog)
     monkeypatch.setattr(gui, "run_api_observation", lambda *args, **kwargs: {"saved": True})
 
     server = make_server(data_dir=tmp_path, port=0)
@@ -511,12 +513,13 @@ def test_local_dashboard_api_observatory_routes_use_cached_catalog_and_same_orig
 
         request = urllib.request.Request(
             _server_url(server) + "/api/v1/api/observe",
-            data=b'{"timeout":8}',
+            data=b'{"timeout":8,"refresh_catalog":true}',
             headers={"Content-Type": "application/json"},
             method="POST",
         )
         with urllib.request.urlopen(request, timeout=3) as response:
             assert json.loads(response.read().decode("utf-8")) == {"saved": True}
+        assert refresh_calls == [tmp_path]
 
         with pytest.raises(urllib.error.HTTPError) as cooldown_error:
             urllib.request.urlopen(request, timeout=3)
