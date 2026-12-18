@@ -172,3 +172,16 @@ def test_api_contract_drift_is_published_to_shared_event_history(tmp_path):
     assert events[0]["source_id"] == "discord-api-openapi"
     assert events[0]["route_changes"]["added_count"] == 1
     assert "Discord API contract changed" in events[0]["title"]
+
+
+def test_preview_gateway_operation_is_never_eligible_for_active_probe():
+    catalog = sample_catalog()
+    catalog["preview"]["routes"] = [
+        {"method": "GET", "path": "/gateway", "parameters": [], "security": []}
+    ]
+    preview = next(
+        item for item in build_api_inventory(catalog)
+        if item["source"] == "preview" and item["path"] == "/gateway"
+    )
+    assert preview["probe_policy"] == "metadata_only"
+    assert preview["probe_reason"] == "preview_or_unversioned_spec"
