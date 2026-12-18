@@ -146,3 +146,12 @@ def test_operation_level_empty_security_overrides_document_security():
     routes = {route["path"]: route for route in catalog["stable"]["routes"]}
     assert routes["/gateway"]["security"] == []
     assert routes["/channels"]["security"] == [{"BotToken": []}]
+
+
+def test_catalog_cache_format_one_is_treated_as_stale_for_safe_refresh(tmp_path):
+    import json
+    from discord_api_trace.api_catalog import read_api_catalog
+
+    path = tmp_path / "api-catalog.json"
+    path.write_text(json.dumps({"format": 1, "stable": {}}), encoding="utf-8")
+    assert read_api_catalog(tmp_path) is None
