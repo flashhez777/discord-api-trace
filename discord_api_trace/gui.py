@@ -375,7 +375,7 @@ class RequestMetrics:
                 "privacy": "route allowlist only; no client IPs, query strings, headers or request bodies",
             }
 
-    def prometheus_text(self) -> str:
+    def prometheus_text(self, *, api_observation: dict[str, Any] | None = None) -> str:
         """Render bounded local control-plane metrics in Prometheus text format."""
         snapshot = self.snapshot()
         lines = [
@@ -421,6 +421,76 @@ class RequestMetrics:
             lines.append(
                 f'discord_api_trace_local_http_requests_by_route{{route="{route}"}} {item["requests"]}'
             )
+
+        if isinstance(api_observation, dict):
+            probes = api_observation.get("probes")
+            probe = probes[0] if isinstance(probes, list) and probes and isinstance(probes[0], dict) else {}
+            status = str(probe.get("status") or "").casefold()
+            safe_statuses = {"up", "degraded", "down", "unavailable"}
+            if status in safe_statuses:
+                lines.extend([
+                    "# HELP discord_api_trace_discord_api_gateway_available Whether the public Discord Gateway discovery endpoint returned a valid URL.",
+                    "# TYPE discord_api_trace_discord_api_gateway_available gauge",
+                    f"discord_api_trace_discord_api_gateway_available {1 if status == 'up' else 0}",
+                    "# HELP discord_api_trace_discord_api_gateway_status Current classified result of the public Discord Gateway discovery request.",
+                    "# TYPE discord_api_trace_discord_api_gateway_status gauge",
+                ])
+                for candidate in sorted(safe_statuses):
+                    lines.append(
+                        f'discord_api_trace_discord_api_gateway_status{{status="{candidate}"}} {1 if status == candidate else 0}'
+                    )
+            http_status = probe.get("http_status")
+            if isinstance(http_status, int) and not isinstance(http_status, bool) and 100 <= http_status <= 599:
+                lines.extend([
+                    "# HELP discord_api_trace_discord_api_gateway_http_status_code Most recent HTTP response status code from Discord GET /api/v10/gateway.",
+                    "# TYPE discord_api_trace_discord_api_gateway_http_status_code gauge",
+                    f"discord_api_trace_discord_api_gateway_http_status_code {http_status}",
+                ])
+            duration = probe.get("duration_ms")
+            if isinstance(duration, (int, float)) and not isinstance(duration, bool) and math.isfinite(float(duration)) and duration >= 0:
+                lines.extend([
+                    "# HELP discord_api_trace_discord_api_gateway_request_duration_ms Most recent local duration for Discord GET /api/v10/gateway.",
+                    "# TYPE discord_api_trace_discord_api_gateway_request_duration_ms gauge",
+                    f"discord_api_trace_discord_api_gateway_request_duration_ms {float(duration):.2f}",
+                ])
+            rate = probe.get("rate_limit") or {}
+            for key, metric in (("remaining", "discord_api_trace_discord_api_gateway_rate_limit_remaining"),
+                                ("limit", "discord_api_trace_discord_api_gateway_rate_limit_limit")):
+                value = rate.get(key) if isinstance(rate, dict) else None
+                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                    lines.extend([
+                        f"# HELP {metric} Last observed Discord rate-limit {key} value for GET /api/v10/gateway.",
+                        f"# TYPE {metric} gauge",
+                        f"{metric} {value}",
+                    ])
+            changes = api_observation.get("changes") or {}
+            routes = changes.get("routes") or {}
+            components = changes.get("components") or {}
+            for section, metrics in (("routes", routes), ("components", components)):
+                for change in ("added", "removed", "changed"):
+                    value = metrics.get(change + "_count") if isinstance(metrics, dict) else None
+                    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                        metric = f"discord_api_trace_openapi_{section}_{change}"
+                        lines.extend([
+                            f"# HELP {metric} Latest observed OpenAPI {section} {change} count.",
+                            f"# TYPE {metric} gauge",
+                            f"{metric} {value}",
+                        ])
+            if isinstance(changes, dict):
+                lines.extend([
+                    "# HELP discord_api_trace_openapi_version_changed Whether the latest observation detected an API version change.",
+                    "# TYPE discord_api_trace_openapi_version_changed gauge",
+                    f"discord_api_trace_openapi_version_changed {1 if changes.get('api_version_changed') else 0}",
+                ])
+            api_version = str(api_observation.get("api_version") or "")
+            if api_version and len(api_version) <= 32 and all(
+                char.isascii() and (char.isalnum() or char in "._-") for char in api_version
+            ):
+                lines.extend([
+                    "# HELP discord_api_trace_openapi_version_info Current stable Discord OpenAPI version.",
+                    "# TYPE discord_api_trace_openapi_version_info gauge",
+                    f'discord_api_trace_openapi_version_info{{version="{api_version}"}} 1',
+                ])
         return "\n".join(lines) + "\n"
 
 
@@ -734,8 +804,14 @@ def make_server(
                     self._json_error(f"API history unavailable: {type(exc).__name__}: {str(exc)[:160]}", status=500)
                 return
             if path == "/metrics":
+                try:
+                    api_observation = read_api_observer_state(resolved_data_dir).get("latest")
+                except Exception:
+                    api_observation = None
                 self._send_bytes(
-                    self.server.request_metrics.prometheus_text().encode("utf-8"),
+                    self.server.request_metrics.prometheus_text(
+                        api_observation=api_observation
+                    ).encode("utf-8"),
                     content_type="text/plain; version=0.0.4; charset=utf-8",
                 )
                 return
