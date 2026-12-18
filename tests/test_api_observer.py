@@ -184,3 +184,16 @@ def test_preview_gateway_operation_is_never_eligible_for_active_probe():
     )
     assert preview["probe_policy"] == "metadata_only"
     assert preview["probe_reason"] == "preview_or_unversioned_spec"
+
+
+def test_gateway_probe_degrades_http_200_with_invalid_gateway_payload():
+    import httpx
+
+    result = probe_public_gateway(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, headers={"content-type": "application/json"},
+                                       json={"unexpected": "shape"})
+    ))
+    assert result["http_status"] == 200
+    assert result["status"] == "degraded"
+    assert result["outcome"] == "invalid_gateway_payload"
+    assert result["gateway_endpoint_available"] is False
