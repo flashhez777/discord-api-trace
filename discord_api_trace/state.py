@@ -39,6 +39,9 @@ DEFAULT_STATE: dict[str, Any] = {
     "status_maintenance_history": [],
     "events": [],
     "warnings": [],
+    "api_observer_latest": {},
+    "api_observer_history": [],
+    "api_catalog_snapshot": {},
 }
 
 
@@ -155,6 +158,8 @@ class StateStore:
             "source_health",
             "telemetry_latest",
             "status_page_snapshot",
+            "api_observer_latest",
+            "api_catalog_snapshot",
         )
         list_sections = (
             "known_updates",
@@ -163,6 +168,7 @@ class StateStore:
             "status_maintenance_history",
             "events",
             "warnings",
+            "api_observer_history",
         )
         for key in mapping_sections:
             if not isinstance(data.get(key), dict):
