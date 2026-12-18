@@ -398,8 +398,8 @@ def make_server(
                 self.request_metrics.reject()
                 try:
                     request.sendall(
-                        b"HTTP/1.1 503 Service Unavailable\\r\\n"
-                        b"Content-Length: 0\\r\\nConnection: close\\r\\nRetry-After: 1\\r\\n\\r\\n"
+                        b"HTTP/1.1 503 Service Unavailable\r\n"
+                        b"Content-Length: 0\r\nConnection: close\r\nRetry-After: 1\r\n\r\n"
                     )
                 except OSError:
                     pass
