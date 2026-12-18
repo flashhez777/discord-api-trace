@@ -431,10 +431,13 @@ def make_server(
         block_on_close = False
         request_queue_size = 128
         MAX_WORKERS = 32
+        API_OBSERVER_COOLDOWN_SECONDS = 5.0
 
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             self._request_slots = threading.BoundedSemaphore(self.MAX_WORKERS)
             self.request_metrics = RequestMetrics()
+            self.api_observer_lock = threading.Lock()
+            self.api_observer_last_started = 0.0
             super().__init__(*args, **kwargs)
 
         def process_request(self, request: Any, client_address: Any) -> None:
@@ -821,16 +824,31 @@ def make_server(
                 ):
                     self._json_error("API observer timeout must be between 1 and 20 seconds.", status=400)
                     return
+                if not self.server.api_observer_lock.acquire(blocking=False):
+                    self._json_error("An API observation is already running.", status=409)
+                    return
                 try:
-                    catalog = read_api_catalog(resolved_data_dir)
-                    if catalog is None:
-                        self._json_error("The API catalogue is not cached yet. Run 'discord-api-trace api sync'.", status=503)
+                    elapsed = perf_counter() - self.server.api_observer_last_started
+                    remaining = self.server.API_OBSERVER_COOLDOWN_SECONDS - elapsed
+                    if self.server.api_observer_last_started and remaining > 0:
+                        self._json_error(
+                            f"API observation cooldown is active; retry in {math.ceil(remaining)} seconds.",
+                            status=429,
+                        )
                         return
-                    result = run_api_observation(resolved_data_dir, catalog, timeout=float(timeout))
-                    self._send_json(result)
-                except Exception as exc:
-                    logger.exception("API observer request failed")
-                    self._json_error(f"API observation failed: {type(exc).__name__}: {str(exc)[:180]}", status=502)
+                    self.server.api_observer_last_started = perf_counter()
+                    try:
+                        catalog = read_api_catalog(resolved_data_dir)
+                        if catalog is None:
+                            self._json_error("The API catalogue is not cached yet. Run 'discord-api-trace api sync'.", status=503)
+                            return
+                        result = run_api_observation(resolved_data_dir, catalog, timeout=float(timeout))
+                        self._send_json(result)
+                    except Exception as exc:
+                        logger.exception("API observer request failed")
+                        self._json_error(f"API observation failed: {type(exc).__name__}", status=502)
+                finally:
+                    self.server.api_observer_lock.release()
                 return
             host = request.get("host", "discord.com")
             timeout = request.get("timeout", 3.0)
