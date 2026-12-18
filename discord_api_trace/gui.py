@@ -433,7 +433,7 @@ def make_server(
         block_on_close = False
         request_queue_size = 128
         MAX_WORKERS = 32
-        API_OBSERVER_COOLDOWN_SECONDS = 5.0
+        API_OBSERVER_COOLDOWN_SECONDS = 60.0
 
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             self._request_slots = threading.BoundedSemaphore(self.MAX_WORKERS)
