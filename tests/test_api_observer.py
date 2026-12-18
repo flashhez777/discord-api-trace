@@ -151,3 +151,24 @@ def test_allowlisted_gateway_becomes_metadata_only_if_spec_adds_parameters():
     item = next(row for row in build_api_inventory(catalog) if row["path"] == "/gateway")
     assert item["probe_policy"] == "metadata_only"
     assert item["probe_reason"] == "parameters_present"
+
+
+def test_api_contract_drift_is_published_to_shared_event_history(tmp_path):
+    import httpx
+    from discord_api_trace.state import StateStore
+
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": "application/json"},
+                              json={"url": "wss://gateway.discord.gg"})
+
+    transport = httpx.MockTransport(handler)
+    run_api_observation(tmp_path, sample_catalog(), transport=transport)
+    changed = sample_catalog(version="10.1", extra_route=True)
+    run_api_observation(tmp_path, changed, transport=transport)
+
+    state = StateStore(tmp_path / "state.json").load()
+    events = [event for event in state["events"] if event.get("type") == "api_contract_change"]
+    assert len(events) == 1
+    assert events[0]["source_id"] == "discord-api-openapi"
+    assert events[0]["route_changes"]["added_count"] == 1
+    assert "Discord API contract changed" in events[0]["title"]
