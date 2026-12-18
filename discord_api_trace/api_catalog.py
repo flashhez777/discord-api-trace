@@ -13,6 +13,11 @@ from rich.table import Table
 from . import __version__
 from .tls import create_verified_ssl_context
 from .spec_parser import COMPONENT_GROUPS, HTTP_METHODS, parse_openapi_spec
+from .api_observer import (
+    build_api_inventory,
+    read_api_observer_state,
+    run_api_observation,
+)
 
 console = Console()
 MAX_DOCUMENT_BYTES = 30 * 1024 * 1024
@@ -452,6 +457,90 @@ def _print_search(catalog: dict[str, Any], query: str, limit: int) -> None:
     console.print(table)
     console.print(f"[dim]Showing {min(len(results), limit) if limit else len(results)} of {len(results)} matches.[/dim]")
 
+def _print_endpoint_inventory(catalog: dict[str, Any], args: argparse.Namespace) -> None:
+    inventory = build_api_inventory(catalog)
+    if not args.show_all:
+        inventory = [item for item in inventory if item["probe_policy"] == "allowlisted_public_get"]
+    inventory = [
+        item for item in inventory
+        if _matches(args.query, item.get("source"), item.get("method"), item.get("path"),
+                    item.get("operation_id"), item.get("summary"), item.get("probe_reason"))
+    ]
+    table = Table(title=f"Discord REST endpoint policy ({len(inventory)} match(es))", box=box.SIMPLE, expand=True)
+    for label in ("SOURCE", "METHOD", "PATH", "PROBE POLICY", "REASON"):
+        table.add_column(label, overflow="fold")
+    for item in inventory[:args.limit or None]:
+        policy = item["probe_policy"]
+        style = "green" if policy == "allowlisted_public_get" else "dim"
+        table.add_row(
+            item["source"],
+            item["method"],
+            item["path"],
+            f"[{style}]{policy}[/{style}]",
+            item["probe_reason"],
+        )
+    console.print(table)
+    console.print(
+        "[dim]Only explicit public read-only allowlist entries can be actively probed. "
+        "All other operations remain catalogue metadata; no user/bot credentials or resource IDs are used.[/dim]"
+    )
+
+
+def _print_api_observation(observation: dict[str, Any]) -> None:
+    surface = observation.get("surface") or {}
+    table = Table(title="Discord API observatory", box=box.SIMPLE)
+    table.add_column("Signal")
+    table.add_column("Value", overflow="fold")
+    table.add_row("Stable API version", str(observation.get("api_version", "unknown")))
+    table.add_row("Documented operations", str(surface.get("route_count", 0)))
+    table.add_row("Explicitly probeable", str(surface.get("probeable_count", 0)))
+    table.add_row("Metadata-only operations", str(surface.get("metadata_only_count", 0)))
+    changes = observation.get("changes") or {}
+    routes = changes.get("routes") or {}
+    components = changes.get("components") or {}
+    table.add_row(
+        "API contract drift",
+        f"routes +{routes.get('added_count', 0)} / -{routes.get('removed_count', 0)} / "
+        f"~{routes.get('changed_count', 0)}; schemas +{components.get('added_count', 0)} / "
+        f"-{components.get('removed_count', 0)} / ~{components.get('changed_count', 0)}",
+    )
+    for probe in observation.get("probes") or []:
+        rate = probe.get("rate_limit") or {}
+        table.add_row(
+            f"GET {probe.get('route', '/api/v10/gateway')}",
+            f"{str(probe.get('status', 'unknown')).upper()} · HTTP {probe.get('http_status', '—')} · "
+            f"{probe.get('duration_ms', '—')} ms · rate remaining {rate.get('remaining', '—')}",
+        )
+    console.print(table)
+    if changes.get("baseline"):
+        console.print("[dim]Initial API contract baseline saved. Future observations report route/schema drift.[/dim]")
+    else:
+        console.print("[dim]Response body, cookies, authorization headers and arbitrary headers are not retained.[/dim]")
+
+
+def _print_api_observer_history(data_dir: Path, limit: int) -> None:
+    state = read_api_observer_state(data_dir)
+    history = list(reversed(state.get("history") or []))[:limit]
+    table = Table(title=f"Recent API observations ({len(history)})", box=box.SIMPLE, expand=True)
+    table.add_column("TIME", no_wrap=True)
+    table.add_column("STATUS")
+    table.add_column("HTTP")
+    table.add_column("DURATION", justify="right")
+    table.add_column("ROUTES + / - / ~", justify="right")
+    for item in history:
+        probe = (item.get("probes") or [{}])[0]
+        changes = item.get("changes") or {}
+        routes = changes.get("routes") or {}
+        table.add_row(
+            str(item.get("timestamp") or "—"),
+            str(probe.get("status") or "unknown").upper(),
+            str(probe.get("http_status") or "—"),
+            f"{probe.get('duration_ms', '—')} ms",
+            f"{routes.get('added_count', 0)} / {routes.get('removed_count', 0)} / {routes.get('changed_count', 0)}",
+        )
+    console.print(table)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="discord-api-trace api", description="Browse Discord's documented public REST, Gateway and developer-platform API surface.")
     parser.add_argument("--data-dir", type=Path, default=None)
@@ -482,6 +571,14 @@ def build_parser() -> argparse.ArgumentParser:
     search = actions.add_parser("search", help="Search all REST, schemas, Gateway and docs entries")
     search.add_argument("query")
     search.add_argument("--limit", type=int, default=100)
+    endpoints = actions.add_parser("endpoints", help="Classify documented REST operations by safe active-probe eligibility")
+    endpoints.add_argument("--query", default="")
+    endpoints.add_argument("--limit", type=int, default=100)
+    endpoints.add_argument("--show-all", action="store_true", help="Include metadata-only operations")
+    observe = actions.add_parser("observe", help="Probe allowlisted public API endpoints and record OpenAPI drift")
+    observe.add_argument("--timeout", type=float, default=8.0, help="Single-request timeout in seconds (1–20; no retries)")
+    history = actions.add_parser("history", help="Show previously persisted API observations")
+    history.add_argument("--limit", type=int, default=25)
     parser.set_defaults(action="summary")
     return parser
 
@@ -492,6 +589,17 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "limit", 1) < 0:
         parser.error("--limit cannot be negative")
     try:
+        if args.action == "history":
+            state = read_api_observer_state(data_dir)
+            if args.json:
+                print(json.dumps(state, ensure_ascii=False, indent=2))
+            else:
+                _print_api_observer_history(data_dir, args.limit)
+            return 0
+        if args.action == "observe" and args.offline:
+            parser.error("api observe requires network access; remove --offline")
+        if args.action == "observe" and (not 1.0 <= args.timeout <= 20.0):
+            parser.error("--timeout must be between 1 and 20 seconds")
         if args.action == "sync" or args.refresh:
             catalog = sync_api_catalog(data_dir)
             console.print(f"[green]API catalog refreshed:[/green] {_cache_path(data_dir)}")
@@ -500,6 +608,23 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
         else:
             catalog = _load_or_sync(data_dir, offline=args.offline)
+        if args.action == "endpoints":
+            inventory = build_api_inventory(catalog)
+            if not args.show_all:
+                inventory = [item for item in inventory if item["probe_policy"] == "allowlisted_public_get"]
+            inventory = [item for item in inventory if _matches(args.query, item.get("source"), item.get("method"), item.get("path"), item.get("operation_id"), item.get("summary"), item.get("probe_reason"))]
+            if args.json:
+                print(json.dumps({"count": len(inventory), "endpoints": inventory[:args.limit or None]}, ensure_ascii=False, indent=2))
+            else:
+                _print_endpoint_inventory(catalog, args)
+            return 0
+        if args.action == "observe":
+            observation = run_api_observation(data_dir, catalog, timeout=args.timeout)
+            if args.json:
+                print(json.dumps(observation, ensure_ascii=False, indent=2))
+            else:
+                _print_api_observation(observation)
+            return 0
         if args.json:
             print(json.dumps(catalog, ensure_ascii=False, indent=2))
             return 0
