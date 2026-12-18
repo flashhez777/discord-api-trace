@@ -390,6 +390,12 @@ class RequestMetrics:
             f"discord_api_trace_local_http_requests_in_flight {snapshot['requests_in_flight']}",
             "# HELP discord_api_trace_local_http_request_duration_ms Rolling request-duration quantiles from the last 512 requests.",
             "# TYPE discord_api_trace_local_http_request_duration_ms gauge",
+            "# HELP discord_api_trace_local_http_requests_by_method Completed local dashboard requests by method.",
+            "# TYPE discord_api_trace_local_http_requests_by_method counter",
+            "# HELP discord_api_trace_local_http_responses_by_status_class Completed local dashboard responses by HTTP status class.",
+            "# TYPE discord_api_trace_local_http_responses_by_status_class counter",
+            "# HELP discord_api_trace_local_http_requests_by_route Completed local dashboard requests by normalized route.",
+            "# TYPE discord_api_trace_local_http_requests_by_route counter",
         ]
         for quantile, key in (("0.5", "p50"), ("0.95", "p95")):
             value = snapshot["duration_ms"].get(key)
