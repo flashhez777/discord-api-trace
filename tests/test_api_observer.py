@@ -238,3 +238,11 @@ def test_gateway_probe_does_not_follow_redirects_or_create_second_attempt():
     assert result["request_attempts"] == 1
     assert result["redirect_count"] == 0
     assert result["retry_count"] == 0
+
+
+def test_deprecated_public_gateway_operation_is_metadata_only():
+    catalog = sample_catalog()
+    catalog["stable"]["routes"][0]["deprecated"] = True
+    item = next(row for row in build_api_inventory(catalog) if row["path"] == "/gateway")
+    assert item["probe_policy"] == "metadata_only"
+    assert item["probe_reason"] == "deprecated_operation"
