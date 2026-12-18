@@ -21,7 +21,7 @@ from .api_observer import (
 
 console = Console()
 MAX_DOCUMENT_BYTES = 30 * 1024 * 1024
-CACHE_FORMAT = 1
+CACHE_FORMAT = 2
 SPEC_URLS = {
     "stable": "https://raw.githubusercontent.com/discord/discord-api-spec/main/specs/openapi.json",
     "preview": "https://raw.githubusercontent.com/discord/discord-api-spec/main/specs/openapi_preview.json",
@@ -319,7 +319,14 @@ def read_api_catalog(data_dir: Path) -> dict[str, Any] | None:
     if path.stat().st_size > 2 * MAX_DOCUMENT_BYTES:
         raise ValueError("The local API catalog is larger than the permitted cache size")
     payload = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict) or payload.get("format") != CACHE_FORMAT:
+    if not isinstance(payload, dict):
+        raise ValueError("The local API catalog must be a JSON object; run 'api sync'")
+    cache_format = payload.get("format")
+    if cache_format == 1:
+        # Format 2 fixes OpenAPI security inheritance and parameter policy.
+        # Treat format 1 as stale so a normal online command can refresh it.
+        return None
+    if cache_format != CACHE_FORMAT:
         raise ValueError("The local API catalog has an unsupported format; run 'api sync'")
     return payload
 
