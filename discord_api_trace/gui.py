@@ -463,9 +463,12 @@ class RequestMetrics:
                         f"# TYPE {metric} gauge",
                         f"{metric} {value}",
                     ])
-            changes = api_observation.get("changes") or {}
-            routes = changes.get("routes") or {}
-            components = changes.get("components") or {}
+            changes = api_observation.get("changes")
+            changes = changes if isinstance(changes, dict) else {}
+            routes = changes.get("routes")
+            routes = routes if isinstance(routes, dict) else {}
+            components = changes.get("components")
+            components = components if isinstance(components, dict) else {}
             for section, metrics in (("routes", routes), ("components", components)):
                 for change in ("added", "removed", "changed"):
                     value = metrics.get(change + "_count") if isinstance(metrics, dict) else None
