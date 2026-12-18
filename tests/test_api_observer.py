@@ -141,3 +141,13 @@ def test_api_observatory_subcommands_accept_trailing_json_flag():
     assert parser.parse_args(["endpoints", "--json"]).json is True
     assert parser.parse_args(["observe", "--json"]).json is True
     assert parser.parse_args(["history", "--json"]).json is True
+
+
+def test_allowlisted_gateway_becomes_metadata_only_if_spec_adds_parameters():
+    catalog = sample_catalog()
+    catalog["stable"]["routes"][0]["parameters"] = [
+        {"name": "encoding", "in": "query", "required": False}
+    ]
+    item = next(row for row in build_api_inventory(catalog) if row["path"] == "/gateway")
+    assert item["probe_policy"] == "metadata_only"
+    assert item["probe_reason"] == "parameters_present"
