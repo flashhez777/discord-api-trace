@@ -32,7 +32,7 @@ from .diagnostics import run_network_diagnostics
 from .logging_config import configure_logging
 from .telemetry import collect_telemetry, proxy_configuration_summary
 from .state import StateStore
-from .api_catalog import read_api_catalog
+from .api_catalog import read_api_catalog, sync_api_catalog
 from .api_observer import (
     build_api_inventory,
     read_api_observer_state,
@@ -820,6 +820,10 @@ def make_server(
                 return
             if path == "/api/v1/api/observe":
                 timeout = request.get("timeout", 8.0)
+                refresh_catalog = request.get("refresh_catalog", False)
+                if not isinstance(refresh_catalog, bool):
+                    self._json_error("refresh_catalog must be a boolean.", status=400)
+                    return
                 if (
                     isinstance(timeout, bool) or not isinstance(timeout, (int, float))
                     or not math.isfinite(timeout) or not 1.0 <= timeout <= 20.0
@@ -840,7 +844,11 @@ def make_server(
                         return
                     self.server.api_observer_last_started = perf_counter()
                     try:
-                        catalog = read_api_catalog(resolved_data_dir)
+                        catalog = (
+                            sync_api_catalog(resolved_data_dir)
+                            if refresh_catalog
+                            else read_api_catalog(resolved_data_dir)
+                        )
                         if catalog is None:
                             self._json_error("The API catalogue is not cached yet. Run 'discord-api-trace api sync'.", status=503)
                             return
