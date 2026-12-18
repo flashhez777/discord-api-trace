@@ -517,7 +517,29 @@ def test_local_dashboard_api_observatory_routes_use_cached_catalog_and_same_orig
         )
         with urllib.request.urlopen(request, timeout=3) as response:
             assert json.loads(response.read().decode("utf-8")) == {"saved": True}
+
+        with pytest.raises(urllib.error.HTTPError) as cooldown_error:
+            urllib.request.urlopen(request, timeout=3)
+        assert cooldown_error.value.code == 429
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+def test_api_observatory_dashboard_exposes_inventory_history_and_safety_boundary():
+    web_dir = Path(gui.__file__).resolve().parent / "web"
+    html = (web_dir / "index.html").read_text(encoding="utf-8")
+    app_script = (web_dir / "app.js").read_text(encoding="utf-8")
+
+    assert 'data-view="api"' in html
+    assert 'id="view-api"' in html
+    assert 'id="api-endpoint-rows"' in html
+    assert 'id="api-history-rows"' in html
+    assert 'id="api-rate-remaining"' in html
+    assert 'id="api-observe-button"' in html
+    assert 'function renderApiHistory(history)' in app_script
+    assert 'function loadApiObservatory()' in app_script
+    assert 'function runApiObservation()' in app_script
+    assert 'method: "POST"' in app_script
+    assert "api/v1/api/observe" in app_script
