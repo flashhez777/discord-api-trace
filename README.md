@@ -64,6 +64,7 @@ discord-api-trace api search interaction
 discord-api-trace api endpoints
 discord-api-trace api endpoints --show-all
 discord-api-trace api observe
+discord-api-trace api observe --refresh-catalog
 discord-api-trace api observe --json
 discord-api-trace api history
 discord-api-trace api --offline summary
