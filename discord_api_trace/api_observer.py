@@ -55,6 +55,8 @@ def _has_security(route: Mapping[str, Any]) -> bool:
 def _policy(route: Mapping[str, Any]) -> tuple[str, str]:
     method = str(route.get("method") or "").upper()
     path = str(route.get("path") or "")
+    if str(route.get("source") or "") != "stable":
+        return "metadata_only", "preview_or_unversioned_spec"
     if method not in {"GET", "HEAD"}:
         return "metadata_only", "non_read_method"
     if _has_security(route):
@@ -80,7 +82,7 @@ def build_api_inventory(catalog: Mapping[str, Any]) -> list[dict[str, Any]]:
         for route in spec.get("routes") or []:
             if not isinstance(route, dict):
                 continue
-            policy, reason = _policy(route)
+            policy, reason = _policy({**route, "source": source})
             inventory.append({
                 "source": source,
                 "api_version": str(spec.get("api_version") or "unknown"),
