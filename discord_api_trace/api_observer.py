@@ -251,6 +251,13 @@ def parse_rate_limit_headers(headers: Mapping[str, str]) -> dict[str, Any]:
     return result
 
 
+def _safe_header_token(value: str | None) -> str | None:
+    if not value:
+        return None
+    token = str(value).strip()
+    return token if len(token) <= 128 and re.fullmatch(r"[A-Za-z0-9._:/-]+", token) else None
+
+
 def _gateway_host(body: bytes) -> str | None:
     try:
         data = json.loads(body.decode("utf-8"))
@@ -279,6 +286,7 @@ def probe_public_gateway(*, timeout: float = 8.0,
         "Accept": "application/json",
         "User-Agent": "DiscordAPITrace-APIObserver/0.12.0 (+https://github.com/flashhez777/discord-api-trace)",
         "Cache-Control": "no-cache",
+        "Accept-Encoding": "identity",
     }
     try:
         with httpx.Client(timeout=httpx.Timeout(timeout), follow_redirects=False,
@@ -291,11 +299,12 @@ def probe_public_gateway(*, timeout: float = 8.0,
                     if len(body) > MAX_GATEWAY_RESPONSE_BYTES:
                         raise ValueError("Discord /gateway response exceeded the 64 KiB observer limit")
                 code = int(response.status_code)
-                content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower() or None
-                gateway = _gateway_host(bytes(body)) if code == 200 and content_type == "application/json" else None
+                is_json = response.headers.get("content-type", "").split(";", 1)[0].strip().lower() == "application/json"
+                content_type = "application/json" if is_json else None
+                gateway = _gateway_host(bytes(body)) if code == 200 and is_json else None
                 rate = parse_rate_limit_headers(response.headers)
-                request_id = response.headers.get("x-request-id")
-                cf_ray = response.headers.get("cf-ray")
+                request_id = _safe_header_token(response.headers.get("x-request-id"))
+                cf_ray = _safe_header_token(response.headers.get("cf-ray"))
                 http_version = str(response.http_version)
         duration = round(max(0.0, (time.perf_counter() - started) * 1000), 2)
         if code == 429:
@@ -311,16 +320,18 @@ def probe_public_gateway(*, timeout: float = 8.0,
                   "duration_ms": duration, "body_bytes": len(body),
                   "gateway_endpoint_available": gateway is not None,
                   "gateway_host": gateway, "rate_limit": rate}
-        if request_id and len(request_id) <= 128:
+        if request_id:
             result["request_id"] = request_id
-        if cf_ray and len(cf_ray) <= 128:
+        if cf_ray:
             result["cf_ray"] = cf_ray
         return result
     except (httpx.TimeoutException, httpx.RequestError, ValueError) as exc:
         duration = round(max(0.0, (time.perf_counter() - started) * 1000), 2)
         return {**base, "status": "unavailable" if isinstance(exc, (httpx.TimeoutException, httpx.RequestError)) else "down",
                 "outcome": "timeout" if isinstance(exc, httpx.TimeoutException) else "network_error" if isinstance(exc, httpx.RequestError) else "invalid_response",
-                "error_type": type(exc).__name__, "error": str(exc)[:240], "duration_ms": duration,
+                "error_type": type(exc).__name__,
+                "error": "Request timed out" if isinstance(exc, httpx.TimeoutException) else "HTTPS request failed" if isinstance(exc, httpx.RequestError) else "Response was invalid or exceeded the observer size limit",
+                "duration_ms": duration,
                 "rate_limit": {}, "gateway_endpoint_available": False}
 
 
