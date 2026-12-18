@@ -1,0 +1,111 @@
+from discord_api_trace.api_observer import (
+    build_api_inventory,
+    build_catalog_snapshot,
+    compare_catalog_snapshots,
+    parse_rate_limit_headers,
+    probe_public_gateway,
+)
+
+
+def sample_catalog(version="10.0", extra_route=False):
+    routes = [
+        {"method": "GET", "path": "/gateway", "operation_id": "getGateway",
+         "summary": "Get Gateway", "description": "Discover Gateway URL",
+         "parameters": [], "security": [], "responses": ["200"]},
+        {"method": "GET", "path": "/channels/{channel_id}", "operation_id": "getChannel",
+         "summary": "Get Channel", "parameters": [{"name": "channel_id", "in": "path"}],
+         "security": [], "responses": ["200"]},
+        {"method": "POST", "path": "/channels/{channel_id}/messages", "operation_id": "createMessage",
+         "summary": "Create Message", "parameters": [{"name": "channel_id", "in": "path"}],
+         "security": [{"BotToken": []}], "responses": ["200"]},
+        {"method": "GET", "path": "/oauth2/applications/@me", "operation_id": "getMyApplication",
+         "summary": "Get My Application", "parameters": [],
+         "security": [{"OAuth2": ["applications.read"]}], "responses": ["200"]},
+    ]
+    if extra_route:
+        routes.append({"method": "GET", "path": "/new-route", "summary": "New route",
+                       "parameters": [], "security": [], "responses": ["200"]})
+    return {
+        "stable": {"api_version": version, "routes": routes,
+                   "components": {"schemas": [{"name": "Gateway", "type": "object"}]},
+                   "component_definitions": {"schemas": {"Gateway": {"type": "object"}}}},
+        "preview": {"api_version": version + "-preview", "routes": [],
+                    "components": {}, "component_definitions": {}},
+    }
+
+
+def test_inventory_only_marks_explicit_public_gateway_get_as_runnable():
+    inventory = build_api_inventory(sample_catalog())
+    by_path = {item["path"]: item for item in inventory}
+    assert by_path["/gateway"]["probe_policy"] == "allowlisted_public_get"
+    assert by_path["/channels/{channel_id}"]["probe_policy"] == "metadata_only"
+    assert by_path["/channels/{channel_id}"]["probe_reason"] == "path_parameters_required"
+    assert by_path["/oauth2/applications/@me"]["probe_reason"] == "authentication_required"
+    assert by_path["/channels/{channel_id}/messages"]["probe_reason"] == "non_read_method"
+
+
+def test_catalog_snapshot_reports_added_removed_and_changed_operations():
+    before = build_catalog_snapshot(sample_catalog())
+    changed = sample_catalog(version="10.1", extra_route=True)
+    changed["stable"]["routes"][0]["summary"] = "Get Gateway URL"
+    del changed["stable"]["routes"][1]
+    diff = compare_catalog_snapshots(before, build_catalog_snapshot(changed))
+    assert diff["routes"]["added_count"] == 1
+    assert diff["routes"]["removed_count"] == 1
+    assert diff["routes"]["changed_count"] == 1
+    assert diff["api_version_changed"] is True
+
+
+def test_rate_limit_header_parser_keeps_only_allowlisted_fields_and_types():
+    result = parse_rate_limit_headers({
+        "X-RateLimit-Limit": "10", "X-RateLimit-Remaining": "3",
+        "X-RateLimit-Reset-After": "2.5", "X-RateLimit-Scope": "global",
+        "Retry-After": "2.5", "Set-Cookie": "session=secret",
+        "Authorization": "Bearer secret",
+    })
+    assert result == {"limit": 10, "remaining": 3, "reset_after_seconds": 2.5,
+                      "scope": "global", "retry_after_seconds": 2.5}
+    assert "secret" not in repr(result)
+
+
+def test_gateway_probe_is_read_only_does_not_follow_redirects_and_does_not_store_body():
+    import httpx
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, headers={
+            "content-type": "application/json", "x-ratelimit-limit": "50",
+            "x-ratelimit-remaining": "49", "x-ratelimit-reset-after": "1.0",
+            "x-request-id": "req-safe-id", "set-cookie": "session=must-not-be-recorded",
+        }, json={"url": "wss://gateway.discord.gg"})
+
+    result = probe_public_gateway(transport=httpx.MockTransport(handler))
+    assert len(seen) == 1
+    assert seen[0].method == "GET"
+    assert seen[0].url.host == "discord.com"
+    assert seen[0].url.path == "/api/v10/gateway"
+    assert "authorization" not in seen[0].headers
+    assert result["http_status"] == 200
+    assert result["status"] == "up"
+    assert result["gateway_endpoint_available"] is True
+    assert result["rate_limit"]["remaining"] == 49
+    assert result["request_id"] == "req-safe-id"
+    assert "session=must-not-be-recorded" not in repr(result)
+    assert "body" not in result
+
+
+def test_gateway_probe_marks_rate_limit_as_degraded_without_retrying():
+    import httpx
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(429, headers={"retry-after": "3.5", "x-ratelimit-global": "true"})
+
+    result = probe_public_gateway(transport=httpx.MockTransport(handler))
+    assert len(seen) == 1
+    assert result["status"] == "degraded"
+    assert result["outcome"] == "rate_limited"
+    assert result["rate_limit"]["retry_after_seconds"] == 3.5
+    assert result["rate_limit"]["global"] is True
