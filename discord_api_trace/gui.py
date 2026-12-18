@@ -413,7 +413,7 @@ class RequestMetrics:
             lines.append(
                 f'discord_api_trace_local_http_requests_by_route{{route="{route}"}} {item["requests"]}'
             )
-        return "\\n".join(lines) + "\\n"
+        return "\n".join(lines) + "\n"
 
 
 def make_server(
