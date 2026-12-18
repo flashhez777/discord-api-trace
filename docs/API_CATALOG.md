@@ -39,3 +39,8 @@ The first API command without a cache synchronizes the official source set. Run 
 This catalog is a navigable inventory of the public, documented developer API. It does not claim that every route is available to every application: authentication, scopes, intents, permissions, installation context, verification, entitlement, feature gates and rate limits still apply. REST route presence does not mean an operation can safely be called without credentials or permissions. OpenAPI snapshots may not include every documentation nuance. The official Developer Documentation remains authoritative.
 
 The monitor's default live service telemetry stays intentionally unauthenticated and read-only. The API catalog does not issue arbitrary API calls, send Gateway Identify, subscribe to private events, or store Discord credentials.
+
+
+## API observatory
+
+The API catalogue is now paired with a strict active-probe policy and contract drift history. See [API observatory design and privacy](API_OBSERVATORY.md) for the read-only Gateway probe, endpoint policy map, stored metadata, local dashboard endpoints and Prometheus metrics.
