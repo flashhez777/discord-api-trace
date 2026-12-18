@@ -311,8 +311,10 @@ def probe_public_gateway(*, timeout: float = 8.0,
         duration = round(max(0.0, (time.perf_counter() - started) * 1000), 2)
         if code == 429:
             status, outcome = "degraded", "rate_limited"
-        elif 200 <= code < 300:
+        elif 200 <= code < 300 and gateway is not None:
             status, outcome = "up", "success"
+        elif 200 <= code < 300:
+            status, outcome = "degraded", "invalid_gateway_payload"
         elif 300 <= code < 400:
             status, outcome = "degraded", "redirect_not_followed"
         else:
