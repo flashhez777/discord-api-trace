@@ -4,6 +4,8 @@ from discord_api_trace.api_observer import (
     compare_catalog_snapshots,
     parse_rate_limit_headers,
     probe_public_gateway,
+    read_api_observer_state,
+    run_api_observation,
 )
 
 
@@ -109,3 +111,33 @@ def test_gateway_probe_marks_rate_limit_as_degraded_without_retrying():
     assert result["outcome"] == "rate_limited"
     assert result["rate_limit"]["retry_after_seconds"] == 3.5
     assert result["rate_limit"]["global"] is True
+
+
+def test_api_observation_persists_bounded_history_and_openapi_baseline(tmp_path):
+    import httpx
+
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": "application/json"},
+                              json={"url": "wss://gateway.discord.gg"})
+
+    observation = run_api_observation(
+        tmp_path, sample_catalog(), transport=httpx.MockTransport(handler)
+    )
+    stored = read_api_observer_state(tmp_path)
+    assert observation["changes"]["baseline"] is True
+    assert stored["latest"]["api_version"] == "10.0"
+    assert len(stored["history"]) == 1
+    assert stored["latest"]["probes"][0]["gateway_endpoint_available"] is True
+    state = __import__("discord_api_trace.state", fromlist=["StateStore"]).StateStore(
+        tmp_path / "state.json"
+    ).load()
+    assert state["api_catalog_snapshot"]["sources"]["stable"]["api_version"] == "10.0"
+
+
+def test_api_observatory_subcommands_accept_trailing_json_flag():
+    from discord_api_trace.api_catalog import build_parser
+
+    parser = build_parser()
+    assert parser.parse_args(["endpoints", "--json"]).json is True
+    assert parser.parse_args(["observe", "--json"]).json is True
+    assert parser.parse_args(["history", "--json"]).json is True
