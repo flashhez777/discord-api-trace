@@ -140,6 +140,8 @@ def test_api_observatory_subcommands_accept_trailing_json_flag():
     parser = build_parser()
     assert parser.parse_args(["endpoints", "--json"]).json is True
     assert parser.parse_args(["observe", "--json"]).json is True
+    refreshed = parser.parse_args(["observe", "--refresh-catalog", "--json"])
+    assert refreshed.refresh_catalog is True and refreshed.json is True
     assert parser.parse_args(["history", "--json"]).json is True
 
 
