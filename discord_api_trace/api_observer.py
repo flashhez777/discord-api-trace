@@ -241,6 +241,12 @@ def parse_rate_limit_headers(headers: Mapping[str, str]) -> dict[str, Any]:
         number = _retry_after(lowered.get(source))
         if number is not None:
             result[target] = number
+    try:
+        reset_epoch = float(lowered["x-ratelimit-reset"])
+        if math.isfinite(reset_epoch) and 0 <= reset_epoch <= 253402300799:
+            result["reset_at"] = datetime.fromtimestamp(reset_epoch, timezone.utc).isoformat(timespec="seconds")
+    except (KeyError, ValueError, OverflowError, OSError):
+        pass
     for source, target in (("x-ratelimit-scope", "scope"), ("x-ratelimit-bucket", "bucket")):
         value = lowered.get(source)
         if value and len(value) <= 128 and re.fullmatch(r"[A-Za-z0-9._:-]+", value):
@@ -282,6 +288,7 @@ def probe_public_gateway(*, timeout: float = 8.0,
         "id": "discord-api-gateway", "method": "GET", "route": "/api/v10/gateway",
         "host": "discord.com", "trace_id": secrets.token_hex(16),
         "span_id": secrets.token_hex(8), "started_at": utc_now(),
+        "attempt": 1, "request_attempts": 1, "redirect_count": 0, "retry_count": 0,
     }
     started = time.perf_counter()
     request_headers = {
