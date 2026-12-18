@@ -199,3 +199,22 @@ def test_gateway_probe_degrades_http_200_with_invalid_gateway_payload():
     assert result["status"] == "degraded"
     assert result["outcome"] == "invalid_gateway_payload"
     assert result["gateway_endpoint_available"] is False
+
+
+def test_api_version_only_change_is_published_to_shared_event_history(tmp_path):
+    import httpx
+    from discord_api_trace.state import StateStore
+
+    handler = lambda request: httpx.Response(
+        200, headers={"content-type": "application/json"},
+        json={"url": "wss://gateway.discord.gg"}
+    )
+    run_api_observation(tmp_path, sample_catalog(), transport=httpx.MockTransport(handler))
+    run_api_observation(
+        tmp_path, sample_catalog(version="10.1"),
+        transport=httpx.MockTransport(handler)
+    )
+    events = StateStore(tmp_path / "state.json").load()["events"]
+    api_events = [event for event in events if event.get("type") == "api_contract_change"]
+    assert len(api_events) == 1
+    assert api_events[0]["api_version_changed"] is True
