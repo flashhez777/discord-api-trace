@@ -79,6 +79,10 @@ def _normalise_spec(payload: Any, source: str) -> dict[str, Any]:
             if method not in HTTP_METHODS or not isinstance(operation, dict):
                 continue
             tags = operation.get("tags") if isinstance(operation.get("tags"), list) else []
+            # An explicit operation-level empty security list disables inherited root security.
+            security = operation.get("security") if "security" in operation else payload.get("security", [])
+            if not isinstance(security, list):
+                security = payload.get("security") if isinstance(payload.get("security"), list) else []
             routes.append({
                 "method": method.upper(), "path": str(path),
                 "operation_id": str(operation.get("operationId") or ""),
@@ -88,7 +92,7 @@ def _normalise_spec(payload: Any, source: str) -> dict[str, Any]:
                 "parameters": _parameter_summary(list(shared if isinstance(shared, list) else []) + list(operation.get("parameters") or [])),
                 "request_body": isinstance(operation.get("requestBody"), dict),
                 "responses": sorted(str(key) for key in (operation.get("responses") or {})),
-                "security": operation.get("security") or payload.get("security") or [],
+                "security": security,
                 "source": source,
             })
     routes.sort(key=lambda item: (item["path"], item["method"]))
