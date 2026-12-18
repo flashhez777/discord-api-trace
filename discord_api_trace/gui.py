@@ -301,7 +301,7 @@ class RequestMetrics:
         "/", "/api/v1/health", "/healthz", "/api/v1/telemetry",
         "/api/v1/logs", "/api/v1/capabilities", "/api/v1/diagnostics",
         "/api/v1/shutdown", "/api/v1/api/overview", "/api/v1/api/endpoints",
-        "/api/v1/api/history", "/api/v1/api/observe", "/api/v1/server/metrics",
+        "/api/v1/api/history", "/api/v1/api/observe", "/api/v1/server/metrics", "/metrics",
     })
 
     def __init__(self) -> None:
@@ -311,6 +311,7 @@ class RequestMetrics:
         self._in_flight = 0
         self._status_counts: dict[str, int] = defaultdict(int)
         self._route_counts: dict[str, int] = defaultdict(int)
+        self._method_counts: dict[str, int] = defaultdict(int)
         self._latencies: deque[float] = deque(maxlen=512)
         self._last_request_at: str | None = None
 
@@ -338,6 +339,8 @@ class RequestMetrics:
             self._requests += 1
             self._status_counts[str(status // 100) + "xx"] += 1
             self._route_counts[route] += 1
+            safe_method = method.upper() if method.upper() in {"GET", "HEAD", "POST"} else "OTHER"
+            self._method_counts[safe_method] += 1
             self._latencies.append(max(0.0, float(duration_ms)))
             self._last_request_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -357,6 +360,7 @@ class RequestMetrics:
                 "requests_rejected": self._rejected,
                 "requests_in_flight": self._in_flight,
                 "status_classes": dict(self._status_counts),
+                "methods": dict(self._method_counts),
                 "routes": [
                     {"route": route, "requests": count}
                     for route, count in sorted(self._route_counts.items(), key=lambda item: (-item[1], item[0]))
@@ -370,6 +374,46 @@ class RequestMetrics:
                 "last_request_at": self._last_request_at,
                 "privacy": "route allowlist only; no client IPs, query strings, headers or request bodies",
             }
+
+    def prometheus_text(self) -> str:
+        """Render bounded local control-plane metrics in Prometheus text format."""
+        snapshot = self.snapshot()
+        lines = [
+            "# HELP discord_api_trace_local_http_requests_total Completed local dashboard HTTP requests.",
+            "# TYPE discord_api_trace_local_http_requests_total counter",
+            f"discord_api_trace_local_http_requests_total {snapshot['requests_total']}",
+            "# HELP discord_api_trace_local_http_requests_rejected_total Requests rejected by the bounded worker pool.",
+            "# TYPE discord_api_trace_local_http_requests_rejected_total counter",
+            f"discord_api_trace_local_http_requests_rejected_total {snapshot['requests_rejected']}",
+            "# HELP discord_api_trace_local_http_requests_in_flight Current local dashboard handlers.",
+            "# TYPE discord_api_trace_local_http_requests_in_flight gauge",
+            f"discord_api_trace_local_http_requests_in_flight {snapshot['requests_in_flight']}",
+            "# HELP discord_api_trace_local_http_request_duration_ms Rolling request-duration quantiles from the last 512 requests.",
+            "# TYPE discord_api_trace_local_http_request_duration_ms gauge",
+        ]
+        for quantile, key in (("0.5", "p50"), ("0.95", "p95")):
+            value = snapshot["duration_ms"].get(key)
+            if isinstance(value, (int, float)):
+                lines.append(
+                    f'discord_api_trace_local_http_request_duration_ms{{quantile="{quantile}"}} {value}'
+                )
+        maximum = snapshot["duration_ms"].get("max")
+        if isinstance(maximum, (int, float)):
+            lines.append(f"discord_api_trace_local_http_request_duration_ms_max {maximum}")
+        for method, count in sorted(snapshot["methods"].items()):
+            lines.append(
+                f'discord_api_trace_local_http_requests_by_method{{method="{method}"}} {count}'
+            )
+        for status_class, count in sorted(snapshot["status_classes"].items()):
+            lines.append(
+                f'discord_api_trace_local_http_responses_by_status_class{{class="{status_class}"}} {count}'
+            )
+        for item in snapshot["routes"]:
+            route = str(item["route"]).replace("\\", "\\\\").replace('"', '\\"')
+            lines.append(
+                f'discord_api_trace_local_http_requests_by_route{{route="{route}"}} {item["requests"]}'
+            )
+        return "\\n".join(lines) + "\\n"
 
 
 def make_server(
@@ -640,6 +684,33 @@ def make_server(
                     logger.exception("API observatory catalogue read failed")
                     self._json_error(f"API observatory unavailable: {type(exc).__name__}: {str(exc)[:160]}", status=503)
                 return
+            if path == "/api/v1/api/endpoints":
+                try:
+                    catalog = read_api_catalog(resolved_data_dir)
+                    if catalog is None:
+                        self._json_error("The API catalogue is not cached yet. Run 'discord-api-trace api sync'.", status=503)
+                        return
+                    query = parse_qs(urlsplit(self.path).query)
+                    search = str((query.get("q") or [""])[0])[:120].casefold()
+                    show_all = str((query.get("show_all") or ["0"])[0]).casefold() in {"1", "true", "yes"}
+                    inventory = build_api_inventory(catalog)
+                    if not show_all:
+                        inventory = [item for item in inventory if item["probe_policy"] == "allowlisted_public_get"]
+                    if search:
+                        inventory = [
+                            item for item in inventory
+                            if any(search in str(item.get(key, "")).casefold()
+                                   for key in ("source", "method", "path", "operation_id", "summary", "probe_reason"))
+                        ]
+                    try:
+                        limit = max(1, min(500, int((query.get("limit") or ["100"])[0])))
+                    except ValueError:
+                        limit = 100
+                    self._send_json({"count": len(inventory), "endpoints": inventory[:limit]})
+                except Exception as exc:
+                    logger.exception("API endpoint inventory request failed")
+                    self._json_error(f"Endpoint inventory unavailable: {type(exc).__name__}: {str(exc)[:160]}", status=503)
+                return
             if path == "/api/v1/api/history":
                 try:
                     observer = read_api_observer_state(resolved_data_dir)
@@ -650,6 +721,12 @@ def make_server(
                 except Exception as exc:
                     logger.exception("API observatory history read failed")
                     self._json_error(f"API history unavailable: {type(exc).__name__}: {str(exc)[:160]}", status=500)
+                return
+            if path == "/metrics":
+                self._send_bytes(
+                    self.server.request_metrics.prometheus_text().encode("utf-8"),
+                    content_type="text/plain; version=0.0.4; charset=utf-8",
+                )
                 return
             if path == "/api/v1/server/metrics":
                 self._send_json(self.server.request_metrics.snapshot())
