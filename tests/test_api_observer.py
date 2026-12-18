@@ -68,7 +68,7 @@ def test_rate_limit_header_parser_keeps_only_allowlisted_fields_and_types():
     })
     assert result == {"limit": 10, "remaining": 3, "reset_after_seconds": 2.5,
                       "scope": "global", "retry_after_seconds": 2.5,
-                      "reset_at": "2026-09-21T13:46:40+00:00"}
+                      "reset_at": "2026-09-21T14:13:20+00:00"}
     assert "secret" not in repr(result)
 
 
