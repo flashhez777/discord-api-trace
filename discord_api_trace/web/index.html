@@ -73,7 +73,7 @@
 <article class="metric-card"><div class="metric-heading"><span class="metric-icon">◇</span><span>Deprecated operations</span></div><strong id="api-deprecated-count">—</strong><small>As described by the current spec</small></article>
 </div>
 <article class="panel">
-<div class="panel-heading"><div><span class="eyebrow">READ-ONLY OBSERVATION</span><h2>API reachability and contract drift</h2></div><button class="button button-primary" id="api-observe-button">Run safe API observation ↗</button></div>
+<div class="panel-heading"><div><span class="eyebrow">READ-ONLY OBSERVATION</span><h2>API reachability and contract drift</h2></div><button class="button button-primary" id="api-observe-button">Refresh spec + observe ↗</button></div>
 <p class="muted" id="api-observer-note">Loading API catalogue and latest observation…</p>
 <div class="global-count-grid"><div class="global-count"><strong id="api-probe-state">—</strong><span>Gateway probe</span></div><div class="global-count"><strong id="api-probe-http">—</strong><span>HTTP response</span></div><div class="global-count"><strong id="api-probe-duration">—</strong><span>Request duration</span></div><div class="global-count"><strong id="api-drift-summary">—</strong><span>Route drift + / − / ~</span></div>
 <div class="global-count"><strong id="api-rate-remaining">—</strong><span>Rate limit remaining</span></div></div>
@@ -83,7 +83,7 @@
 <div class="table-wrap"><table class="diagnostic-table"><thead><tr><th>Method</th><th>Route</th><th>Source</th><th>Probe policy</th><th>Operation</th></tr></thead><tbody id="api-endpoint-rows"><tr><td colspan="5" class="empty-state">API catalogue not loaded.</td></tr></tbody></table></div>
 </article>
 <article class="panel">
-<div class="panel-heading"><div><span class="eyebrow">OBSERVATION HISTORY</span><h2>Recent API samples</h2></div><span class="section-caption">Last 20 stored observations</span></div>
+<div class="panel-heading"><div><span class="eyebrow">OBSERVATION HISTORY</span><h2>Recent API samples</h2></div><span class="section-caption">Last 20 stored observations · refreshed from official sources</span></div>
 <div class="table-wrap"><table class="diagnostic-table"><thead><tr><th>Time</th><th>Probe</th><th>HTTP</th><th>Duration</th><th>Rate remaining</th><th>Route drift + / − / ~</th></tr></thead><tbody id="api-history-rows"><tr><td colspan="6" class="empty-state">No API observations recorded.</td></tr></tbody></table></div>
 </article>
 <article class="panel protocol-note"><strong>Probe safety boundary</strong><p>Only Discord’s unauthenticated, parameter-free <code>GET /api/v10/gateway</code> endpoint is actively checked. The rest of the stable and preview OpenAPI surface is indexed as metadata; authenticated routes, IDs, writes, interactions, and undocumented client endpoints are never called. Request bodies, cookies, authorization headers and arbitrary response headers are not retained.</p></article>
