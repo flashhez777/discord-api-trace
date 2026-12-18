@@ -175,3 +175,23 @@ def test_merged_save_keeps_same_event_id_from_different_sources(tmp_path):
         "discord-changelog",
         "discord-live-telemetry",
     }
+
+
+def test_state_store_initializes_and_merges_api_observer_sections(tmp_path):
+    store = StateStore(tmp_path / "state.json")
+    state = store.load()
+    assert state["api_observer_latest"] == {}
+    assert state["api_observer_history"] == []
+    assert state["api_catalog_snapshot"] == {}
+
+    state["api_observer_latest"] = {"timestamp": "2026-12-18T00:00:00+00:00"}
+    state["api_observer_history"] = [{"timestamp": "2026-12-18T00:00:00+00:00"}]
+    state["api_catalog_snapshot"] = {"sources": {"stable": {"api_version": "10.0"}}}
+    store.save_merged(
+        state,
+        sections=("api_observer_latest", "api_observer_history", "api_catalog_snapshot"),
+    )
+    loaded = store.load()
+    assert loaded["api_observer_latest"] == state["api_observer_latest"]
+    assert loaded["api_observer_history"] == state["api_observer_history"]
+    assert loaded["api_catalog_snapshot"] == state["api_catalog_snapshot"]

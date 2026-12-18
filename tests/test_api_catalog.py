@@ -115,3 +115,43 @@ def test_status_reference_tables_are_kept_in_their_own_categories():
     assert extract_http_response_codes(source)[0]["code"] == "429 (TOO MANY REQUESTS)"
     assert extract_json_error_codes(source)[0]["code"] == "50035"
 
+
+
+def test_operation_level_empty_security_overrides_document_security():
+    from discord_api_trace.api_catalog import build_api_catalog
+
+    spec = {
+        "openapi": "3.1.0",
+        "info": {"title": "Discord API", "version": "10.0"},
+        "security": [{"BotToken": []}],
+        "paths": {
+            "/gateway": {
+                "get": {
+                    "operationId": "getGateway",
+                    "summary": "Get Gateway",
+                    "security": [],
+                    "responses": {"200": {"description": "OK"}},
+                }
+            },
+            "/channels": {
+                "get": {
+                    "operationId": "listChannels",
+                    "summary": "List Channels",
+                    "responses": {"200": {"description": "OK"}},
+                }
+            },
+        },
+    }
+    catalog = build_api_catalog({"stable_spec": json.dumps(spec)})
+    routes = {route["path"]: route for route in catalog["stable"]["routes"]}
+    assert routes["/gateway"]["security"] == []
+    assert routes["/channels"]["security"] == [{"BotToken": []}]
+
+
+def test_catalog_cache_format_one_is_treated_as_stale_for_safe_refresh(tmp_path):
+    import json
+    from discord_api_trace.api_catalog import read_api_catalog
+
+    path = tmp_path / "api-catalog.json"
+    path.write_text(json.dumps({"format": 1, "stable": {}}), encoding="utf-8")
+    assert read_api_catalog(tmp_path) is None

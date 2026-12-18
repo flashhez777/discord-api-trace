@@ -424,3 +424,142 @@ def test_dashboard_uses_workspace_navigation_and_real_domain_targets():
     assert "data-target-host" in app_script
     assert "retries: 0" in app_script
     assert "setInterval(refresh" not in app_script
+
+
+
+def test_local_server_metrics_are_bounded_and_exclude_query_values():
+    metrics = gui.RequestMetrics()
+    metrics.begin()
+    metrics.finish("GET", "/api/v1/health?session=secret", 200, 12.5)
+    metrics.begin()
+    metrics.finish("POST", "/unrecognized/user/123?token=secret", 403, 4.0)
+
+    snapshot = metrics.snapshot()
+    assert snapshot["requests_total"] == 2
+    assert snapshot["methods"] == {"GET": 1, "POST": 1}
+    assert {item["route"] for item in snapshot["routes"]} == {"/api/v1/health", "/assets"}
+    assert "secret" not in repr(snapshot)
+    assert "123" not in repr(snapshot)
+    assert snapshot["duration_ms"]["p50"] is not None
+
+    text = metrics.prometheus_text()
+    assert "discord_api_trace_local_http_requests_total 2" in text
+    assert "discord_api_trace_local_http_requests_by_method{method=\"GET\"} 1" in text
+    assert "\\n" not in text
+    assert "session" not in text and "token" not in text
+    api_metrics = metrics.prometheus_text(api_observation={
+        "api_version": "10.0",
+        "changes": {
+            "api_version_changed": True,
+            "routes": {"added_count": 2, "removed_count": 1, "changed_count": 3},
+            "components": {"added_count": 4, "removed_count": 0, "changed_count": 1},
+        },
+        "probes": [{
+            "status": "degraded", "http_status": 429, "duration_ms": 8.5,
+            "rate_limit": {"remaining": 4, "limit": 50},
+        }],
+    })
+    assert "discord_api_trace_discord_api_gateway_available 0" in api_metrics
+    assert 'discord_api_trace_discord_api_gateway_status{status="degraded"} 1' in api_metrics
+    assert "discord_api_trace_discord_api_gateway_rate_limit_remaining 4" in api_metrics
+    assert "discord_api_trace_openapi_routes_added 2" in api_metrics
+    assert 'discord_api_trace_openapi_version_info{version="10.0"} 1' in api_metrics
+
+
+def test_local_dashboard_exposes_prometheus_and_json_server_metrics(tmp_path):
+    server = make_server(data_dir=tmp_path, port=0)
+    thread = _start_server(server)
+    try:
+        with urllib.request.urlopen(_server_url(server) + "/metrics", timeout=3) as response:
+            assert response.headers.get_content_type() == "text/plain"
+            prometheus = response.read().decode("utf-8")
+        assert "discord_api_trace_local_http_requests_total" in prometheus
+
+        with urllib.request.urlopen(_server_url(server) + "/api/v1/server/metrics", timeout=3) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        assert payload["requests_total"] >= 1
+        assert payload["routes"]
+        assert "client IPs" in payload["privacy"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
+def test_local_dashboard_api_observatory_routes_use_cached_catalog_and_same_origin_writes(tmp_path, monkeypatch):
+    import httpx
+    from discord_api_trace.api_catalog import build_api_catalog, write_api_catalog
+
+    spec = {
+        "openapi": "3.1.0",
+        "info": {"title": "Discord API", "version": "10.0"},
+        "paths": {
+            "/gateway": {
+                "get": {"operationId": "getGateway", "summary": "Get Gateway",
+                        "responses": {"200": {"description": "OK"}}}
+            },
+            "/channels/{channel_id}": {
+                "get": {"operationId": "getChannel", "summary": "Get Channel",
+                        "parameters": [{"name": "channel_id", "in": "path", "required": True,
+                                        "schema": {"type": "string"}}],
+                        "responses": {"200": {"description": "OK"}}}
+            }
+        }
+    }
+    catalog = build_api_catalog({"stable_spec": json.dumps(spec)})
+    write_api_catalog(tmp_path, catalog)
+    refresh_calls = []
+    monkeypatch.setattr(gui, "sync_api_catalog", lambda data_dir: refresh_calls.append(data_dir) or catalog)
+    monkeypatch.setattr(gui, "run_api_observation", lambda *args, **kwargs: {"saved": True})
+
+    server = make_server(data_dir=tmp_path, port=0)
+    thread = _start_server(server)
+    try:
+        with urllib.request.urlopen(_server_url(server) + "/api/v1/api/overview?limit=20", timeout=3) as response:
+            overview = json.loads(response.read().decode("utf-8"))
+        assert overview["surface"]["route_count"] == 2
+        assert overview["surface"]["probeable_count"] == 1
+
+        with urllib.request.urlopen(_server_url(server) + "/api/v1/api/endpoints", timeout=3) as response:
+            safe = json.loads(response.read().decode("utf-8"))
+        assert [item["path"] for item in safe["endpoints"]] == ["/gateway"]
+
+        with urllib.request.urlopen(_server_url(server) + "/api/v1/api/endpoints?show_all=1", timeout=3) as response:
+            all_items = json.loads(response.read().decode("utf-8"))
+        assert all_items["count"] == 2
+
+        request = urllib.request.Request(
+            _server_url(server) + "/api/v1/api/observe",
+            data=b'{"timeout":8,"refresh_catalog":true}',
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=3) as response:
+            assert json.loads(response.read().decode("utf-8")) == {"saved": True}
+        assert refresh_calls == [tmp_path]
+
+        with pytest.raises(urllib.error.HTTPError) as cooldown_error:
+            urllib.request.urlopen(request, timeout=3)
+        assert cooldown_error.value.code == 429
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
+def test_api_observatory_dashboard_exposes_inventory_history_and_safety_boundary():
+    web_dir = Path(gui.__file__).resolve().parent / "web"
+    html = (web_dir / "index.html").read_text(encoding="utf-8")
+    app_script = (web_dir / "app.js").read_text(encoding="utf-8")
+
+    assert 'data-view="api"' in html
+    assert 'id="view-api"' in html
+    assert 'id="api-endpoint-rows"' in html
+    assert 'id="api-history-rows"' in html
+    assert 'id="api-rate-remaining"' in html
+    assert 'id="api-observe-button"' in html
+    assert 'function renderApiHistory(history)' in app_script
+    assert 'function loadApiObservatory()' in app_script
+    assert 'function runApiObservation()' in app_script
+    assert 'method: "POST"' in app_script
+    assert "api/v1/api/observe" in app_script

@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/flashhez777/discord-api-trace/actions/workflows/ci.yml)
 
-- **Version:** `0.11.30`
+- **Version:** `0.12.0`
 - **Runtime:** Python 3.11+
 - **Windows installer:** PowerShell 5.1+
 - **Platforms:** iOS/iPadOS (PWA), Windows, Linux, and macOS
@@ -61,10 +61,37 @@ discord-api-trace api gateway --section all
 discord-api-trace api gateway --section intents
 discord-api-trace api docs --query oauth
 discord-api-trace api search interaction
+discord-api-trace api endpoints
+discord-api-trace api endpoints --show-all
+discord-api-trace api observe
+discord-api-trace api observe --refresh-catalog
+discord-api-trace api observe --json
+discord-api-trace api history
 discord-api-trace api --offline summary
 ```
 
 The catalog includes stable and preview REST operations, reusable OpenAPI components, documented Gateway send/receive events, intents, opcodes and the complete published Discord Developer Documentation index. Preview remains separate from stable; documentation wins when the public spec is incomplete or disagrees. Full definitions are cached locally in `api-catalog.json`, so subsequent browsing can work offline. See [API catalog coverage and limitations](docs/API_CATALOG.md).
+
+## Discord REST API observatory
+
+Version 0.12.0 adds a local API observatory for the documented Discord REST surface:
+
+```powershell
+# Classify operations using the current stable and preview OpenAPI catalogue
+discord-api-trace api endpoints
+discord-api-trace api endpoints --show-all --query channel
+
+# Make one bounded, unauthenticated GET /api/v10/gateway observation
+discord-api-trace api observe
+discord-api-trace api observe --json
+discord-api-trace api history
+```
+
+The catalogue is metadata, not an execution plan. The active probe allowlist currently contains only the parameter-free public `GET /gateway` operation. It does not send bot/user credentials, follow redirects, retry rate-limited requests, or retain response bodies, cookies or arbitrary headers. All other OpenAPI operations—including resource-specific, authenticated and write operations—remain metadata-only. The observer retains only safe correlation and rate-limit fields.
+
+Each observation compares stable and preview OpenAPI route signatures and reusable component definitions with the prior snapshot, reporting additions, removals and changed contracts. This tracks the documented API contract; it does not claim undocumented client routes are supported. See [API observatory design and privacy](docs/API_OBSERVATORY.md).
+
+The loopback dashboard exposes `/healthz`, `/metrics`, `/api/v1/server/metrics`, and the versioned API observatory endpoints. Prometheus exports the local server metrics plus the latest Discord Gateway availability, status, duration, rate-limit budget and OpenAPI drift once an observation exists. It remains bound to `127.0.0.1`, enforces same-origin local writes, caps concurrent handler workers, applies connection timeouts, and records bounded route-only HTTP metrics without client addresses, query strings, headers or request bodies.
 
 ## Desktop dashboard and live Discord telemetry
 

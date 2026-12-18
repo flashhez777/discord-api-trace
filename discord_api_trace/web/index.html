@@ -14,17 +14,19 @@
 <span class="rail-divider"></span><nav class="rail-nav" aria-label="Quick navigation">
 <button class="server-rail-link is-active" data-view="dashboard" aria-label="Overview" title="Overview"><span>⌂</span></button>
 <button class="server-rail-link" data-view="diagnostics" aria-label="Network diagnostics" title="Network diagnostics"><span>⌁</span></button>
-<button class="server-rail-link" data-view="events" aria-label="Incidents and events" title="Incidents and events"><span>◷</span></button></nav>
+<button class="server-rail-link" data-view="events" aria-label="Incidents and events" title="Incidents and events"><span>◷</span></button>
+<button class="server-rail-link" data-view="api" aria-label="Discord API observatory" title="Discord API observatory"><span>⌘</span></button></nav>
 <div class="rail-spacer"></div><button class="server-rail-link rail-settings" data-view="settings" aria-label="Settings" title="Settings"><span>⚙</span></button>
 </aside>
 <aside class="workspace-sidebar">
 <header class="workspace-header"><div class="workspace-avatar">DA</div><div class="workspace-identity"><span class="eyebrow">LOCAL WORKSPACE</span><strong>Discord API Trace</strong><small>Network operations</small></div><span class="workspace-chevron">⌄</span></header>
-<div class="workspace-status-card"><div class="status-card-topline"><span class="eyebrow">LOCAL NODE</span><span class="connection-label"><span class="pulse" id="agent-pulse"></span><span id="agent-mode">Detecting local agent</span></span></div><p>Private loopback control plane</p><span class="version" id="version-text">Version 0.11.30</span></div>
+<div class="workspace-status-card"><div class="status-card-topline"><span class="eyebrow">LOCAL NODE</span><span class="connection-label"><span class="pulse" id="agent-pulse"></span><span id="agent-mode">Detecting local agent</span></span></div><p>Private loopback control plane</p><span class="version" id="version-text">Version 0.12.0</span></div>
 <nav class="side-nav" aria-label="Service channels">
 <div class="channel-group"><div class="channel-heading"><span>MONITOR</span><span>⌄</span></div>
 <button class="nav-item active" data-view="dashboard" aria-current="page"><span class="channel-icon">#</span><span>overview</span><span class="channel-trailing">•</span></button>
 <button class="nav-item" data-view="diagnostics"><span class="channel-icon">⌁</span><span>network-diagnostics</span></button>
-<button class="nav-item" data-view="events"><span class="channel-icon">◷</span><span>incidents-and-events</span></button></div>
+<button class="nav-item" data-view="events"><span class="channel-icon">◷</span><span>incidents-and-events</span></button>
+<button class="nav-item" data-view="api"><span class="channel-icon">⌘</span><span>api-observatory</span></button></div>
 <div class="channel-group domain-group"><div class="channel-heading"><span>DOMAIN CHANNELS</span><span>⌄</span></div>
 <button class="domain-link" data-target-host="discord.com"><span class="domain-state"></span><span><strong>discord.com</strong><small>REST · Web</small></span><span class="domain-arrow">↗</span></button>
 <button class="domain-link" data-target-host="gateway.discord.gg"><span class="domain-state"></span><span><strong>gateway.discord.gg</strong><small>Gateway · WSS</small></span><span class="domain-arrow">↗</span></button>
@@ -63,6 +65,30 @@
 <div class="lower-grid"><article class="panel"><div class="panel-heading"><div><span class="eyebrow">DISCORD STATUSPAGE</span><h2>Published service health</h2></div><span class="live-dot"></span></div><div id="status-details" class="status-details"><p class="muted">Waiting for the official status summary.</p></div></article>
 <article class="panel"><div class="panel-heading"><div><span class="eyebrow">NETWORK VANTAGE</span><h2>Active measurement mode</h2></div></div><div class="mode-summary" id="mode-summary"><strong>Detecting local agent…</strong><p>Browser checks and operating-system diagnostics are separated so unavailable APIs are never reported as network failures.</p></div><button class="text-button" data-navigate="diagnostics">Open network diagnostics <span>→</span></button></article></div></section>
 
+<section class="view" id="view-api" aria-labelledby="page-title">
+<div class="section-heading"><div><span class="eyebrow">DOCUMENTED REST SURFACE</span><h2>Discord API observatory</h2></div><span class="section-caption" id="api-stable-version">Stable API: loading…</span></div>
+<div class="metric-grid">
+<article class="metric-card"><div class="metric-heading"><span class="metric-icon">⌗</span><span>Documented operations</span></div><strong id="api-route-count">—</strong><small>Stable + preview OpenAPI</small></article>
+<article class="metric-card"><div class="metric-heading"><span class="metric-icon">✓</span><span>Safe active probes</span></div><strong id="api-safe-count">—</strong><small>Explicit public read-only allowlist</small></article>
+<article class="metric-card"><div class="metric-heading"><span class="metric-icon">◇</span><span>Deprecated operations</span></div><strong id="api-deprecated-count">—</strong><small>As described by the current spec</small></article>
+</div>
+<article class="panel">
+<div class="panel-heading"><div><span class="eyebrow">READ-ONLY OBSERVATION</span><h2>API reachability and contract drift</h2></div><button class="button button-primary" id="api-observe-button">Refresh spec + observe ↗</button></div>
+<p class="muted" id="api-observer-note">Loading API catalogue and latest observation…</p>
+<div class="global-count-grid"><div class="global-count"><strong id="api-probe-state">—</strong><span>Gateway probe</span></div><div class="global-count"><strong id="api-probe-http">—</strong><span>HTTP response</span></div><div class="global-count"><strong id="api-probe-duration">—</strong><span>Request duration</span></div><div class="global-count"><strong id="api-drift-summary">—</strong><span>Route drift + / − / ~</span></div>
+<div class="global-count"><strong id="api-rate-remaining">—</strong><span>Rate limit remaining</span></div></div>
+</article>
+<article class="panel">
+<div class="panel-heading"><div><span class="eyebrow">OPENAPI INVENTORY</span><h2>Endpoint policy map</h2></div><label class="inline-filter">Filter endpoints<input id="api-route-filter" type="search" placeholder="Method, route, operation…"></label></div>
+<div class="table-wrap"><table class="diagnostic-table"><thead><tr><th>Method</th><th>Route</th><th>Source</th><th>Probe policy</th><th>Operation</th></tr></thead><tbody id="api-endpoint-rows"><tr><td colspan="5" class="empty-state">API catalogue not loaded.</td></tr></tbody></table></div>
+</article>
+<article class="panel">
+<div class="panel-heading"><div><span class="eyebrow">OBSERVATION HISTORY</span><h2>Recent API samples</h2></div><span class="section-caption">Last 20 stored observations · refreshed from official sources</span></div>
+<div class="table-wrap"><table class="diagnostic-table"><thead><tr><th>Time</th><th>Probe</th><th>HTTP</th><th>Duration</th><th>Rate remaining</th><th>Route drift + / − / ~</th></tr></thead><tbody id="api-history-rows"><tr><td colspan="6" class="empty-state">No API observations recorded.</td></tr></tbody></table></div>
+</article>
+<article class="panel protocol-note"><strong>Probe safety boundary</strong><p>Only Discord’s unauthenticated, parameter-free <code>GET /api/v10/gateway</code> endpoint is actively checked. The rest of the stable and preview OpenAPI surface is indexed as metadata; authenticated routes, IDs, writes, interactions, and undocumented client endpoints are never called. Request bodies, cookies, authorization headers and arbitrary response headers are not retained.</p></article>
+</section>
+
 <section class="view" id="view-diagnostics" aria-labelledby="page-title">
 <div class="panel diagnostics-controls"><div class="panel-heading"><div><span class="eyebrow">TRANSPORT DIAGNOSTICS</span><h2>Choose target and probe settings</h2></div><button class="hint-button" data-help="A lower timeout can make a failed probe appear faster but can also create false negatives on high-latency routes. Samples improve measurement stability. Browser-only mode cannot execute raw TCP, UDP, ICMP, route tracing or peer-certificate inspection.">?</button></div>
 <div class="control-grid"><label>Target host<input id="target-host" type="text" value="discord.com" spellcheck="false" autocomplete="off"></label><label>Per-probe timeout<select id="target-timeout"><option value="2">2 seconds</option><option value="3" selected>3 seconds</option><option value="5">5 seconds</option><option value="10">10 seconds</option></select></label><label>TCP/STUN samples<select id="target-samples"><option>1</option><option>2</option><option selected>3</option><option>5</option><option>10</option></select></label><button class="button button-primary run-button" id="run-diagnostics">Run full network test <span>→</span></button></div>
@@ -81,7 +107,7 @@
 <article class="panel settings-panel"><span class="eyebrow">IPHONE & IPAD</span><h2>Install as a Home Screen app</h2><ol class="install-steps"><li>Open this secure HTTPS page in Safari.</li><li>Tap <strong>Share</strong>, then <strong>Add to Home Screen</strong>.</li><li>Enable <strong>Open as Web App</strong>, then tap <strong>Add</strong>.</li></ol><p class="muted">iPhone and iPad do not run the desktop Python agent: no Python download or virtual environment is needed. The Home Screen app runs browser-safe HTTPS, DNS-over-HTTPS, CDN and Gateway WebSocket checks. For raw TCP/UDP, ICMP and route tracing, use a Windows, macOS or Linux desktop agent.</p></article>
 <article class="panel settings-panel" id="local-agent-panel" hidden><span class="eyebrow">LOCAL DESKTOP AGENT</span><h2>Local service</h2><p class="muted" id="local-agent-location">The agent accepts connections from this computer only.</p><button class="button button-danger" id="stop-agent">Stop local agent</button></article>
 </div></section>
-<footer class="app-footer"><span>Discord API Trace <span id="footer-version">0.11.30</span></span><span>Browser-first · no Discord account token required</span></footer>
+<footer class="app-footer"><span>Discord API Trace <span id="footer-version">0.12.0</span></span><span>Browser-first · no Discord account token required</span></footer>
 </main>
 
 <aside class="inspector-sidebar" aria-label="Live network inspector">

@@ -7,6 +7,7 @@ PWA installs use browser-safe probes; raw sockets and ICMP remain OS-agent work.
 from __future__ import annotations
 
 import errno
+from collections import defaultdict, deque
 import gzip
 import hashlib
 import json
@@ -18,18 +19,26 @@ import shutil
 import subprocess
 import sys
 import threading
+from time import perf_counter
 import webbrowser
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import __version__
 from .diagnostics import run_network_diagnostics
 from .logging_config import configure_logging
 from .telemetry import collect_telemetry, proxy_configuration_summary
 from .state import StateStore
+from .api_catalog import read_api_catalog, sync_api_catalog
+from .api_observer import (
+    build_api_inventory,
+    read_api_observer_state,
+    run_api_observation,
+    summarize_api_surface,
+)
 
 logger = logging.getLogger("discord_api_trace.gui")
 WEB_ROOT = Path(__file__).resolve().parent / "web"
@@ -285,6 +294,209 @@ def read_dashboard_logs(data_dir: str | os.PathLike[str], *, limit: int = 120) -
         events = []
     return {"logs": log_records, "events": events, "limit": limit}
 
+class RequestMetrics:
+    """Bounded, privacy-preserving metrics for the loopback control plane."""
+
+    KNOWN_ROUTES = frozenset({
+        "/", "/api/v1/health", "/healthz", "/api/v1/telemetry",
+        "/api/v1/logs", "/api/v1/capabilities", "/api/v1/diagnostics",
+        "/api/v1/shutdown", "/api/v1/api/overview", "/api/v1/api/endpoints",
+        "/api/v1/api/history", "/api/v1/api/observe", "/api/v1/server/metrics", "/metrics",
+    })
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._requests = 0
+        self._rejected = 0
+        self._in_flight = 0
+        self._status_counts: dict[str, int] = defaultdict(int)
+        self._route_counts: dict[str, int] = defaultdict(int)
+        self._method_counts: dict[str, int] = defaultdict(int)
+        self._latencies: deque[float] = deque(maxlen=512)
+        self._last_request_at: str | None = None
+
+    @classmethod
+    def _safe_route(cls, path: str) -> str:
+        value = urlsplit(path).path or "/"
+        if value in cls.KNOWN_ROUTES:
+            return value
+        return "/assets"
+
+    def begin(self) -> None:
+        with self._lock:
+            self._in_flight += 1
+
+    def reject(self) -> None:
+        with self._lock:
+            self._rejected += 1
+
+    def finish(self, method: str, path: str, status: int, duration_ms: float) -> None:
+        from datetime import datetime, timezone
+
+        route = self._safe_route(path)
+        with self._lock:
+            self._in_flight = max(0, self._in_flight - 1)
+            self._requests += 1
+            self._status_counts[str(status // 100) + "xx"] += 1
+            self._route_counts[route] += 1
+            safe_method = method.upper() if method.upper() in {"GET", "HEAD", "POST"} else "OTHER"
+            self._method_counts[safe_method] += 1
+            self._latencies.append(max(0.0, float(duration_ms)))
+            self._last_request_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    @staticmethod
+    def _percentile(samples: list[float], percentile: float) -> float | None:
+        if not samples:
+            return None
+        ordered = sorted(samples)
+        index = min(len(ordered) - 1, max(0, math.ceil((len(ordered) - 1) * percentile)))
+        return round(ordered[index], 2)
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            samples = list(self._latencies)
+            return {
+                "requests_total": self._requests,
+                "requests_rejected": self._rejected,
+                "requests_in_flight": self._in_flight,
+                "status_classes": dict(self._status_counts),
+                "methods": dict(self._method_counts),
+                "routes": [
+                    {"route": route, "requests": count}
+                    for route, count in sorted(self._route_counts.items(), key=lambda item: (-item[1], item[0]))
+                ],
+                "duration_ms": {
+                    "samples": len(samples),
+                    "p50": self._percentile(samples, 0.50),
+                    "p95": self._percentile(samples, 0.95),
+                    "max": round(max(samples), 2) if samples else None,
+                },
+                "last_request_at": self._last_request_at,
+                "privacy": "route allowlist only; no client IPs, query strings, headers or request bodies",
+            }
+
+    def prometheus_text(self, *, api_observation: dict[str, Any] | None = None) -> str:
+        """Render bounded local control-plane metrics in Prometheus text format."""
+        snapshot = self.snapshot()
+        lines = [
+            "# HELP discord_api_trace_local_http_requests_total Completed local dashboard HTTP requests.",
+            "# TYPE discord_api_trace_local_http_requests_total counter",
+            f"discord_api_trace_local_http_requests_total {snapshot['requests_total']}",
+            "# HELP discord_api_trace_local_http_requests_rejected_total Requests rejected by the bounded worker pool.",
+            "# TYPE discord_api_trace_local_http_requests_rejected_total counter",
+            f"discord_api_trace_local_http_requests_rejected_total {snapshot['requests_rejected']}",
+            "# HELP discord_api_trace_local_http_requests_in_flight Current local dashboard handlers.",
+            "# TYPE discord_api_trace_local_http_requests_in_flight gauge",
+            f"discord_api_trace_local_http_requests_in_flight {snapshot['requests_in_flight']}",
+            "# HELP discord_api_trace_local_http_request_duration_ms Rolling request-duration quantiles from the last 512 requests.",
+            "# TYPE discord_api_trace_local_http_request_duration_ms gauge",
+            "# HELP discord_api_trace_local_http_requests_by_method Completed local dashboard requests by method.",
+            "# TYPE discord_api_trace_local_http_requests_by_method counter",
+            "# HELP discord_api_trace_local_http_responses_by_status_class Completed local dashboard responses by HTTP status class.",
+            "# TYPE discord_api_trace_local_http_responses_by_status_class counter",
+            "# HELP discord_api_trace_local_http_requests_by_route Completed local dashboard requests by normalized route.",
+            "# TYPE discord_api_trace_local_http_requests_by_route counter",
+        ]
+        for quantile, key in (("0.5", "p50"), ("0.95", "p95")):
+            value = snapshot["duration_ms"].get(key)
+            if isinstance(value, (int, float)):
+                lines.append(
+                    f'discord_api_trace_local_http_request_duration_ms{{quantile="{quantile}"}} {value}'
+                )
+        maximum = snapshot["duration_ms"].get("max")
+        if isinstance(maximum, (int, float)):
+            lines.append(
+                f'discord_api_trace_local_http_request_duration_ms{{quantile="1"}} {maximum}'
+            )
+        for method, count in sorted(snapshot["methods"].items()):
+            lines.append(
+                f'discord_api_trace_local_http_requests_by_method{{method="{method}"}} {count}'
+            )
+        for status_class, count in sorted(snapshot["status_classes"].items()):
+            lines.append(
+                f'discord_api_trace_local_http_responses_by_status_class{{class="{status_class}"}} {count}'
+            )
+        for item in snapshot["routes"]:
+            route = str(item["route"]).replace("\\", "\\\\").replace('"', '\\"')
+            lines.append(
+                f'discord_api_trace_local_http_requests_by_route{{route="{route}"}} {item["requests"]}'
+            )
+
+        if isinstance(api_observation, dict):
+            probes = api_observation.get("probes")
+            probe = probes[0] if isinstance(probes, list) and probes and isinstance(probes[0], dict) else {}
+            status = str(probe.get("status") or "").casefold()
+            safe_statuses = {"up", "degraded", "down", "unavailable"}
+            if status in safe_statuses:
+                lines.extend([
+                    "# HELP discord_api_trace_discord_api_gateway_available Whether the public Discord Gateway discovery endpoint returned a valid URL.",
+                    "# TYPE discord_api_trace_discord_api_gateway_available gauge",
+                    f"discord_api_trace_discord_api_gateway_available {1 if status == 'up' else 0}",
+                    "# HELP discord_api_trace_discord_api_gateway_status Current classified result of the public Discord Gateway discovery request.",
+                    "# TYPE discord_api_trace_discord_api_gateway_status gauge",
+                ])
+                for candidate in sorted(safe_statuses):
+                    lines.append(
+                        f'discord_api_trace_discord_api_gateway_status{{status="{candidate}"}} {1 if status == candidate else 0}'
+                    )
+            http_status = probe.get("http_status")
+            if isinstance(http_status, int) and not isinstance(http_status, bool) and 100 <= http_status <= 599:
+                lines.extend([
+                    "# HELP discord_api_trace_discord_api_gateway_http_status_code Most recent HTTP response status code from Discord GET /api/v10/gateway.",
+                    "# TYPE discord_api_trace_discord_api_gateway_http_status_code gauge",
+                    f"discord_api_trace_discord_api_gateway_http_status_code {http_status}",
+                ])
+            duration = probe.get("duration_ms")
+            if isinstance(duration, (int, float)) and not isinstance(duration, bool) and math.isfinite(float(duration)) and duration >= 0:
+                lines.extend([
+                    "# HELP discord_api_trace_discord_api_gateway_request_duration_ms Most recent local duration for Discord GET /api/v10/gateway.",
+                    "# TYPE discord_api_trace_discord_api_gateway_request_duration_ms gauge",
+                    f"discord_api_trace_discord_api_gateway_request_duration_ms {float(duration):.2f}",
+                ])
+            rate = probe.get("rate_limit") or {}
+            for key, metric in (("remaining", "discord_api_trace_discord_api_gateway_rate_limit_remaining"),
+                                ("limit", "discord_api_trace_discord_api_gateway_rate_limit_limit")):
+                value = rate.get(key) if isinstance(rate, dict) else None
+                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                    lines.extend([
+                        f"# HELP {metric} Last observed Discord rate-limit {key} value for GET /api/v10/gateway.",
+                        f"# TYPE {metric} gauge",
+                        f"{metric} {value}",
+                    ])
+            changes = api_observation.get("changes")
+            changes = changes if isinstance(changes, dict) else {}
+            routes = changes.get("routes")
+            routes = routes if isinstance(routes, dict) else {}
+            components = changes.get("components")
+            components = components if isinstance(components, dict) else {}
+            for section, metrics in (("routes", routes), ("components", components)):
+                for change in ("added", "removed", "changed"):
+                    value = metrics.get(change + "_count") if isinstance(metrics, dict) else None
+                    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                        metric = f"discord_api_trace_openapi_{section}_{change}"
+                        lines.extend([
+                            f"# HELP {metric} Latest observed OpenAPI {section} {change} count.",
+                            f"# TYPE {metric} gauge",
+                            f"{metric} {value}",
+                        ])
+            if isinstance(changes, dict):
+                lines.extend([
+                    "# HELP discord_api_trace_openapi_version_changed Whether the latest observation detected an API version change.",
+                    "# TYPE discord_api_trace_openapi_version_changed gauge",
+                    f"discord_api_trace_openapi_version_changed {1 if changes.get('api_version_changed') else 0}",
+                ])
+            api_version = str(api_observation.get("api_version") or "")
+            if api_version and len(api_version) <= 32 and all(
+                char.isascii() and (char.isalnum() or char in "._-") for char in api_version
+            ):
+                lines.extend([
+                    "# HELP discord_api_trace_openapi_version_info Current stable Discord OpenAPI version.",
+                    "# TYPE discord_api_trace_openapi_version_info gauge",
+                    f'discord_api_trace_openapi_version_info{{version="{api_version}"}} 1',
+                ])
+        return "\n".join(lines) + "\n"
+
+
 def make_server(
     data_dir: str | os.PathLike[str] | None = None,
     *,
@@ -299,14 +511,67 @@ def make_server(
         allow_reuse_address = True
         block_on_close = False
         request_queue_size = 128
+        MAX_WORKERS = 32
+        API_OBSERVER_COOLDOWN_SECONDS = 60.0
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self._request_slots = threading.BoundedSemaphore(self.MAX_WORKERS)
+            self.request_metrics = RequestMetrics()
+            self.api_observer_lock = threading.Lock()
+            self.api_observer_last_started = 0.0
+            super().__init__(*args, **kwargs)
+
+        def process_request(self, request: Any, client_address: Any) -> None:
+            if not self._request_slots.acquire(blocking=False):
+                self.request_metrics.reject()
+                try:
+                    request.sendall(
+                        b"HTTP/1.1 503 Service Unavailable\r\n"
+                        b"Content-Length: 0\r\nConnection: close\r\nRetry-After: 1\r\n\r\n"
+                    )
+                except OSError:
+                    pass
+                self.shutdown_request(request)
+                return
+            try:
+                super().process_request(request, client_address)
+            except BaseException:
+                self._request_slots.release()
+                raise
+
+        def process_request_thread(self, request: Any, client_address: Any) -> None:
+            try:
+                super().process_request_thread(request, client_address)
+            finally:
+                self._request_slots.release()
 
     class DashboardHandler(BaseHTTPRequestHandler):
         server_version = "DiscordAPITrace"
         sys_version = ""
         protocol_version = "HTTP/1.1"
 
+        def setup(self) -> None:
+            super().setup()
+            self.connection.settimeout(10.0)
+
         def log_message(self, fmt: str, *args: Any) -> None:
-            logger.debug("dashboard HTTP %s - %s", self.address_string(), fmt % args)
+            # Do not log client addresses or arbitrary request paths.
+            logger.debug("dashboard HTTP request completed: %s", fmt.split(" ", 1)[0] if fmt else "request")
+
+        def _run_recorded(self, method: str, handler: Any) -> None:
+            started = perf_counter()
+            self._request_status = 500
+            metrics = self.server.request_metrics
+            metrics.begin()
+            try:
+                handler()
+            finally:
+                metrics.finish(
+                    method,
+                    self.path,
+                    int(getattr(self, "_request_status", 500)),
+                    (perf_counter() - started) * 1000.0,
+                )
 
         def _send_bytes(
             self,
@@ -317,6 +582,7 @@ def make_server(
             cache_control: str = "no-store",
             etag: str | None = None,
         ) -> None:
+            self._request_status = status
             content_encoding: str | None = None
             media_type = content_type.split(";", 1)[0].strip().casefold()
             compressible = (
@@ -358,6 +624,7 @@ def make_server(
                         for item in self.headers.get("If-None-Match", "").split(",")
                     }
                     if "*" in requested_tags or etag in requested_tags:
+                        self._request_status = 304
                         self.send_response(304)
                         self.send_header("ETag", etag)
                         self.send_header("Cache-Control", cache_control)
@@ -428,11 +695,14 @@ def make_server(
             return self._host_is_local() and (not check_origin or self._origin_is_same())
 
         def do_GET(self) -> None:
+            self._run_recorded("GET", self._handle_get)
+
+        def _handle_get(self) -> None:
             if not self._authorized_local():
                 self._json_error("The local dashboard accepts same-origin loopback requests only.", status=403)
                 return
             path = unquote(urlsplit(self.path).path)
-            if path == "/api/v1/health":
+            if path in {"/api/v1/health", "/healthz"}:
                 self._send_json({
                     "status": "ok",
                     "version": __version__,
@@ -466,6 +736,92 @@ def make_server(
                     logger.exception("Desktop telemetry request failed")
                     self._json_error(f"Telemetry collection failed: {type(exc).__name__}: {str(exc)[:240]}", status=502)
                 return
+            if path == "/api/v1/api/overview":
+                try:
+                    catalog = read_api_catalog(resolved_data_dir)
+                    if catalog is None:
+                        self._json_error("The API catalogue is not cached yet. Run 'discord-api-trace api sync'.", status=503)
+                        return
+                    observer = read_api_observer_state(resolved_data_dir)
+                    inventory = build_api_inventory(catalog)
+                    query = parse_qs(urlsplit(self.path).query)
+                    search = str((query.get("q") or [""])[0])[:120].casefold()
+                    if search:
+                        inventory = [
+                            item for item in inventory
+                            if any(search in str(item.get(key, "")).casefold()
+                                   for key in ("source", "method", "path", "operation_id", "summary", "probe_reason"))
+                        ]
+                    raw_limit = str((query.get("limit") or ["300"])[0])
+                    try:
+                        limit = max(1, min(500, int(raw_limit)))
+                    except ValueError:
+                        limit = 300
+                    self._send_json({
+                        "surface": summarize_api_surface(catalog),
+                        "endpoint_count": len(inventory),
+                        "endpoints": inventory[:limit],
+                        "latest": observer.get("latest"),
+                        "history": observer.get("history", [])[-20:],
+                    })
+                except Exception as exc:
+                    logger.exception("API observatory catalogue read failed")
+                    self._json_error(f"API observatory unavailable: {type(exc).__name__}: {str(exc)[:160]}", status=503)
+                return
+            if path == "/api/v1/api/endpoints":
+                try:
+                    catalog = read_api_catalog(resolved_data_dir)
+                    if catalog is None:
+                        self._json_error("The API catalogue is not cached yet. Run 'discord-api-trace api sync'.", status=503)
+                        return
+                    query = parse_qs(urlsplit(self.path).query)
+                    search = str((query.get("q") or [""])[0])[:120].casefold()
+                    show_all = str((query.get("show_all") or ["0"])[0]).casefold() in {"1", "true", "yes"}
+                    inventory = build_api_inventory(catalog)
+                    if not show_all:
+                        inventory = [item for item in inventory if item["probe_policy"] == "allowlisted_public_get"]
+                    if search:
+                        inventory = [
+                            item for item in inventory
+                            if any(search in str(item.get(key, "")).casefold()
+                                   for key in ("source", "method", "path", "operation_id", "summary", "probe_reason"))
+                        ]
+                    try:
+                        limit = max(1, min(500, int((query.get("limit") or ["100"])[0])))
+                    except ValueError:
+                        limit = 100
+                    self._send_json({"count": len(inventory), "endpoints": inventory[:limit]})
+                except Exception as exc:
+                    logger.exception("API endpoint inventory request failed")
+                    self._json_error(f"Endpoint inventory unavailable: {type(exc).__name__}: {str(exc)[:160]}", status=503)
+                return
+            if path == "/api/v1/api/history":
+                try:
+                    observer = read_api_observer_state(resolved_data_dir)
+                    self._send_json({
+                        "latest": observer.get("latest"),
+                        "history": observer.get("history", [])[-100:],
+                    })
+                except Exception as exc:
+                    logger.exception("API observatory history read failed")
+                    self._json_error(f"API history unavailable: {type(exc).__name__}: {str(exc)[:160]}", status=500)
+                return
+            if path == "/metrics":
+                try:
+                    api_observation = read_api_observer_state(resolved_data_dir).get("latest")
+                except Exception:
+                    api_observation = None
+                self._send_bytes(
+                    self.server.request_metrics.prometheus_text(
+                        api_observation=api_observation
+                    ).encode("utf-8"),
+                    content_type="text/plain; version=0.0.4; charset=utf-8",
+                )
+                return
+            if path == "/api/v1/server/metrics":
+                self._send_json(self.server.request_metrics.snapshot())
+                return
+
             if path == "/api/v1/logs":
                 try:
                     self._send_json(read_dashboard_logs(resolved_data_dir))
@@ -507,9 +863,12 @@ def make_server(
             )
 
         def do_HEAD(self) -> None:
-            self.do_GET()
+            self._run_recorded("HEAD", self._handle_get)
 
         def do_POST(self) -> None:
+            self._run_recorded("POST", self._handle_post)
+
+        def _handle_post(self) -> None:
             if not self._authorized_local():
                 self._json_error("The local dashboard accepts same-origin loopback requests only.", status=403)
                 return
@@ -521,7 +880,7 @@ def make_server(
                     worker.stop()
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
                 return
-            if path != "/api/v1/diagnostics":
+            if path not in {"/api/v1/diagnostics", "/api/v1/api/observe"}:
                 self._json_error("Unknown API endpoint.", status=404)
                 return
             content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
@@ -543,6 +902,48 @@ def make_server(
                 return
             if not isinstance(request, dict):
                 self._json_error("Request body must be a JSON object.", status=400)
+                return
+            if path == "/api/v1/api/observe":
+                timeout = request.get("timeout", 8.0)
+                refresh_catalog = request.get("refresh_catalog", False)
+                if not isinstance(refresh_catalog, bool):
+                    self._json_error("refresh_catalog must be a boolean.", status=400)
+                    return
+                if (
+                    isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                    or not math.isfinite(timeout) or not 1.0 <= timeout <= 20.0
+                ):
+                    self._json_error("API observer timeout must be between 1 and 20 seconds.", status=400)
+                    return
+                if not self.server.api_observer_lock.acquire(blocking=False):
+                    self._json_error("An API observation is already running.", status=409)
+                    return
+                try:
+                    elapsed = perf_counter() - self.server.api_observer_last_started
+                    remaining = self.server.API_OBSERVER_COOLDOWN_SECONDS - elapsed
+                    if self.server.api_observer_last_started and remaining > 0:
+                        self._json_error(
+                            f"API observation cooldown is active; retry in {math.ceil(remaining)} seconds.",
+                            status=429,
+                        )
+                        return
+                    self.server.api_observer_last_started = perf_counter()
+                    try:
+                        catalog = (
+                            sync_api_catalog(resolved_data_dir)
+                            if refresh_catalog
+                            else read_api_catalog(resolved_data_dir)
+                        )
+                        if catalog is None:
+                            self._json_error("The API catalogue is not cached yet. Run 'discord-api-trace api sync'.", status=503)
+                            return
+                        result = run_api_observation(resolved_data_dir, catalog, timeout=float(timeout))
+                        self._send_json(result)
+                    except Exception as exc:
+                        logger.exception("API observer request failed")
+                        self._json_error(f"API observation failed: {type(exc).__name__}", status=502)
+                finally:
+                    self.server.api_observer_lock.release()
                 return
             host = request.get("host", "discord.com")
             timeout = request.get("timeout", 3.0)

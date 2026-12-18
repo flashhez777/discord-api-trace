@@ -25,13 +25,16 @@ MENU: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "14": ("MULTI-VANTAGE", "Show remote node latency and availability", ("vantages",)),
     "15": ("GITHUB", "Run optional GitHub App community authorization", ("auth",)),
     "16": ("CHANGE TRACKING", "Inspect outbound HTTP request traces, retries and correlation IDs", ("traces",)),
+    "17": ("DISCORD API OBSERVATORY", "Classify documented REST operations by safe probe eligibility", ("api", "endpoints", "--show-all")),
+    "18": ("DISCORD API OBSERVATORY", "Run one read-only public API observation and detect OpenAPI drift", ("api", "observe")),
+    "19": ("DISCORD API OBSERVATORY", "Review historical API observations and contract drift", ("api", "history")),
 }
 
 def _render_home() -> None:
     console.clear()
     console.print(Panel.fit(
         "[bold bright_white]DISCORD API TRACE[/bold bright_white]\n"
-        "[bright_blue]NETWORK MONITORING  ·  API EXPLORER  ·  CHANGE INTELLIGENCE[/bright_blue]\n"
+        "[bright_blue]NETWORK MONITORING  ·  API OBSERVATORY  ·  CHANGE INTELLIGENCE[/bright_blue]\n"
         "[dim]One terminal workspace for Discord's documented public API and network telemetry[/dim]",
         border_style="bright_blue", padding=(1, 3),
     ))
