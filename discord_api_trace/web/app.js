@@ -11,12 +11,15 @@
     running: false,
     currentView: "dashboard",
     activity: null,
-    refreshFailures: 0
+    refreshFailures: 0,
+    apiOverview: null,
+    apiEndpoints: []
   };
 
   const pages = {
     dashboard: ["LIVE SERVICE MONITOR", "Overview", "Service availability and edge connectivity from this network vantage."],
     diagnostics: ["TRANSPORT MATRIX", "Network diagnostics", "Inspect DNS, TCP, UDP, TLS, HTTPS, WebSocket, ICMP and route paths."],
+    api: ["DOCUMENTED REST SURFACE", "API observatory", "Track Discord REST reachability, rate-limit metadata and OpenAPI contract drift."],
     events: ["SERVICE HISTORY", "Incidents & events", "Published incidents, maintenance and detected API changes."],
     settings: ["WORKSPACE CONFIGURATION", "Settings", "Refresh policy, platform capabilities and app installation."]
   };
@@ -98,6 +101,7 @@
     $("page-title").textContent = pages[view][1];
     $("page-description").textContent = pages[view][2];
     document.title = pages[view][1] + " · Discord API Trace";
+    if (view === "api") loadApiObservatory();
   }
 
   function escapeText(value) {
@@ -1017,6 +1021,116 @@
     }
   }
 
+  function renderApiEndpoints() {
+    const tbody = $("api-endpoint-rows");
+    if (!tbody) return;
+    tbody.replaceChildren();
+    const query = String($("api-route-filter")?.value || "").trim().toLowerCase();
+    const rows = state.apiEndpoints.filter((item) => {
+      const text = [item.method, item.path, item.source, item.probe_policy,
+        item.operation_id, item.summary].join(" ").toLowerCase();
+      return !query || text.includes(query);
+    });
+    if (!rows.length) {
+      const row = document.createElement("tr");
+      const empty = document.createElement("td");
+      empty.colSpan = 5;
+      empty.className = "empty-state";
+      empty.textContent = "No endpoint matches this filter.";
+      row.append(empty);
+      tbody.append(row);
+      return;
+    }
+    for (const item of rows.slice(0, 500)) {
+      const row = document.createElement("tr");
+      const method = document.createElement("td");
+      method.textContent = item.method || "—";
+      const route = document.createElement("td");
+      route.textContent = item.path || "—";
+      const source = document.createElement("td");
+      source.textContent = item.source || "—";
+      const policy = document.createElement("td");
+      policy.textContent = item.probe_policy === "allowlisted_public_get"
+        ? "SAFE PUBLIC GET" : "METADATA ONLY";
+      const operation = document.createElement("td");
+      operation.textContent = item.summary || item.operation_id || "—";
+      row.append(method, route, source, policy, operation);
+      bindDetail(row, (item.method || "API") + " " + (item.path || ""),
+        "OPENAPI ENDPOINT POLICY", item);
+      tbody.append(row);
+    }
+  }
+
+  async function loadApiObservatory() {
+    const note = $("api-observer-note");
+    if (!state.agent) {
+      if (note) note.textContent = "The API observatory runs through the desktop loopback agent. Open the installed desktop dashboard to load the cached OpenAPI catalogue and run local observations.";
+      return;
+    }
+    try {
+      const payload = await fetchJson("./api/v1/api/overview?limit=500", {
+        timeoutMs: 12000, retries: 0
+      });
+      state.apiOverview = payload;
+      state.apiEndpoints = Array.isArray(payload.endpoints) ? payload.endpoints : [];
+      const surface = payload.surface || {};
+      const stable = (surface.sources || {}).stable || {};
+      $("api-stable-version").textContent = "Stable API v" + (stable.api_version || "unknown");
+      $("api-route-count").textContent = String(surface.route_count ?? 0);
+      $("api-safe-count").textContent = String(surface.probeable_count ?? 0);
+      $("api-deprecated-count").textContent = String(surface.deprecated_count ?? 0);
+      const latest = payload.latest || null;
+      const probe = latest && Array.isArray(latest.probes) ? (latest.probes[0] || {}) : {};
+      const changes = latest && latest.changes ? latest.changes : {};
+      const routes = changes.routes || {};
+      $("api-probe-state").textContent = String(probe.status || "NOT RUN").toUpperCase();
+      $("api-probe-http").textContent = probe.http_status == null ? "—" : String(probe.http_status);
+      $("api-probe-duration").textContent = Number.isFinite(probe.duration_ms)
+        ? Number(probe.duration_ms).toFixed(2) + " ms" : "—";
+      $("api-drift-summary").textContent = [
+        routes.added_count || 0, routes.removed_count || 0, routes.changed_count || 0
+      ].join(" / ");
+      if (note) {
+        note.textContent = latest
+          ? "Last observation: " + (latest.timestamp || "unknown") +
+            ". Rate-limit remaining: " + ((probe.rate_limit || {}).remaining ?? "—") +
+            ". The active probe was a single unauthenticated GET with redirects and retries disabled."
+          : "Catalogue loaded. No active observation has been recorded yet.";
+      }
+      renderApiEndpoints();
+    } catch (error) {
+      if (note) note.textContent = "API observatory unavailable: " + error.message +
+        ". Run 'discord-api-trace api sync' once to cache the official stable/preview OpenAPI catalog.";
+      $("api-endpoint-rows").replaceChildren();
+    }
+  }
+
+  async function runApiObservation() {
+    const button = $("api-observe-button");
+    if (!state.agent) {
+      toast("API observation requires the desktop local agent.");
+      return;
+    }
+    button.disabled = true;
+    button.textContent = "Observing…";
+    try {
+      await fetchJson("./api/v1/api/observe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ timeout: 8 }),
+        timeoutMs: 25000,
+        retries: 0
+      });
+      await loadApiObservatory();
+      toast("Safe Discord API observation completed.");
+    } catch (error) {
+      toast("API observation failed: " + error.message);
+    } finally {
+      button.disabled = false;
+      button.textContent = "Run safe API observation ↗";
+    }
+  }
+
   function setupEvents() {
     $("refresh-button").addEventListener("click", refresh);
     $("detail-close").addEventListener("click", closeDetail);
@@ -1032,6 +1146,8 @@
       }));
     });
     $("run-diagnostics").addEventListener("click", runDiagnostics);
+    $("api-observe-button").addEventListener("click", runApiObservation);
+    $("api-route-filter").addEventListener("input", renderApiEndpoints);
     $("auto-refresh").addEventListener("change", setupAutoRefresh);
     $("refresh-interval").addEventListener("change", setupAutoRefresh);
     $("stop-agent").addEventListener("click", stopLocalAgent);
