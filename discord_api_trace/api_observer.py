@@ -57,6 +57,8 @@ def _policy(route: Mapping[str, Any]) -> tuple[str, str]:
     path = str(route.get("path") or "")
     if str(route.get("source") or "") != "stable":
         return "metadata_only", "preview_or_unversioned_spec"
+    if route.get("deprecated"):
+        return "metadata_only", "deprecated_operation"
     if method not in {"GET", "HEAD"}:
         return "metadata_only", "non_read_method"
     if _has_security(route):
