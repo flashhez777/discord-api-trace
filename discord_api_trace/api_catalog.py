@@ -589,6 +589,7 @@ def build_parser() -> argparse.ArgumentParser:
     endpoints.add_argument("--json", action="store_true", dest="json", default=argparse.SUPPRESS, help="Emit endpoint inventory as JSON")
     observe = actions.add_parser("observe", help="Probe allowlisted public API endpoints and record OpenAPI drift")
     observe.add_argument("--timeout", type=float, default=8.0, help="Single-request timeout in seconds (1–20; no retries)")
+    observe.add_argument("--refresh-catalog", action="store_true", help="Refresh official stable/preview OpenAPI and developer-doc sources before observing")
     observe.add_argument("--json", action="store_true", dest="json", default=argparse.SUPPRESS, help="Emit observation as JSON")
     history = actions.add_parser("history", help="Show previously persisted API observations")
     history.add_argument("--limit", type=int, default=25)
@@ -614,7 +615,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("api observe requires network access; remove --offline")
         if args.action == "observe" and (not 1.0 <= args.timeout <= 20.0):
             parser.error("--timeout must be between 1 and 20 seconds")
-        if args.action == "sync" or args.refresh:
+        refresh_catalog = bool(args.refresh or getattr(args, "refresh_catalog", False))
+        if args.action == "sync" or refresh_catalog:
             catalog = sync_api_catalog(data_dir)
             console.print(f"[green]API catalog refreshed:[/green] {_cache_path(data_dir)}")
             if args.action == "sync":
