@@ -161,10 +161,9 @@ def test_api_contract_drift_is_published_to_shared_event_history(tmp_path):
         return httpx.Response(200, headers={"content-type": "application/json"},
                               json={"url": "wss://gateway.discord.gg"})
 
-    transport = httpx.MockTransport(handler)
-    run_api_observation(tmp_path, sample_catalog(), transport=transport)
+    run_api_observation(tmp_path, sample_catalog(), transport=httpx.MockTransport(handler))
     changed = sample_catalog(version="10.1", extra_route=True)
-    run_api_observation(tmp_path, changed, transport=transport)
+    run_api_observation(tmp_path, changed, transport=httpx.MockTransport(handler))
 
     state = StateStore(tmp_path / "state.json").load()
     events = [event for event in state["events"] if event.get("type") == "api_contract_change"]
