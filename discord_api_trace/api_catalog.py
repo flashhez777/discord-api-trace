@@ -575,10 +575,13 @@ def build_parser() -> argparse.ArgumentParser:
     endpoints.add_argument("--query", default="")
     endpoints.add_argument("--limit", type=int, default=100)
     endpoints.add_argument("--show-all", action="store_true", help="Include metadata-only operations")
+    endpoints.add_argument("--json", action="store_true", dest="json", default=argparse.SUPPRESS, help="Emit endpoint inventory as JSON")
     observe = actions.add_parser("observe", help="Probe allowlisted public API endpoints and record OpenAPI drift")
     observe.add_argument("--timeout", type=float, default=8.0, help="Single-request timeout in seconds (1–20; no retries)")
+    observe.add_argument("--json", action="store_true", dest="json", default=argparse.SUPPRESS, help="Emit observation as JSON")
     history = actions.add_parser("history", help="Show previously persisted API observations")
     history.add_argument("--limit", type=int, default=25)
+    history.add_argument("--json", action="store_true", dest="json", default=argparse.SUPPRESS, help="Emit observation history as JSON")
     parser.set_defaults(action="summary")
     return parser
 
