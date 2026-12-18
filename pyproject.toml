@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "discord-api-trace"
-version = "0.11.30"
-description = "Cross-platform Discord service monitoring, request tracing, network diagnostics, public API catalog and change tracking."
+version = "0.12.0"
+description = "Cross-platform Discord service monitoring, API observability, request tracing, network diagnostics and change tracking."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
