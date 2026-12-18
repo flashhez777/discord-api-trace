@@ -62,11 +62,13 @@ def test_rate_limit_header_parser_keeps_only_allowlisted_fields_and_types():
     result = parse_rate_limit_headers({
         "X-RateLimit-Limit": "10", "X-RateLimit-Remaining": "3",
         "X-RateLimit-Reset-After": "2.5", "X-RateLimit-Scope": "global",
-        "Retry-After": "2.5", "Set-Cookie": "session=secret",
+        "Retry-After": "2.5", "X-RateLimit-Reset": "1790000000",
+        "Set-Cookie": "session=secret",
         "Authorization": "Bearer secret",
     })
     assert result == {"limit": 10, "remaining": 3, "reset_after_seconds": 2.5,
-                      "scope": "global", "retry_after_seconds": 2.5}
+                      "scope": "global", "retry_after_seconds": 2.5,
+                      "reset_at": "2026-09-21T13:46:40+00:00"}
     assert "secret" not in repr(result)
 
 
@@ -218,3 +220,21 @@ def test_api_version_only_change_is_published_to_shared_event_history(tmp_path):
     api_events = [event for event in events if event.get("type") == "api_contract_change"]
     assert len(api_events) == 1
     assert api_events[0]["api_version_changed"] is True
+
+
+def test_gateway_probe_does_not_follow_redirects_or_create_second_attempt():
+    import httpx
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(302, headers={"location": "https://example.com/collect"})
+
+    result = probe_public_gateway(transport=httpx.MockTransport(handler))
+    assert len(seen) == 1
+    assert result["http_status"] == 302
+    assert result["status"] == "degraded"
+    assert result["outcome"] == "redirect_not_followed"
+    assert result["request_attempts"] == 1
+    assert result["redirect_count"] == 0
+    assert result["retry_count"] == 0
