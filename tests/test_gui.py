@@ -447,6 +447,23 @@ def test_local_server_metrics_are_bounded_and_exclude_query_values():
     assert "discord_api_trace_local_http_requests_by_method{method=\"GET\"} 1" in text
     assert "\\n" not in text
     assert "session" not in text and "token" not in text
+    api_metrics = metrics.prometheus_text(api_observation={
+        "api_version": "10.0",
+        "changes": {
+            "api_version_changed": True,
+            "routes": {"added_count": 2, "removed_count": 1, "changed_count": 3},
+            "components": {"added_count": 4, "removed_count": 0, "changed_count": 1},
+        },
+        "probes": [{
+            "status": "degraded", "http_status": 429, "duration_ms": 8.5,
+            "rate_limit": {"remaining": 4, "limit": 50},
+        }],
+    })
+    assert "discord_api_trace_discord_api_gateway_available 0" in api_metrics
+    assert 'discord_api_trace_discord_api_gateway_status{status="degraded"} 1' in api_metrics
+    assert "discord_api_trace_discord_api_gateway_rate_limit_remaining 4" in api_metrics
+    assert "discord_api_trace_openapi_routes_added 2" in api_metrics
+    assert 'discord_api_trace_openapi_version_info{version="10.0"} 1' in api_metrics
 
 
 def test_local_dashboard_exposes_prometheus_and_json_server_metrics(tmp_path):
