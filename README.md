@@ -91,7 +91,7 @@ The catalogue is metadata, not an execution plan. The active probe allowlist cur
 
 Each observation compares stable and preview OpenAPI route signatures and reusable component definitions with the prior snapshot, reporting additions, removals and changed contracts. This tracks the documented API contract; it does not claim undocumented client routes are supported. See [API observatory design and privacy](docs/API_OBSERVATORY.md).
 
-The loopback dashboard exposes `/healthz`, `/metrics`, `/api/v1/server/metrics`, and the versioned API observatory endpoints. It remains bound to `127.0.0.1`, enforces same-origin local writes, caps concurrent handler workers, applies connection timeouts, and records bounded route-only HTTP metrics without client addresses, query strings, headers or request bodies.
+The loopback dashboard exposes `/healthz`, `/metrics`, `/api/v1/server/metrics`, and the versioned API observatory endpoints. Prometheus exports the local server metrics plus the latest Discord Gateway availability, status, duration, rate-limit budget and OpenAPI drift once an observation exists. It remains bound to `127.0.0.1`, enforces same-origin local writes, caps concurrent handler workers, applies connection timeouts, and records bounded route-only HTTP metrics without client addresses, query strings, headers or request bodies.
 
 ## Desktop dashboard and live Discord telemetry
 
