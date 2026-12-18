@@ -371,7 +371,7 @@ def run_api_observation(data_dir: str | Path, catalog: Mapping[str, Any], *,
         component_changes = changes.get("components") or {}
         route_total = sum(int(route_changes.get(key + "_count") or 0) for key in ("added", "removed", "changed"))
         component_total = sum(int(component_changes.get(key + "_count") or 0) for key in ("added", "removed", "changed"))
-        if route_total or component_total:
+        if route_total or component_total or changes.get("api_version_changed"):
             observation_id = _hash({"timestamp": observation["timestamp"], "changes": changes})[:24]
             state_events = state.get("events")
             if not isinstance(state_events, list):
@@ -383,11 +383,13 @@ def run_api_observation(data_dir: str | Path, catalog: Mapping[str, Any], *,
                 "detected_at": observation["timestamp"],
                 "title": "Discord API contract changed",
                 "description": (
-                    f"OpenAPI drift: REST routes +{route_changes.get('added_count', 0)} / "
+                    f"OpenAPI drift: version changed={bool(changes.get('api_version_changed'))}; "
+                    f"REST routes +{route_changes.get('added_count', 0)} / "
                     f"-{route_changes.get('removed_count', 0)} / ~{route_changes.get('changed_count', 0)}; "
                     f"components +{component_changes.get('added_count', 0)} / "
                     f"-{component_changes.get('removed_count', 0)} / ~{component_changes.get('changed_count', 0)}."
                 ),
+                "api_version_changed": bool(changes.get("api_version_changed")),
                 "route_changes": route_changes,
                 "component_changes": component_changes,
             })
