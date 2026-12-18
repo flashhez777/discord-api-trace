@@ -9,10 +9,11 @@ Version 0.12.0 adds a local observatory for Discord's documented REST surface. I
     discord-api-trace api endpoints --show-all
     discord-api-trace api endpoints --show-all --query channel
     discord-api-trace api observe
+    discord-api-trace api observe --refresh-catalog
     discord-api-trace api observe --json
     discord-api-trace api history
 
-The first command builds or refreshes the official stable and preview catalogue. The endpoints command lists operations eligible for the active-probe policy; --show-all includes metadata-only entries and why they are not probed. The observe command makes one bounded observation and compares the cached OpenAPI contract. History reads prior observations without refreshing the catalogue.
+The first command builds or refreshes the official stable and preview catalogue. The endpoints command lists operations eligible for the active-probe policy; --show-all includes metadata-only entries and why they are not probed. The observe command makes one bounded observation and compares the cached OpenAPI contract. Add --refresh-catalog to download the current official stable/preview specs and documentation before comparing; the desktop dashboard refreshes these sources automatically when its observation button is used. History reads prior observations without refreshing the catalogue.
 
 ## Active-probe policy
 
