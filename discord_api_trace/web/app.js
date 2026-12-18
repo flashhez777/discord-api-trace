@@ -1157,22 +1157,22 @@
       return;
     }
     button.disabled = true;
-    button.textContent = "Observing…";
+    button.textContent = "Refreshing specification…";
     try {
       await fetchJson("./api/v1/api/observe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ timeout: 8 }),
-        timeoutMs: 25000,
+        body: JSON.stringify({ timeout: 8, refresh_catalog: true }),
+        timeoutMs: 120000,
         retries: 0
       });
       await loadApiObservatory();
-      toast("Safe Discord API observation completed.");
+      toast("Official API specification refreshed and safe observation completed.");
     } catch (error) {
       toast("API observation failed: " + error.message);
     } finally {
       button.disabled = false;
-      button.textContent = "Run safe API observation ↗";
+      button.textContent = "Refresh spec + observe ↗";
     }
   }
 
