@@ -362,6 +362,32 @@ def run_api_observation(data_dir: str | Path, catalog: Mapping[str, Any], *,
     }
     history = state.get("api_observer_history")
     history = [row for row in history if isinstance(row, dict)] if isinstance(history, list) else []
+    if not changes.get("baseline"):
+        route_changes = changes.get("routes") or {}
+        component_changes = changes.get("components") or {}
+        route_total = sum(int(route_changes.get(key + "_count") or 0) for key in ("added", "removed", "changed"))
+        component_total = sum(int(component_changes.get(key + "_count") or 0) for key in ("added", "removed", "changed"))
+        if route_total or component_total:
+            observation_id = _hash({"timestamp": observation["timestamp"], "changes": changes})[:24]
+            state_events = state.get("events")
+            if not isinstance(state_events, list):
+                state_events = []
+            state_events.insert(0, {
+                "id": "discord-api-contract-" + observation_id,
+                "source_id": "discord-api-openapi",
+                "type": "api_contract_change",
+                "detected_at": observation["timestamp"],
+                "title": "Discord API contract changed",
+                "description": (
+                    f"OpenAPI drift: REST routes +{route_changes.get('added_count', 0)} / "
+                    f"-{route_changes.get('removed_count', 0)} / ~{route_changes.get('changed_count', 0)}; "
+                    f"components +{component_changes.get('added_count', 0)} / "
+                    f"-{component_changes.get('removed_count', 0)} / ~{component_changes.get('changed_count', 0)}."
+                ),
+                "route_changes": route_changes,
+                "component_changes": component_changes,
+            })
+            state["events"] = state_events
     state["api_observer_latest"] = observation
     state["api_observer_history"] = (history + [observation])[-API_OBSERVER_HISTORY_LIMIT:]
     state["api_catalog_snapshot"] = snapshot
