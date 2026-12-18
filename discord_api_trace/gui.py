@@ -399,7 +399,9 @@ class RequestMetrics:
                 )
         maximum = snapshot["duration_ms"].get("max")
         if isinstance(maximum, (int, float)):
-            lines.append(f"discord_api_trace_local_http_request_duration_ms_max {maximum}")
+            lines.append(
+                f'discord_api_trace_local_http_request_duration_ms{{quantile="1"}} {maximum}'
+            )
         for method, count in sorted(snapshot["methods"].items()):
             lines.append(
                 f'discord_api_trace_local_http_requests_by_method{{method="{method}"}} {count}'
