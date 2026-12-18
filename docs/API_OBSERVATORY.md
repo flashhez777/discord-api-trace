@@ -52,7 +52,7 @@ The installed desktop agent remains IPv4 loopback-only (127.0.0.1) and same-orig
 | /api/v1/api/history | GET | Last 100 stored observations |
 | /api/v1/api/observe | POST | Trigger one bounded safe observation; JSON body may set timeout from 1 to 20 seconds |
 
-The HTTP server caps concurrent handlers at 32, rejects excess connections with 503 and Retry-After: 1, applies a 10-second socket timeout, and caps JSON request bodies at 16 KiB. API observation requests are serialized and cooled down for 60 seconds because the refresh path contacts the published specification/documentation sources. Existing loopback Host and same-origin checks remain in force. Metrics use a small route allowlist and aggregate other paths as /assets; request URLs, client addresses, headers and bodies are excluded. Rolling request-duration percentiles use a bounded 512-sample window.
+Prometheus output includes local HTTP counters, bounded route/method/status series, rolling latency quantiles, latest Gateway availability/HTTP status/duration/rate-limit budget, OpenAPI version info and route/component drift counts. The HTTP server caps concurrent handlers at 32, rejects excess connections with 503 and Retry-After: 1, applies a 10-second socket timeout, and caps JSON request bodies at 16 KiB. API observation requests are serialized and cooled down for 60 seconds because the refresh path contacts the published specification/documentation sources. Existing loopback Host and same-origin checks remain in force. Metrics use a small route allowlist and aggregate other paths as /assets; request URLs, client addresses, headers and bodies are excluded. Rolling request-duration percentiles use a bounded 512-sample window.
 
 ## Network and measurement boundaries
 
