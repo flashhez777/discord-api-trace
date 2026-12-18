@@ -1061,6 +1061,46 @@
     }
   }
 
+  function renderApiHistory(history) {
+    const tbody = $("api-history-rows");
+    if (!tbody) return;
+    tbody.replaceChildren();
+    const rows = Array.isArray(history) ? [...history].reverse() : [];
+    if (!rows.length) {
+      const row = document.createElement("tr");
+      const empty = document.createElement("td");
+      empty.colSpan = 6;
+      empty.className = "empty-state";
+      empty.textContent = "No API observations recorded yet. Run a safe observation to start the history.";
+      row.append(empty);
+      tbody.append(row);
+      return;
+    }
+    for (const observation of rows.slice(0, 20)) {
+      const probe = Array.isArray(observation.probes) ? (observation.probes[0] || {}) : {};
+      const rate = probe.rate_limit || {};
+      const routeChanges = (observation.changes || {}).routes || {};
+      const drift = [routeChanges.added_count || 0, routeChanges.removed_count || 0,
+        routeChanges.changed_count || 0].join(" / ");
+      const row = document.createElement("tr");
+      const values = [
+        observation.timestamp ? new Date(observation.timestamp).toLocaleString() : "—",
+        String(probe.status || "unknown").toUpperCase(),
+        probe.http_status == null ? "—" : String(probe.http_status),
+        Number.isFinite(probe.duration_ms) ? Number(probe.duration_ms).toFixed(2) + " ms" : "—",
+        rate.remaining == null ? "—" : String(rate.remaining) + (rate.limit == null ? "" : " / " + rate.limit),
+        drift
+      ];
+      for (const value of values) {
+        const cell = document.createElement("td");
+        cell.textContent = value;
+        row.append(cell);
+      }
+      bindDetail(row, "API observation " + (observation.timestamp || ""), "DISCORD API OBSERVATION", observation);
+      tbody.append(row);
+    }
+  }
+
   async function loadApiObservatory() {
     const note = $("api-observer-note");
     if (!state.agent) {
@@ -1090,6 +1130,9 @@
       $("api-drift-summary").textContent = [
         routes.added_count || 0, routes.removed_count || 0, routes.changed_count || 0
       ].join(" / ");
+      const rate = probe.rate_limit || {};
+      $("api-rate-remaining").textContent = rate.remaining == null
+        ? "—" : String(rate.remaining) + (rate.limit == null ? "" : " / " + rate.limit);
       if (note) {
         note.textContent = latest
           ? "Last observation: " + (latest.timestamp || "unknown") +
@@ -1098,10 +1141,12 @@
           : "Catalogue loaded. No active observation has been recorded yet.";
       }
       renderApiEndpoints();
+      renderApiHistory(payload.history);
     } catch (error) {
       if (note) note.textContent = "API observatory unavailable: " + error.message +
         ". Run 'discord-api-trace api sync' once to cache the official stable/preview OpenAPI catalog.";
       $("api-endpoint-rows").replaceChildren();
+      $("api-history-rows").replaceChildren();
     }
   }
 
