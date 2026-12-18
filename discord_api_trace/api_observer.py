@@ -61,6 +61,10 @@ def _policy(route: Mapping[str, Any]) -> tuple[str, str]:
         return "metadata_only", "authentication_required"
     if _path_parameters(route):
         return "metadata_only", "path_parameters_required"
+    if route.get("parameters"):
+        return "metadata_only", "parameters_present"
+    if route.get("request_body"):
+        return "metadata_only", "request_body_present"
     if (method, path) not in SAFE_PUBLIC_GET_ROUTES:
         return "metadata_only", "not_in_explicit_probe_allowlist"
     return "allowlisted_public_get", "explicit_public_read_only_allowlist"
