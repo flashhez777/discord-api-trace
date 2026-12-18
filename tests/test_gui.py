@@ -424,3 +424,100 @@ def test_dashboard_uses_workspace_navigation_and_real_domain_targets():
     assert "data-target-host" in app_script
     assert "retries: 0" in app_script
     assert "setInterval(refresh" not in app_script
+
+
+
+def test_local_server_metrics_are_bounded_and_exclude_query_values():
+    metrics = gui.RequestMetrics()
+    metrics.begin()
+    metrics.finish("GET", "/api/v1/health?session=secret", 200, 12.5)
+    metrics.begin()
+    metrics.finish("POST", "/unrecognized/user/123?token=secret", 403, 4.0)
+
+    snapshot = metrics.snapshot()
+    assert snapshot["requests_total"] == 2
+    assert snapshot["methods"] == {"GET": 1, "POST": 1}
+    assert {item["route"] for item in snapshot["routes"]} == {"/api/v1/health", "/assets"}
+    assert "secret" not in repr(snapshot)
+    assert "123" not in repr(snapshot)
+    assert snapshot["duration_ms"]["p50"] is not None
+
+    text = metrics.prometheus_text()
+    assert "discord_api_trace_local_http_requests_total 2" in text
+    assert "discord_api_trace_local_http_requests_by_method{method=\"GET\"} 1" in text
+    assert "\\n" not in text
+    assert "session" not in text and "token" not in text
+
+
+def test_local_dashboard_exposes_prometheus_and_json_server_metrics(tmp_path):
+    server = make_server(data_dir=tmp_path, port=0)
+    thread = _start_server(server)
+    try:
+        with urllib.request.urlopen(_server_url(server) + "/metrics", timeout=3) as response:
+            assert response.headers.get_content_type() == "text/plain"
+            prometheus = response.read().decode("utf-8")
+        assert "discord_api_trace_local_http_requests_total" in prometheus
+
+        with urllib.request.urlopen(_server_url(server) + "/api/v1/server/metrics", timeout=3) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        assert payload["requests_total"] >= 1
+        assert payload["routes"]
+        assert "client IPs" in payload["privacy"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
+def test_local_dashboard_api_observatory_routes_use_cached_catalog_and_same_origin_writes(tmp_path, monkeypatch):
+    import httpx
+    from discord_api_trace.api_catalog import build_api_catalog, write_api_catalog
+
+    spec = {
+        "openapi": "3.1.0",
+        "info": {"title": "Discord API", "version": "10.0"},
+        "paths": {
+            "/gateway": {
+                "get": {"operationId": "getGateway", "summary": "Get Gateway",
+                        "responses": {"200": {"description": "OK"}}}
+            },
+            "/channels/{channel_id}": {
+                "get": {"operationId": "getChannel", "summary": "Get Channel",
+                        "parameters": [{"name": "channel_id", "in": "path", "required": True,
+                                        "schema": {"type": "string"}}],
+                        "responses": {"200": {"description": "OK"}}}
+            }
+        }
+    }
+    catalog = build_api_catalog({"stable_spec": json.dumps(spec)})
+    write_api_catalog(tmp_path, catalog)
+    monkeypatch.setattr(gui, "run_api_observation", lambda *args, **kwargs: {"saved": True})
+
+    server = make_server(data_dir=tmp_path, port=0)
+    thread = _start_server(server)
+    try:
+        with urllib.request.urlopen(_server_url(server) + "/api/v1/api/overview?limit=20", timeout=3) as response:
+            overview = json.loads(response.read().decode("utf-8"))
+        assert overview["surface"]["route_count"] == 2
+        assert overview["surface"]["probeable_count"] == 1
+
+        with urllib.request.urlopen(_server_url(server) + "/api/v1/api/endpoints", timeout=3) as response:
+            safe = json.loads(response.read().decode("utf-8"))
+        assert [item["path"] for item in safe["endpoints"]] == ["/gateway"]
+
+        with urllib.request.urlopen(_server_url(server) + "/api/v1/api/endpoints?show_all=1", timeout=3) as response:
+            all_items = json.loads(response.read().decode("utf-8"))
+        assert all_items["count"] == 2
+
+        request = urllib.request.Request(
+            _server_url(server) + "/api/v1/api/observe",
+            data=b'{"timeout":8}',
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=3) as response:
+            assert json.loads(response.read().decode("utf-8")) == {"saved": True}
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
