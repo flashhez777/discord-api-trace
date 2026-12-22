@@ -1,0 +1,38 @@
+# flash-fork-sync: managed-by FLASH GitHub Fork Sync
+name: Sync fork with upstream
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/flash-fork-sync.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: flash-fork-sync-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Merge upstream into the fork default branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Sync fork using GitHub's merge-upstream API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch="$(gh api "repos/${GH_REPOSITORY}" --jq '.default_branch')"
+          if [[ -z "${branch}" ]]; then
+            echo "Could not determine the repository default branch." >&2
+            exit 1
+          fi
+          echo "Synchronizing ${GH_REPOSITORY}:${branch} from its configured upstream."
+          gh api --method POST "repos/${GH_REPOSITORY}/merge-upstream" -f "branch=${branch}"
